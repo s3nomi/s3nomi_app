@@ -211,6 +211,7 @@ void main() {
             home: Scaffold(
               body: ConnectionView(
                 session: session,
+                initialTab: ConnectionTab.advanced,
                 enableDevServerOverride: false,
                 onFormBuilt: () => formBuilds++,
                 onConnected: () => connectedCount++,
@@ -379,6 +380,7 @@ void main() {
             home: Scaffold(
               body: ConnectionView(
                 session: existingSession,
+                initialTab: ConnectionTab.advanced,
                 enableDevServerOverride: false,
                 onConnected: () => connectedCount++,
               ),
@@ -471,6 +473,12 @@ void main() {
             }
 
             await tester.pumpWidget(shellWidget);
+            await tester.pumpAndSettleAsync();
+
+            await tester.ensureVisible(
+              find.byKey(AppKeys.connectionTabAdvanced),
+            );
+            await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
             await tester.pumpAndSettleAsync();
 
             // Verify generator button contrast & >= 48x48 dp size.
@@ -619,6 +627,13 @@ void main() {
             };
 
             await tester.pumpWidget(shell);
+            await tester.pumpAndSettleAsync();
+            expect(tester.takeException(), isNull);
+
+            await tester.ensureVisible(
+              find.byKey(AppKeys.connectionTabAdvanced),
+            );
+            await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
             await tester.pumpAndSettleAsync();
             expect(tester.takeException(), isNull);
 

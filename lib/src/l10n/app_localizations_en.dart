@@ -2085,7 +2085,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get shareOpsecCalloutBody =>
-      'Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app.';
+      'Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app. Sharing this link also puts this file\'s decryption key in the # part of the link—so anyone who saves that link and gets ahold of the file\'s Autonomi storage map (datamap) can decrypt this file forever, even after the link expires or is revoked.';
 
   @override
   String get shareIncludeFilenameTitle =>
@@ -3057,8 +3057,59 @@ class AppLocalizationsEn extends AppLocalizations {
   String get advancedVaultPassphraseTitle => 'Vault Passphrase & Encryption';
 
   @override
-  String get shareLinkPendingCommit => 'Share Link (Finalizing P2P commit…)';
+  String get importGuardianClaimButton => 'Import Guardian Claim';
 
   @override
-  String get importGuardianClaimButton => 'Import Guardian Claim';
+  String get shareableUploadPromptTitle => 'Make this upload shareable?';
+
+  @override
+  String get shareableUploadPromptMessage =>
+      'Immediate shareable uploads commit standalone at the 18 MB sync quota floor per small file. Standard Fast upload spools and batches normally, and individual files can still be re-uploaded for sharing later from the file menu.';
+
+  @override
+  String get shareableUploadRememberChoiceLabel => 'Remember my choice';
+
+  @override
+  String get shareableUploadMakeShareableButton => 'Make Shareable';
+
+  @override
+  String get shareableUploadStandardFastButton => 'Standard Upload';
+
+  @override
+  String get shareableUploadPreferenceSectionTitle =>
+      'Shareable Upload Preference';
+
+  @override
+  String get shareableUploadPreferenceSectionSubtitle =>
+      'Choose how Fast Mode handles files under 18 MB when link sharing is enabled for your account. Sync Mode and files over 18 MB are always uploaded shareable.';
+
+  @override
+  String get shareableUploadPrefAskLabel => 'Ask every time';
+
+  @override
+  String get shareableUploadPrefAlwaysLabel => 'Always make shareable';
+
+  @override
+  String get shareableUploadPrefNeverLabel => 'Standard Fast upload';
+
+  @override
+  String get reuploadForShareDialogTitle => 'Re-upload file for sharing?';
+
+  @override
+  String reuploadForShareDialogMessage(String fileName, String estimatedSize) {
+    return '$fileName was uploaded in batched or spooled mode and must be re-uploaded as a standalone committed object before a share link can be created. Re-uploading will consume upload quota (estimated at least $estimatedSize).';
+  }
+
+  @override
+  String get reuploadForShareConfirmButton => 'Re-upload & Share';
+
+  @override
+  String reuploadForShareProgressTitle(String fileName) {
+    return 'Re-uploading $fileName as standalone…';
+  }
+
+  @override
+  String reuploadForShareFailedSnackbar(String error) {
+    return 'Failed to re-upload file for sharing: $error';
+  }
 }

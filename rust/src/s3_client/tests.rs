@@ -27,7 +27,7 @@ fn test_aws_sigv4_signing_determinism() {
 
     let auth = headers.get("authorization").unwrap().to_str().unwrap();
     assert!(auth.starts_with(
-        "AWS4-HMAC-SHA256 Credential=AKIA_TEST_KEY/20261011/us-east-1/s3/aws4_request"
+        "AWS4-HMAC-SHA256 Credential=AKIA_TEST_KEY/20261011/eu-north-1/s3/aws4_request"
     ));
     assert!(auth.contains("SignedHeaders="));
     assert!(auth.contains("Signature="));
@@ -6280,4 +6280,64 @@ fn remote_manifest_export_falls_back_to_paginated_json_when_ndjson_returns_objec
     .expect("export should fall back cleanly to paginated JSON on Page-0 ObjectTooLargeForBuffer");
     assert_eq!(summary.exported_entries, 3);
     assert_eq!(String::from_utf8(out).unwrap().lines().count(), 3);
+}
+
+#[test]
+fn captures_devnet_gateway_header_on_responses_and_endpoint_registry() {
+    use crate::s3_client::types::parse_devnet_gateway_header;
+    use crate::s3_client::{clear_devnet_gateway_flag_for_endpoint, is_devnet_gateway_endpoint};
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    let mut hdrs = http::HeaderMap::new();
+    assert_eq!(parse_devnet_gateway_header(&hdrs), None);
+    hdrs.insert("x-s3nomi-devnet", "1".parse().unwrap());
+    assert_eq!(parse_devnet_gateway_header(&hdrs), Some(true));
+    hdrs.insert("x-s3nomi-devnet", "TRUE".parse().unwrap());
+    assert_eq!(parse_devnet_gateway_header(&hdrs), Some(true));
+    hdrs.insert("x-s3nomi-devnet", "0".parse().unwrap());
+    assert_eq!(parse_devnet_gateway_header(&hdrs), Some(false));
+    hdrs.insert("x-s3nomi-devnet", "false".parse().unwrap());
+    assert_eq!(parse_devnet_gateway_header(&hdrs), Some(false));
+    hdrs.insert("x-s3nomi-devnet", "maybe".parse().unwrap());
+    assert_eq!(parse_devnet_gateway_header(&hdrs), None);
+
+    let srv = TestS3Server::with_hook(|req, _store| {
+        if req.method == "HEAD" && req.path == "/devnet-bkt/probe.bin" {
+            return HookAction::Respond(
+                MockHttpResponse::status(200)
+                    .with_header("ETag", "\"etag-devnet-1\"")
+                    .with_header("Content-Length", "16")
+                    .with_header("x-s3nomi-devnet", "1"),
+            );
+        }
+        if req.method == "PUT" && req.path == "/devnet-bkt/put.bin" {
+            return HookAction::Respond(
+                MockHttpResponse::status(200)
+                    .with_header("ETag", "\"etag-put-1\"")
+                    .with_header("x-s3nomi-devnet", "true"),
+            );
+        }
+        HookAction::Delegate
+    });
+    let endpoint = srv.endpoint();
+    clear_devnet_gateway_flag_for_endpoint(&endpoint);
+    assert!(!is_devnet_gateway_endpoint(&endpoint));
+
+    let client = S3HttpClient::new(endpoint.clone(), "ak".into(), "sk".into());
+    assert!(!client.is_devnet_gateway());
+
+    let head = client
+        .head_object("devnet-bkt", "probe.bin")
+        .expect("head object succeeds");
+    assert!(head.is_devnet_gateway);
+    assert!(client.is_devnet_gateway());
+    assert!(is_devnet_gateway_endpoint(&endpoint));
+
+    let put = client
+        .put_object("devnet-bkt", "put.bin", vec![0xaa; 16], false)
+        .expect("put object succeeds");
+    assert!(put.is_devnet_gateway);
+
+    clear_devnet_gateway_flag_for_endpoint(&endpoint);
+    assert!(!client.is_devnet_gateway());
 }

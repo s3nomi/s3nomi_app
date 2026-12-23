@@ -19,6 +19,7 @@ import 'src/utils/csp_rust_lib_loader.dart';
 import 'src/utils/deep_link_bridge.dart';
 import 'src/utils/diagnostic_logger.dart';
 import 'src/utils/platform_io.dart';
+import 'src/utils/web_runtime_config.dart';
 import 'src/constants/widget_keys.dart';
 
 /// Builds the accessible, secret-redacted fallback UI when a widget fails to build.
@@ -115,7 +116,18 @@ Future<void> main([List<String> args = const []]) async {
   await AndroidSafBridge.initAndroidDownloadsDirBridge();
   await AppleStorageBridge.initAppleDownloadsDirBridge();
   await DeepLinkBridge.instance.init(args);
-  final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+  final baseConfig = ConnectionConfig.defaultConfig();
+  final initialConfig = kIsWeb
+      ? ConnectionConfig(
+          endpoint: resolveDefaultWebS3Endpoint(Uri.base),
+          tenant: baseConfig.tenant,
+          bucket: baseConfig.bucket,
+          accessKey: baseConfig.accessKey,
+          secretKey: baseConfig.secretKey,
+          passphrase: baseConfig.passphrase,
+        )
+      : baseConfig;
+  final session = S3NomiSession(config: initialConfig);
   await AppPersistenceService.instance.restorePreferencesIntoSession(session);
 
   // Gracefully stop any spawned local daemon on process signals while preserving s3nomi.db & spool/ (29.9)

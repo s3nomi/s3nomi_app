@@ -746,7 +746,11 @@ void main() {
             supportedLocales: AppLocalizations.supportedLocales,
             localizationsDelegates: s3nomiLocalizationsDelegates,
             home: Scaffold(
-              body: ConnectionView(session: session, onConnected: () {}),
+              body: ConnectionView(
+                session: session,
+                initialTab: ConnectionTab.advanced,
+                onConnected: () {},
+              ),
             ),
           ),
         );

@@ -65,6 +65,8 @@ class _SettingsViewState extends State<SettingsView> {
   late AppScreenLayoutPreference _currentLayoutPref;
   late AppLanguagePreference _currentLanguagePref;
   late bool _currentFastMode;
+  ShareableUploadPreference _shareableUploadPreference =
+      ShareableUploadPreference.ask;
   late bool _allowEnterpriseOsRoots;
   late bool _privacyProxyRead;
   late ObjectPathEncryptionMode _objectPathEncryptionMode;
@@ -92,7 +94,25 @@ class _SettingsViewState extends State<SettingsView> {
     _previousFocusNode =
         widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
     _syncFromSession();
+    unawaited(_loadShareableUploadPreference());
     unawaited(_refreshGatewayTelemetry());
+  }
+
+  Future<void> _loadShareableUploadPreference() async {
+    final pref = await AppPersistenceService.instance
+        .loadShareableUploadPreference();
+    if (!mounted) return;
+    if (_shareableUploadPreference != pref) {
+      setState(() => _shareableUploadPreference = pref);
+    }
+  }
+
+  Future<void> _selectShareableUploadPreference(
+    ShareableUploadPreference pref,
+  ) async {
+    if (!mounted) return;
+    setState(() => _shareableUploadPreference = pref);
+    await AppPersistenceService.instance.setShareableUploadPreference(pref);
   }
 
   static ObjectPathEncryptionMode _safeGetObjectPathEncryptionMode(
@@ -1061,6 +1081,13 @@ class _SettingsViewState extends State<SettingsView> {
     return SettingsVaultSecuritySection(
       session: widget.session,
       currentFastMode: _currentFastMode,
+      sharesEligible:
+          !widget.session.isDisposed &&
+          !widget.session.isOobRecoveryOnly() &&
+          widget.session.isSharesEligible(),
+      shareableUploadPreference: _shareableUploadPreference,
+      onShareableUploadPreferenceChanged: (pref) =>
+          unawaited(_selectShareableUploadPreference(pref)),
       allowEnterpriseOsRoots: _allowEnterpriseOsRoots,
       privacyProxyRead: _privacyProxyRead,
       latestCommitDisposition: widget.session.isDisposed

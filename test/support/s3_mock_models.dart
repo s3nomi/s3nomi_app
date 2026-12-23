@@ -27,6 +27,7 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-s3nomi-share-expires-at-ms',
   'x-s3nomi-share-remaining-opens',
   'x-s3nomi-shares-eligible',
+  'x-s3nomi-devnet',
 ];
 
 class S3MockRecordedRequest {

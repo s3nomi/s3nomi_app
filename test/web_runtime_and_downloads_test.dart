@@ -1185,7 +1185,7 @@ async function flushMicrotasks() {
         localeSlotCounts[locale] = slots.length;
       }
       final enSlots = localeSlotCounts['en']!;
-      expect(enSlots, greaterThanOrEqualTo(25));
+      expect(enSlots, greaterThanOrEqualTo(42));
       for (final locale in const <String>['es', 'ar', 'zh', 'ru', 'hi']) {
         expect(
           localeSlotCounts[locale],
@@ -1194,6 +1194,20 @@ async function flushMicrotasks() {
               'Locale $locale in web/share.js drifted from English slot count ($enSlots)',
         );
       }
+      expect(html, contains('<span id=f0>'));
+      expect(html, contains('<span id=f1>'));
+      expect(html, contains('<span id=f2>'));
+      expect(html, contains('<a id=ft href="https://s3nomi.net/terms"'));
+      expect(html, contains('mailto:stop@s3nomi.net'));
+      expect(html, contains('mailto:dmca@s3nomi.net'));
+      expect(js, contains(r'for(let i=0;i<3;i++)tx(`f${i}`,t[38+i])'));
+      expect(
+        js,
+        contains(
+          r"tx('ft',t[41]);$('ft').href=l==='en'?'https://s3nomi.net/terms':`https://s3nomi.net/${l}/terms`",
+        ),
+      );
+      expect(js, isNot(contains('innerHTML')));
     });
 
     test('standalone share drop page warns and confirms after WebRTC probe before burning a single-open link in non-Chromium RAM mode', () {
@@ -1209,5 +1223,206 @@ async function flushMicrotasks() {
       expect(confirmIdx, greaterThan(probeIdx));
       expect(getIdx, greaterThan(confirmIdx));
     });
+
+    test('resolveDefaultPairingRelayOrigin selects local relay on loopback Web and s3nomi.net elsewhere', () {
+      expect(
+        resolveDefaultPairingRelayOrigin(
+          isWeb: true,
+          baseUri: Uri.parse('http://127.0.0.1:18088/'),
+        ),
+        equals('http://127.0.0.1:13000'),
+      );
+      expect(
+        resolveDefaultPairingRelayOrigin(
+          isWeb: true,
+          baseUri: Uri.parse('http://localhost:18088/'),
+        ),
+        equals('http://localhost:13000'),
+      );
+      expect(
+        resolveDefaultPairingRelayOrigin(
+          isWeb: true,
+          baseUri: Uri.parse('http://[::1]:18088/'),
+        ),
+        equals('http://[::1]:13000'),
+      );
+      expect(
+        resolveDefaultPairingRelayOrigin(
+          isWeb: true,
+          baseUri: Uri.parse('https://app.s3nomi.net/'),
+        ),
+        equals('https://s3nomi.net'),
+      );
+      expect(
+        resolveDefaultPairingRelayOrigin(
+          isWeb: false,
+          baseUri: Uri.parse('http://127.0.0.1:18088/'),
+        ),
+        equals('https://s3nomi.net'),
+      );
+    });
+
+    test('isLoopbackEndpointUrl and shouldSkipWebOobForLoopback match Rust loopback semantics and skip Mainnet WebRTC only when custom seeds are empty', () {
+      for (final loopbackUrl in const <String>[
+        'http://127.0.0.1:18090',
+        'http://127.255.0.42:9120/',
+        'http://localhost:18090',
+        'http://LOCALHOST.:18090',
+        'http://[::1]:18090',
+        'http://[0:0:0:0:0:0:0:1]:18090',
+        'http://[::ffff:127.0.0.1]:18090',
+        'http://[::ffff:7f00:1]:18090',
+        'http://[64:ff9b::127.0.0.1]:18090',
+      ]) {
+        expect(
+          isLoopbackEndpointUrl(loopbackUrl),
+          isTrue,
+          reason: 'Expected loopback: $loopbackUrl',
+        );
+        expect(
+          shouldSkipWebOobForLoopback(endpoint: loopbackUrl),
+          isTrue,
+          reason: 'Expected skip with null seeds: $loopbackUrl',
+        );
+        expect(
+          shouldSkipWebOobForLoopback(
+            endpoint: loopbackUrl,
+            customWebrtcSeeds: const <String>['', ' , ; \n '],
+          ),
+          isTrue,
+          reason: 'Expected skip with blank seeds: $loopbackUrl',
+        );
+        expect(
+          shouldSkipWebOobForLoopback(
+            endpoint: loopbackUrl,
+            customWebrtcSeeds: const <String>[
+              '/ip4/127.0.0.1/udp/12345/webrtc-direct/p2p/12D3KooWExample',
+            ],
+          ),
+          isFalse,
+          reason:
+              'Expected WebRTC spot-check when custom seeds are configured: $loopbackUrl',
+        );
+      }
+
+      for (final remoteUrl in const <String>[
+        '',
+        'https://s3.s3nomi.net',
+        'https://127.0.0.1.evil.example',
+        'https://192.168.1.10:9000',
+        'http://[::2]:18090',
+      ]) {
+        expect(
+          isLoopbackEndpointUrl(remoteUrl),
+          isFalse,
+          reason: 'Expected non-loopback: $remoteUrl',
+        );
+        expect(
+          shouldSkipWebOobForLoopback(endpoint: remoteUrl),
+          isFalse,
+          reason: 'Expected remote OOB to run: $remoteUrl',
+        );
+      }
+
+      // Verify both Web OOB entrypoints short-circuit via shouldSkipWebOobForLoopback
+      // before loading or dialing Mainnet WebRTC peers.
+      final webrtcClientSrc = File(
+        'lib/src/utils/web/web_oob_webrtc_client.dart',
+      ).readAsStringSync();
+      final spotSkipIdx = webrtcClientSrc.indexOf(
+        'shouldSkipWebOobForLoopback(',
+      );
+      final spotCallIdx = webrtcClientSrc.indexOf(
+        'WebOobWebrtcClient.verifyCommittedDatamapSpotCheck(',
+      );
+      expect(spotSkipIdx, isNonNegative);
+      expect(spotCallIdx, greaterThan(spotSkipIdx));
+      expect(
+        webrtcClientSrc.substring(spotSkipIdx, spotCallIdx),
+        contains('CommitVerificationDisposition.committedUnverifiedNoUdp'),
+      );
+
+      final pumpSrc = File('lib/src/utils/web/web_oob_stream_pump.dart')
+          .readAsStringSync();
+      final leaseSkipIdx = pumpSrc.indexOf('shouldSkipWebOobForLoopback(');
+      final leaseCallIdx = pumpSrc.indexOf(
+        'WebOobWebrtcClient.openRangeReader(',
+      );
+      expect(leaseSkipIdx, isNonNegative);
+      expect(leaseCallIdx, greaterThan(leaseSkipIdx));
+    });
+
+    test(
+      'remote devnet gateway skips Mainnet WebRTC unless custom seeds exist',
+      () {
+        const remoteUrl = 'https://s3.s3nomi.net';
+        expect(
+          shouldSkipWebOobForLoopback(
+            endpoint: remoteUrl,
+            isDevnetGateway: false,
+          ),
+          isFalse,
+        );
+        expect(
+          shouldSkipWebOobForLoopback(
+            endpoint: remoteUrl,
+            isDevnetGateway: true,
+          ),
+          isTrue,
+        );
+        expect(
+          shouldSkipWebOobForLoopback(
+            endpoint: remoteUrl,
+            isDevnetGateway: true,
+            customWebrtcSeeds: <String>['   ', ''],
+          ),
+          isTrue,
+        );
+        expect(
+          shouldSkipWebOobForLoopback(
+            endpoint: remoteUrl,
+            isDevnetGateway: true,
+            customWebrtcSeeds: <String>['/ip4/198.51.100.5/udp/12000/quic'],
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'resolves default Web S3 endpoint from hosted and loopback page URIs',
+      () {
+        expect(
+          resolveDefaultWebS3Endpoint(Uri.parse('https://app.s3nomi.net/')),
+          equals('https://s3.s3nomi.net'),
+        );
+        expect(
+          resolveDefaultWebS3Endpoint(
+            Uri.parse('https://alpha.s3nomi.net/vault'),
+          ),
+          equals('https://s3.s3nomi.net'),
+        );
+        expect(
+          resolveDefaultWebS3Endpoint(Uri.parse('http://127.0.0.1:18088/')),
+          equals('http://127.0.0.1:18090'),
+        );
+        expect(
+          resolveDefaultWebS3Endpoint(Uri.parse('http://localhost:18088/')),
+          equals('http://localhost:18090'),
+        );
+        expect(
+          resolveDefaultWebS3Endpoint(Uri.parse('http://[::1]:18088/')),
+          equals('http://[::1]:18090'),
+        );
+        expect(
+          resolveDefaultWebS3Endpoint(Uri.parse('http://127.0.0.1:3000/')),
+          equals('http://127.0.0.1:8080'),
+        );
+        expect(
+          resolveDefaultWebS3Endpoint(Uri.parse('https://example.org/')),
+          equals('http://127.0.0.1:8080'),
+        );
+      },
+    );
   });
 }

@@ -15,6 +15,7 @@ import '../transfers/explorer_transfer_controller.dart';
 import '../transfers/folder_download_coordinator.dart';
 import '../transfers/folder_upload_coordinator.dart';
 import '../transfers/single_file_transfer_service.dart';
+import '../transfers/worker_batch_runner.dart' show nextTransferGroupId;
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
 import '../utils/platform_io.dart';
@@ -333,6 +334,85 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             bucket: bucket,
             advanceVaultEpoch: false,
           ),
+      uploadDirectoryWithSharing:
+          (
+            dirPath,
+            baseDirName, {
+            required bucket,
+            required prefix,
+            required syncGatewayOnComplete,
+            required allowLinkSharing,
+          }) {
+            if (!mounted) {
+              return Future.value((uploadedCount: 0, errorCount: 0));
+            }
+            return _folderUploads.uploadFromSource(
+              context: context,
+              source: PosixIsolateUploadSource(
+                dirPath: dirPath,
+                baseDirName: baseDirName,
+                singleFileService: _singleFileTransfers,
+                customPoolRunner: widget.directoryUploadPoolRunner,
+              ),
+              bucket: bucket,
+              prefix: prefix,
+              syncGatewayOnComplete: syncGatewayOnComplete,
+              showPartialWarningWhenSilent: true,
+              allowLinkSharing: allowLinkSharing,
+            );
+          },
+      uploadWebDirectoryWithSharing:
+          ({
+            required picked,
+            required bucket,
+            required prefix,
+            required emitCompletionSnackbars,
+            required allowLinkSharing,
+          }) {
+            if (!mounted) {
+              return Future.value((uploadedCount: 0, errorCount: 0));
+            }
+            return _folderUploads.uploadFromSource(
+              context: context,
+              source: WebSliceTreeUploadSource(picked: picked),
+              bucket: bucket,
+              prefix: prefix,
+              syncGatewayOnComplete: emitCompletionSnackbars,
+              emitCompletionSnackbars: emitCompletionSnackbars,
+              allowLinkSharing: allowLinkSharing,
+            );
+          },
+      uploadFileWithSharing:
+          (
+            key,
+            filePath, {
+            required isSync,
+            required allowLinkSharing,
+            required bucket,
+          }) => _singleFileTransfers.uploadFile(
+            key,
+            filePath,
+            isSync: isSync,
+            allowLinkSharing: allowLinkSharing,
+            bucket: bucket,
+            advanceVaultEpoch: false,
+          ),
+      uploadBytesWithSharing:
+          (
+            key,
+            bytes, {
+            required isSync,
+            required allowLinkSharing,
+            required bucket,
+          }) => _singleFileTransfers.uploadBytes(
+            key,
+            bytes,
+            isSync: isSync,
+            allowLinkSharing: allowLinkSharing,
+            bucket: bucket,
+            advanceVaultEpoch: false,
+          ),
+      streamWebSlicesWithSharing: streamUploadSlicesWithOptions,
       refreshLocalState: _refreshLocalStateFromRust,
       syncGatewayAfterDrop: () => _loadStateFromRust(syncGateway: true),
     );
@@ -680,7 +760,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             opensSubModal: true,
             onSelected: _showUploadDialog,
           ),
-          if (widget.session.isSharesEligible())
+          if (!_isReadOnlyOobRecovery &&
+              !widget.session.isDisposed &&
+              widget.session.isSharesEligible())
             AdaptiveActionMenuItem(
               key: AppKeys.btnOpenUploadShareOptions,
               title: l10n.uploadShareOptionsMenuTitle,
@@ -877,10 +959,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final initialBucket = _catalog.selectedBucket;
     final initialBucketGen = _catalog.bucketSwitchGeneration;
     final sharesEligible =
-        !_isReadOnlyOobRecovery && widget.session.isSharesEligible();
-    final canShare = sharesEligible && isObjectShareable(item);
-    final isSharePendingCommit =
-        sharesEligible && isObjectSharePendingCommit(item);
+        !_isReadOnlyOobRecovery &&
+        !widget.session.isDisposed &&
+        widget.session.isSharesEligible();
+    final canShare =
+        sharesEligible &&
+        !item.key.endsWith('/') &&
+        s3IsCommittedDatamap(item.dataMap);
     final selected = await showExplorerFileContextMenu(
       context: menuContext,
       globalPosition: globalPosition,
@@ -889,7 +974,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       isReadOnly: _isReadOnlyOobRecovery,
       isRawCiphertextOnly: _isRawOnlyOobRecovery,
       canShare: canShare,
-      isSharePendingCommit: isSharePendingCommit,
+      isSharePendingCommit: false,
     );
     if (!mounted) return;
     if (selected == null ||
@@ -918,15 +1003,154 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
       case ExplorerFileMenuAction.share:
         if (_isReadOnlyOobRecovery ||
+            widget.session.isDisposed ||
             !widget.session.isSharesEligible() ||
-            !isObjectShareable(item)) {
+            item.key.endsWith('/') ||
+            !s3IsCommittedDatamap(item.dataMap)) {
           AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
           return;
+        }
+        ObjectMetadata shareTargetItem = item;
+        if (!isObjectShareable(item)) {
+          final leafName = SingleFileTransferService.extractLeafFileName(
+            item.key,
+          );
+          final sizeHint = item.fileLength > BigInt.zero
+              ? item.fileLength.toInt()
+              : item.sizeBytes.toInt();
+          final estQuotaLabel = formatStandaloneQuotaMbLabel(
+            estimateStandaloneQuotaCostBytes(sizeHint),
+          );
+          final confirmed = await showConfirmReuploadForShareDialog(
+            context: context,
+            fileName: leafName,
+            estimatedQuotaLabel: estQuotaLabel,
+            session: widget.session,
+            isCupertino: _isCupertino,
+            isFluent: _isFluent,
+            returnFocusNode: returnFocusNode,
+            fallbackFocusNode: _explorerFocusNode,
+          );
+          if (!confirmed ||
+              !mounted ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
+            if (mounted) {
+              AppAccessibility.restoreFocus(
+                returnFocusNode,
+                _explorerFocusNode,
+              );
+            }
+            return;
+          }
+          final l10n = context.l10n;
+          final promoteGroupId = nextTransferGroupId('promote_share');
+          bool promoteCancelled = false;
+          BuildContext? progressDialogCtx;
+          bool promotionFinished = false;
+          bool dialogPopped = false;
+          void popProgressDialogOnce() {
+            if (dialogPopped) return;
+            final dCtx = progressDialogCtx;
+            if (dCtx == null || !dCtx.mounted) return;
+            final route = ModalRoute.of(dCtx);
+            if (route != null && !route.isCurrent) return;
+            if (Navigator.of(dCtx).canPop()) {
+              dialogPopped = true;
+              Navigator.of(dCtx).pop();
+            }
+          }
+
+          unawaited(
+            showDialog<void>(
+              context: context,
+              barrierDismissible: false,
+              builder: (dialogCtx) {
+                progressDialogCtx = dialogCtx;
+                if (promotionFinished) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    popProgressDialogOnce();
+                  });
+                }
+                return PopScope(
+                  canPop: false,
+                  child: AlertDialog(
+                    content: Row(
+                      children: [
+                        const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Text(
+                            l10n.reuploadForShareProgressTitle(leafName),
+                          ),
+                        ),
+                      ],
+                    ),
+                    actions: [
+                      TextButton(
+                        key: AppKeys.btnCancelReuploadForShareProgress,
+                        onPressed: () {
+                          promoteCancelled = true;
+                          S3NomiSession.cancelTransferGroup(
+                            transferGroupId: promoteGroupId,
+                          );
+                          popProgressDialogOnce();
+                        },
+                        child: Text(l10n.cancelButton),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ).whenComplete(() => dialogPopped = true),
+          );
+          try {
+            shareTargetItem = await _singleFileTransfers
+                .promoteObjectToStandaloneForShare(
+                  item,
+                  bucket: initialBucket,
+                  transferGroupId: promoteGroupId,
+                  isCancelled: () => promoteCancelled,
+                );
+          } catch (e) {
+            final isCancelled =
+                promoteCancelled ||
+                S3nomiErrorFormatter.codeOf(e) == S3nomiErrorCode.cancelled;
+            if (!isCancelled &&
+                mounted &&
+                _isSameBucketSession(initialBucket, initialBucketGen)) {
+              final errL10n = context.l10n;
+              _transfers.showDismissibleErrorSnackbar(
+                context,
+                errL10n.reuploadForShareFailedSnackbar(
+                  S3nomiErrorFormatter.format(e, errL10n),
+                ),
+              );
+            }
+            if (isCancelled && mounted) {
+              AppAccessibility.restoreFocus(
+                returnFocusNode,
+                _explorerFocusNode,
+              );
+            }
+            return;
+          } finally {
+            promotionFinished = true;
+            popProgressDialogOnce();
+          }
+          if (promoteCancelled ||
+              !mounted ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
+            return;
+          }
         }
         await showAdaptiveShareLinkDialog(
           context: context,
           session: widget.session,
-          item: item,
+          item: shareTargetItem,
           bucket: initialBucket,
           isCupertino: _isCupertino,
           isFluent: _isFluent,

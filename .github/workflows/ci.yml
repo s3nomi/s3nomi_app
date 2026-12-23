@@ -5,14 +5,27 @@ on:
     branches:
       - main
       - master
+      - develop
+    paths-ignore:
+      - "**.md"
+      - "LICENSE*"
     tags:
       - "v*"
   pull_request:
     branches:
       - main
       - master
+      - develop
+    paths-ignore:
+      - "**.md"
+      - "LICENSE*"
   workflow_dispatch:
     inputs:
+      run_release_builds:
+        description: "Run cross-platform release builds and packaging"
+        required: false
+        default: true
+        type: boolean
       clobber_release:
         description: "Overwrite existing GitHub Release assets for current version"
         required: false
@@ -24,17 +37,19 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   FRB_CODEGEN_VERSION: "2.13.0"
+  WASM_NIGHTLY_TOOLCHAIN: "nightly-2026-10-09"
 
 jobs:
   rust-checks:
     name: Rust Unit Tests, Clippy & Security Audit
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -85,6 +100,7 @@ jobs:
   wasm-verification:
     name: WebAssembly Bundle & Bridge Freshness
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -94,11 +110,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang libclang-dev
 
-      - name: Install Rust 1.97.1 & nightly toolchains for threaded WASM
+      - name: Install Rust 1.97.1 & pinned nightly toolchains for threaded WASM
         id: rust-wasm-toolchains
         run: |
           rustup toolchain install 1.97.1 --profile minimal --component rustfmt --target wasm32-unknown-unknown
-          rustup toolchain install nightly --profile minimal --component rust-src --target wasm32-unknown-unknown
+          rustup toolchain install "${WASM_NIGHTLY_TOOLCHAIN}" --profile minimal --component rust-src --target wasm32-unknown-unknown
+          rustup toolchain uninstall nightly 2>/dev/null || true
+          rustup toolchain link nightly "$(rustc "+${WASM_NIGHTLY_TOOLCHAIN}" --print sysroot)"
           rustup default 1.97.1
           NIGHTLY_HASH="$(rustc +nightly -vV | sha256sum | awk '{print substr($1, 1, 16)}')"
           echo "nightly_hash=${NIGHTLY_HASH}" >> "${GITHUB_OUTPUT}"
@@ -149,6 +167,8 @@ jobs:
           ./tool/dev.sh verify-web-pkg --save-manifest "${RUNNER_TEMP}/committed_web_pkg.manifest"
 
       - name: Build & verify 256 MiB-bounded threaded WebAssembly bundle & <1.2 MiB WebRTC OOB sidecar
+        env:
+          RUSTUP_TOOLCHAIN_NIGHTLY: ${{ env.WASM_NIGHTLY_TOOLCHAIN }}
         run: |
           ./tool/build_web_wasm.sh
           ./tool/build_oob_wasm.sh
@@ -196,6 +216,7 @@ jobs:
   dart-analyze-and-test:
     name: Flutter Analyze & Headless Test Suite
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -235,6 +256,9 @@ jobs:
           git diff --exit-code lib/src/l10n/
           test -z "$(git ls-files --others --exclude-standard -- lib/src/l10n/)"
 
+      - name: Verify Dart formatting (80-column limit)
+        run: dart format --output=none --set-exit-if-changed lib test integration_test
+
       - name: Run flutter analyze (zero warnings/deprecations)
         run: flutter analyze --fatal-infos --fatal-warnings
 
@@ -248,7 +272,11 @@ jobs:
   release-smoke-builds:
     name: Release Build Smoke Check (${{ matrix.target }})
     needs: [rust-checks, wasm-verification, dart-analyze-and-test]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_release_builds)
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -318,16 +346,32 @@ jobs:
       - name: Fetch Flutter dependencies
         run: flutter pub get
 
-      - name: Pre-install Android NDK with retry
+      - name: Resolve Android NDK version
         if: matrix.target == 'apk'
+        id: android-ndk
         shell: bash
         run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           FLUTTER_EXT="${FLUTTER_ROOT}/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
           NDK_VER=""
           if [[ -f "${FLUTTER_EXT}" ]]; then
             NDK_VER="$(sed -n 's/.*val ndkVersion: String = "\([^"]*\)".*/\1/p' "${FLUTTER_EXT}" | head -n1)"
           fi
+          echo "version=${NDK_VER}" >> "${GITHUB_OUTPUT}"
+          echo "sdk_root=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Android NDK
+        if: matrix.target == 'apk' && steps.android-ndk.outputs.version != '' && steps.android-ndk.outputs.sdk_root != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.android-ndk.outputs.sdk_root }}/ndk/${{ steps.android-ndk.outputs.version }}
+          key: android-ndk-${{ runner.os }}-${{ steps.android-ndk.outputs.version }}
+
+      - name: Pre-install Android NDK with retry
+        if: matrix.target == 'apk'
+        shell: bash
+        run: |
+          SDK_ROOT="${{ steps.android-ndk.outputs.sdk_root }}"
+          NDK_VER="${{ steps.android-ndk.outputs.version }}"
           if [[ -n "${SDK_ROOT}" && "${NDK_VER}" =~ ^[0-9]+(\.[0-9]+)+$ && ! -f "${SDK_ROOT}/ndk/${NDK_VER}/package.xml" ]]; then
             SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
             if [[ ! -x "${SDKMANAGER}" ]]; then
@@ -348,6 +392,45 @@ jobs:
               rm -rf "${SDK_ROOT}/.temp" "${SDK_ROOT}/ndk/${NDK_VER}"
               sleep 5
             done
+          fi
+
+      - name: Configure Android release signing (secrets or non-debug V2/V3 alpha keystore)
+        if: matrix.target == 'apk'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/s3nomi-release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+            echo "S3NOMI_ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
+            echo "S3NOMI_ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS}" >> "${GITHUB_ENV}"
+            echo "S3NOMI_ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "S3NOMI_ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "S3NOMI_REQUIRE_RELEASE_KEYSTORE=1" >> "${GITHUB_ENV}"
+            echo "Using configured Android release signing keystore from GitHub Secrets."
+          else
+            KEYSTORE_PATH="${RUNNER_TEMP}/s3nomi-alpha-release.jks"
+            ALPHA_PASS="$(openssl rand -hex 24)"
+            echo "::add-mask::${ALPHA_PASS}"
+            keytool -genkeypair -noprompt \
+              -keystore "${KEYSTORE_PATH}" \
+              -alias s3nomi-alpha \
+              -keyalg RSA \
+              -keysize 3072 \
+              -validity 10000 \
+              -storepass "${ALPHA_PASS}" \
+              -keypass "${ALPHA_PASS}" \
+              -dname "CN=S3nomi Alpha Release, O=S3nomi, C=US"
+            echo "S3NOMI_ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
+            echo "S3NOMI_ANDROID_KEY_ALIAS=s3nomi-alpha" >> "${GITHUB_ENV}"
+            echo "S3NOMI_ANDROID_KEYSTORE_PASSWORD=${ALPHA_PASS}" >> "${GITHUB_ENV}"
+            echo "S3NOMI_ANDROID_KEY_PASSWORD=${ALPHA_PASS}" >> "${GITHUB_ENV}"
+            echo "Generated non-debug V2/V3 alpha release keystore (validity 10000 days) because ANDROID_KEYSTORE_* secrets are unset."
           fi
 
       - name: Download verified WebAssembly package artifact
@@ -418,6 +501,8 @@ jobs:
             lipo -create -output ./rust/target/release/s3nomi-cli \
               ./rust/target/x86_64-apple-darwin/release/s3nomi-cli \
               ./rust/target/aarch64-apple-darwin/release/s3nomi-cli
+            codesign --force --sign - ./rust/target/release/s3nomi-cli
+            codesign --verify --verbose=2 ./rust/target/release/s3nomi-cli
             ARCHS="$(lipo -archs ./rust/target/release/s3nomi-cli)"
             echo "macOS universal s3nomi-cli archs: ${ARCHS}"
             printf '%s\n' "${ARCHS}" | grep -qw "x86_64"
@@ -658,6 +743,8 @@ jobs:
               DMG_STAGE="${STAGE_TMP}/dmg"
               mkdir -p "${DMG_STAGE}"
               ditto build/macos/Build/Products/Release/s3nomi_app.app "${DMG_STAGE}/S3nomi.app"
+              codesign --force --deep --sign - "${DMG_STAGE}/S3nomi.app"
+              codesign --verify --deep --strict --verbose=2 "${DMG_STAGE}/S3nomi.app"
               ln -s /Applications "${DMG_STAGE}/Applications"
               hdiutil create -volname "S3nomi" -srcfolder "${DMG_STAGE}" -ov -format UDZO \
                 "dist/release/s3nomi-app-${VER}-macos-universal.dmg"
@@ -693,13 +780,9 @@ jobs:
   publish-github-release:
     name: Publish GitHub Release
     needs: [release-smoke-builds]
-    if: >-
-      (github.event_name == 'push' &&
-       (github.ref == 'refs/heads/main' ||
-        startsWith(github.ref, 'refs/tags/v'))) ||
-      (github.event_name == 'workflow_dispatch' &&
-       github.ref == 'refs/heads/main')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:

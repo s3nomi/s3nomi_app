@@ -2101,7 +2101,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get shareOpsecCalloutBody =>
-      'Шифрование с нулевым разглашением скрывает содержимое и имена файлов, но НЕ IP-пакеты P2P UDP. Для анонимности IP используйте VPN или Tor и открывайте ссылки в нативном приложении s3nomi.';
+      'Шифрование с нулевым разглашением скрывает содержимое и имена файлов, но НЕ IP-пакеты P2P UDP. Для анонимности IP используйте VPN или Tor и открывайте ссылки в нативном приложении s3nomi. Отправка этой ссылки также помещает ключ расшифровки этого файла в часть # ссылки — поэтому любой, кто сохранит эту ссылку и получит карту хранения Autonomi (datamap) файла, сможет расшифровывать его вечно, даже после истечения срока действия или отзыва ссылки.';
 
   @override
   String get shareIncludeFilenameTitle =>
@@ -3093,9 +3093,61 @@ class AppLocalizationsRu extends AppLocalizations {
   String get advancedVaultPassphraseTitle => 'Парольная фраза и шифрование';
 
   @override
-  String get shareLinkPendingCommit =>
-      'Поделиться ссылкой (завершение P2P-фиксации…)';
+  String get importGuardianClaimButton => 'Импорт заявки хранителя';
 
   @override
-  String get importGuardianClaimButton => 'Импорт заявки хранителя';
+  String get shareableUploadPromptTitle =>
+      'Сделать эту загрузку доступной для отправки?';
+
+  @override
+  String get shareableUploadPromptMessage =>
+      'Загрузки с немедленной ссылкой фиксируются отдельно с минимальной квотой синхронизации 18 МБ на небольшой файл. Обычная быстрая загрузка объединяет файлы как обычно, а любой файл можно перезагрузить для ссылки позже через меню.';
+
+  @override
+  String get shareableUploadRememberChoiceLabel => 'Запомнить мой выбор';
+
+  @override
+  String get shareableUploadMakeShareableButton => 'Сделать общей';
+
+  @override
+  String get shareableUploadStandardFastButton => 'Обычная загрузка';
+
+  @override
+  String get shareableUploadPreferenceSectionTitle =>
+      'Настройка загрузок для ссылок';
+
+  @override
+  String get shareableUploadPreferenceSectionSubtitle =>
+      'Выберите, как быстрый режим обрабатывает файлы меньше 18 МБ, когда ссылки включены. Режим синхронизации и файлы больше 18 МБ всегда загружаются доступными для ссылок.';
+
+  @override
+  String get shareableUploadPrefAskLabel => 'Спрашивать каждый раз';
+
+  @override
+  String get shareableUploadPrefAlwaysLabel => 'Всегда делать общими';
+
+  @override
+  String get shareableUploadPrefNeverLabel => 'Обычная быстрая загрузка';
+
+  @override
+  String get reuploadForShareDialogTitle =>
+      'Перезагрузить файл для создания ссылки?';
+
+  @override
+  String reuploadForShareDialogMessage(String fileName, String estimatedSize) {
+    return 'Файл $fileName был загружен в пакетном или буферном режиме и должен быть перезагружен как отдельный зафиксированный объект для создания ссылки. Перезагрузка израсходует квоту загрузки (ориентировочно не менее $estimatedSize).';
+  }
+
+  @override
+  String get reuploadForShareConfirmButton => 'Перезагрузить и поделиться';
+
+  @override
+  String reuploadForShareProgressTitle(String fileName) {
+    return 'Перезагрузка $fileName как отдельного объекта…';
+  }
+
+  @override
+  String reuploadForShareFailedSnackbar(String error) {
+    return 'Не удалось перезагрузить файл для ссылки: $error';
+  }
 }

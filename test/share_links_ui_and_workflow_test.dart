@@ -21,12 +21,14 @@ import 'package:s3nomi_app/src/transfers/folder_upload_coordinator.dart';
 import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
+import 'package:s3nomi_app/src/utils/deep_link_bridge.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/connection/open_shared_link_card.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/explorer/explorer_dialogs.dart';
+import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'package:s3nomi_app/src/widgets/adaptive/adaptive_context.dart';
 
@@ -723,7 +725,7 @@ void main() {
 
   group('35.3 Post-Commit Visibility Gate & Read-Only OOB Hiding', () {
     testWidgets(
-      'Share Link appears strictly on committed standalone (batchOffset == 0) in non-recovery sessions across Explorer and DurabilityInspectorView',
+      'Share action in 3-dot menu appears strictly on truly committed items in non-recovery sessions while DurabilityInspectorView gates on standalone committed',
       (tester) async {
         final session = await tester.runAsync(
           () => createWarmSession(bucket: 'visibility-gate-bkt'),
@@ -772,29 +774,22 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        // 01_spooled.bin -> disabled pending-commit action (not clickable)
+        // 01_spooled.bin -> hidden (Share appears strictly on truly committed items)
         await tester.tap(find.byKey(AppKeys.fileOptions(0)));
         await tester.pumpAndSettleAsync();
-        final spooledMenuFinder = find.byKey(AppKeys.menuItemShareFile);
-        expect(spooledMenuFinder, findsOneWidget);
-        expect(
-          tester.widget<PopupMenuItem<dynamic>>(spooledMenuFinder).enabled,
-          isFalse,
-        );
-        expect(
-          find.descendant(
-            of: spooledMenuFinder,
-            matching: find.textContaining('Finalizing P2P commit'),
-          ),
-          findsOneWidget,
-        );
+        expect(find.byKey(AppKeys.menuItemShareFile), findsNothing);
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettleAsync();
 
-        // 02_batched.bin -> hidden
+        // 02_batched.bin -> shown and enabled for quota-warned standalone re-upload promotion
         await tester.tap(find.byKey(AppKeys.fileOptions(1)));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(AppKeys.menuItemShareFile), findsNothing);
+        final batchedMenuFinder = find.byKey(AppKeys.menuItemShareFile);
+        expect(batchedMenuFinder, findsOneWidget);
+        expect(
+          tester.widget<PopupMenuItem<dynamic>>(batchedMenuFinder).enabled,
+          isTrue,
+        );
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettleAsync();
 
@@ -974,6 +969,20 @@ void main() {
             expect(
               _contrastRatio(opsecText.style!.color!, opsecBg),
               greaterThanOrEqualTo(7.0),
+            );
+            expect(
+              find.descendant(
+                of: find.byKey(AppKeys.bannerShareOpsecNotice),
+                matching: find.textContaining('decryption key in the # part'),
+              ),
+              findsOneWidget,
+            );
+            expect(
+              find.descendant(
+                of: find.byKey(AppKeys.bannerShareOpsecNotice),
+                matching: find.textContaining('decrypt this file forever'),
+              ),
+              findsOneWidget,
             );
 
             // Include filename + 24h TTL + burn-after-reading (max_opens = 1)
@@ -1853,7 +1862,19 @@ void main() {
           await tester.pumpAndSettleAsync();
           expect(find.byKey(AppKeys.switchAllowLinkSharing), findsNothing);
 
-          // 3. BucketExplorerView hides Share Upload Options menu item.
+          // 3. BucketExplorerView hides Share Upload Options menu item and 3-dot Share action.
+          mockServer.seedObject(
+            session,
+            ObjectMetadata(
+              key: 'private_doc.bin',
+              sizeBytes: BigInt.from(256),
+              dataMap: 'autonomi://{"chunks":["c-ineligible"]}',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(256),
+              isStandalone: true,
+              lastModifiedEpochMs: 1775800000000,
+            ),
+          );
           await tester.pumpWidget(
             buildShellHarness(
               BucketExplorerView(
@@ -1867,10 +1888,763 @@ void main() {
           await tester.tap(find.byKey(AppKeys.fabUpload));
           await tester.pumpAndSettleAsync();
           expect(find.byKey(AppKeys.btnOpenUploadShareOptions), findsNothing);
+          await tester.tapAt(const Offset(5, 5));
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(find.byKey(AppKeys.fileOptions(0)));
+          await tester.tap(find.byKey(AppKeys.fileOptions(0)));
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.menuItemShareFile), findsNothing);
+          await tester.tapAt(const Offset(5, 5));
+          await tester.pumpAndSettleAsync();
+
+          // 4. SettingsView hides Shareable Upload Preference card.
+          await tester.pumpWidget(
+            buildShellHarness(
+              SettingsView(
+                session: session,
+                initialCategory: SettingsCategory.storage,
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(
+            find.byKey(AppKeys.settingsShareableUploadPreferenceCard),
+            findsNothing,
+          );
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pumpAndSettleAsync();
         }
       },
     );
+
+    test('shareable upload policy computes S3N v3 ciphertext sizes and skips prompts in Sync Mode or for large files', () {
+      expect(estimateS3nV3CiphertextBytes(0), equals(48));
+      expect(estimateS3nV3CiphertextBytes(100), equals(148));
+      expect(estimateS3nV3CiphertextBytes(8388608), equals(32 + 8388608 + 16));
+      expect(estimateS3nV3CiphertextBytes(8388609), equals(32 + 8388609 + 32));
+      expect(isAlreadyLargeForStandaloneSync(17999920), isFalse);
+      expect(isAlreadyLargeForStandaloneSync(17999921), isTrue);
+      expect(
+        estimateStandaloneQuotaCostBytes(256),
+        equals(kStandaloneSyncQuotaFloorBytes),
+      );
+      expect(estimateStandaloneQuotaCostBytes(25000000), equals(25000000));
+
+      // Ineligible accounts never prompt and never upload standalone.
+      expect(
+        resolveUploadShareableDecision(
+          sharesEligible: false,
+          explicitAllowLinkSharing: null,
+          fastMode: true,
+          plaintextSizes: const [1024],
+          savedPreference: ShareableUploadPreference.always,
+        ),
+        equals((shouldPrompt: false, defaultAllowLinkSharing: false)),
+      );
+
+      // Explicit override bypasses prompt.
+      expect(
+        resolveUploadShareableDecision(
+          sharesEligible: true,
+          explicitAllowLinkSharing: true,
+          fastMode: true,
+          plaintextSizes: const [1024],
+          savedPreference: ShareableUploadPreference.never,
+        ),
+        equals((shouldPrompt: false, defaultAllowLinkSharing: true)),
+      );
+
+      // Sync Mode auto-enables standalone sharing with zero prompt.
+      expect(
+        resolveUploadShareableDecision(
+          sharesEligible: true,
+          explicitAllowLinkSharing: null,
+          fastMode: false,
+          plaintextSizes: const [1024],
+          savedPreference: ShareableUploadPreference.ask,
+        ),
+        equals((shouldPrompt: false, defaultAllowLinkSharing: true)),
+      );
+
+      // All files > 18 MB ciphertext auto-enable standalone sharing with zero prompt.
+      expect(
+        resolveUploadShareableDecision(
+          sharesEligible: true,
+          explicitAllowLinkSharing: null,
+          fastMode: true,
+          plaintextSizes: const [18000000],
+          savedPreference: ShareableUploadPreference.ask,
+        ),
+        equals((shouldPrompt: false, defaultAllowLinkSharing: true)),
+      );
+
+      // Mixed selection prompts when preference is ask, while large file stays standalone even if user picks standard.
+      expect(
+        resolveUploadShareableDecision(
+          sharesEligible: true,
+          explicitAllowLinkSharing: null,
+          fastMode: true,
+          plaintextSizes: const [1024, 19000000],
+          savedPreference: ShareableUploadPreference.ask,
+        ),
+        equals((shouldPrompt: true, defaultAllowLinkSharing: false)),
+      );
+      expect(
+        resolveEffectiveFileAllowLinkSharing(
+          sharesEligible: true,
+          selectionAllowLinkSharing: false,
+          plaintextBytes: 19000000,
+        ),
+        isTrue,
+      );
+      expect(
+        resolveEffectiveFileAllowLinkSharing(
+          sharesEligible: true,
+          selectionAllowLinkSharing: false,
+          plaintextBytes: 1024,
+        ),
+        isFalse,
+      );
+    });
+
+    testWidgets(
+      'eligible Fast Mode upload prompts for shareability, remembers user preference, and promotes non-standalone files from the 3-dot Share menu',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final backend = InMemoryPreferencesBackend();
+        AppPersistenceService.debugSetInstance(
+          AppPersistenceService(prefs: backend),
+        );
+        addTearDown(() => AppPersistenceService.debugSetInstance(null));
+
+        final localSrv = await tester.runAsync(() => MockS3Server.start());
+        localSrv!.setSharesEligible(eligible: true);
+        addTearDown(() => localSrv.stop());
+
+        final session = await tester.runAsync(() async {
+          final s = S3NomiSession(
+            config: localSrv.config(
+              bucket: 'share-ux-bkt',
+              passphrase: 'ShareUxPassphrase!2026',
+            ),
+          );
+          await s.verifyAndConnect();
+          return s;
+        });
+        addTearDown(session!.dispose);
+        expect(session.isSharesEligible(), isTrue);
+
+        // Seed a non-standalone committed batched object for 3-dot promotion.
+        final batchedBytes = Uint8List.fromList(
+          utf8.encode('batched object promoted to standalone for link sharing'),
+        );
+        await tester.runAsync(
+          () => session.uploadObjectMode(
+            key: '02_batched_promote.txt',
+            rawBytes: batchedBytes,
+            isSync: true,
+            bucket: 'share-ux-bkt',
+          ),
+        );
+        final beforePromote = session.getObjectMetadata(
+          key: '02_batched_promote.txt',
+          bucket: 'share-ux-bkt',
+        );
+        expect(beforePromote, isNotNull);
+        expect(beforePromote!.isStandalone, isFalse);
+        expect(beforePromote.dataMap, startsWith('autonomi://'));
+
+        // 1. SettingsView shows Shareable Upload Preference card when eligible.
+        await tester.pumpWidget(
+          _ShareMaterialHarness(
+            child: SettingsView(
+              session: session,
+              initialCategory: SettingsCategory.storage,
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.settingsShareableUploadPreferenceCard),
+          findsOneWidget,
+        );
+
+        // 2. Ask dialog: Make Shareable + Remember my choice persists always and returns true.
+        bool? dialogResult;
+        await tester.pumpWidget(
+          _ShareMaterialHarness(
+            child: Builder(
+              builder: (ctx) => ElevatedButton(
+                key: AppKeys.fabUpload,
+                onPressed: () {
+                  unawaited(
+                    showAskUploadShareableDialog(
+                      context: ctx,
+                      session: session,
+                    ).then((v) => dialogResult = v),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.fabUpload));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.dialogAskUploadShareable), findsOneWidget);
+        await tester.tap(find.byKey(AppKeys.toggleRememberShareableChoice));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnUploadMakeShareable));
+        await tester.pumpAndSettleAsync();
+        expect(dialogResult, isTrue);
+        expect(
+          await AppPersistenceService.instance.loadShareableUploadPreference(),
+          equals(ShareableUploadPreference.always),
+        );
+
+        // Reset to ask and verify Cancel does not overwrite saved preference.
+        await AppPersistenceService.instance.setShareableUploadPreference(
+          ShareableUploadPreference.ask,
+        );
+        await tester.tap(find.byKey(AppKeys.fabUpload));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.toggleRememberShareableChoice));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnCancelShareablePrompt));
+        await tester.pumpAndSettleAsync();
+        expect(dialogResult, isNull);
+        expect(
+          await AppPersistenceService.instance.loadShareableUploadPreference(),
+          equals(ShareableUploadPreference.ask),
+        );
+
+        // 3. BucketExplorerView 3-dot Share on non-standalone file opens quota warning dialog,
+        //    re-uploads standalone on confirm, and immediately opens the Share Link dialog.
+        await tester.pumpWidget(
+          _ShareMaterialHarness(
+            child: BucketExplorerView(
+              session: session,
+              isActive: true,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.fileOptions(0)));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.menuItemShareFile), findsOneWidget);
+        await tester.tap(find.byKey(AppKeys.menuItemShareFile));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.dialogConfirmReuploadForShare),
+          findsOneWidget,
+        );
+        expect(find.textContaining('18 MB'), findsOneWidget);
+
+        await tester.tap(find.byKey(AppKeys.btnConfirmReuploadForShare));
+        await tester.pumpUntilWidgetFound(find.byKey(AppKeys.dialogShareLink));
+        await tester.pumpAndSettleAsync();
+
+        final afterPromote = session.getObjectMetadata(
+          key: '02_batched_promote.txt',
+          bucket: 'share-ux-bkt',
+        );
+        expect(afterPromote, isNotNull);
+        expect(afterPromote!.isStandalone, isTrue);
+        expect(afterPromote.batchOffset, equals(BigInt.zero));
+        expect(find.byKey(AppKeys.dialogShareLink), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'eligible Fast Mode upload prompts once for small files and skips prompt in Sync Mode or for large files',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final backend = InMemoryPreferencesBackend();
+        AppPersistenceService.debugSetInstance(
+          AppPersistenceService(prefs: backend),
+        );
+        addTearDown(() => AppPersistenceService.debugSetInstance(null));
+
+        final localSrv = await tester.runAsync(() => MockS3Server.start());
+        localSrv!.setSharesEligible(eligible: true);
+        addTearDown(() => localSrv.stop());
+
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_share_prompt_'),
+        );
+        addTearDown(() async {
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+        final smallFile = File('${tmpDir!.path}/small_note.txt')
+          ..writeAsStringSync('small confidential note');
+        final largeFile = File('${tmpDir.path}/large_video.bin');
+        final largeRaf = largeFile.openSync(mode: FileMode.write);
+        largeRaf.truncateSync(18000500);
+        largeRaf.closeSync();
+
+        final session = await tester.runAsync(() async {
+          final s = S3NomiSession(
+            config: localSrv.config(
+              bucket: 'share-prompt-bkt',
+              passphrase: 'SharePromptPass!2026',
+            ),
+          );
+          await s.verifyAndConnect();
+          s.setFastMode(enabled: true);
+          return s;
+        });
+        addTearDown(session!.dispose);
+
+        final transfers = ExplorerTransferController();
+        addTearDown(transfers.dispose);
+        final host = ExplorerTransferHost(
+          getSession: () => session,
+          getBucketSwitchGeneration: () => 0,
+          getCurrentPrefix: () => '',
+          setCurrentPrefixRaw: (_) {},
+          getSubfolders: () => const <String>[],
+          getFastMode: () => session.isFastMode(),
+          getSyncInProgress: () => false,
+          getMaxWorkers: () => 2,
+          isMounted: () => true,
+          isSameBucketSession: (b, g) => b == 'share-prompt-bkt' && g == 0,
+          refreshLocalState: () {},
+          loadStateFromRust: ({bool syncGateway = true}) async {},
+          syncRemotePrefixIntoSession: (_, _) async => false,
+          syncAndCollectRemotePrefixObjects: (_, _) async =>
+              const <ObjectMetadata>[],
+        );
+        final service = SingleFileTransferService(
+          host: host,
+          controller: transfers,
+        );
+
+        late BuildContext capturedCtx;
+        await tester.pumpWidget(
+          _ShareMaterialHarness(
+            child: Builder(
+              builder: (ctx) {
+                capturedCtx = ctx;
+                return const SizedBox.expand();
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        Future<void> waitForUpload(Future<void> future) async {
+          var done = false;
+          Object? err;
+          unawaited(
+            future.then(
+              (_) => done = true,
+              onError: (Object e) {
+                err = e;
+                done = true;
+              },
+            ),
+          );
+          final deadline = DateTime.now().add(const Duration(seconds: 30));
+          while (!done && DateTime.now().isBefore(deadline)) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+            await tester.pump();
+          }
+          expect(done, isTrue, reason: 'Upload did not complete within 30s');
+          if (err != null) throw err!;
+          await tester.pumpAndSettleAsync();
+        }
+
+        // 1. Fast Mode + small file -> shows dialogAskUploadShareable; choosing Standard Upload keeps non-standalone.
+        final standardFuture = service.pickAndUploadFiles(
+          capturedCtx,
+          pickNativeFilesOverride: () async => [
+            (
+              name: 'small_standard.txt',
+              path: smallFile.path,
+              readBytes: smallFile.readAsBytes,
+            ),
+          ],
+          wipeAndroidFiles: (_) async {},
+          wipeIOSFiles: (_) async {},
+        );
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.dialogAskUploadShareable),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUploadStandardFast));
+        await tester.pumpAndSettleAsync();
+        await waitForUpload(standardFuture);
+        final standardMeta = session.getObjectMetadata(
+          key: 'small_standard.txt',
+          bucket: 'share-prompt-bkt',
+        );
+        expect(standardMeta?.isStandalone, isFalse);
+
+        // 2. Fast Mode + small file -> choosing Make Shareable uploads standalone.
+        final shareFuture = service.pickAndUploadFiles(
+          capturedCtx,
+          pickNativeFilesOverride: () async => [
+            (
+              name: 'small_shareable.txt',
+              path: smallFile.path,
+              readBytes: smallFile.readAsBytes,
+            ),
+          ],
+          wipeAndroidFiles: (_) async {},
+          wipeIOSFiles: (_) async {},
+        );
+        await tester.pumpUntilWidgetFound(
+          find.byKey(AppKeys.dialogAskUploadShareable),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUploadMakeShareable));
+        await tester.pumpAndSettleAsync();
+        await waitForUpload(shareFuture);
+        final shareMeta = session.getObjectMetadata(
+          key: 'small_shareable.txt',
+          bucket: 'share-prompt-bkt',
+        );
+        expect(shareMeta?.isStandalone, isTrue);
+
+        // 3. Sync Mode + small file -> NO prompt and auto-uploads standalone.
+        session.setFastMode(enabled: false);
+        final syncFuture = service.pickAndUploadFiles(
+          capturedCtx,
+          pickNativeFilesOverride: () async => [
+            (
+              name: 'sync_auto_share.txt',
+              path: smallFile.path,
+              readBytes: smallFile.readAsBytes,
+            ),
+          ],
+          wipeAndroidFiles: (_) async {},
+          wipeIOSFiles: (_) async {},
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.dialogAskUploadShareable), findsNothing);
+        await waitForUpload(syncFuture);
+        final syncMeta = session.getObjectMetadata(
+          key: 'sync_auto_share.txt',
+          bucket: 'share-prompt-bkt',
+        );
+        expect(syncMeta?.isStandalone, isTrue);
+
+        // 4. Fast Mode + > 18 MB file -> NO prompt and auto-uploads standalone.
+        session.setFastMode(enabled: true);
+        final largeFuture = service.pickAndUploadFiles(
+          capturedCtx,
+          pickNativeFilesOverride: () async => [
+            (
+              name: 'large_auto_share.bin',
+              path: largeFile.path,
+              readBytes: largeFile.readAsBytes,
+            ),
+          ],
+          wipeAndroidFiles: (_) async {},
+          wipeIOSFiles: (_) async {},
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.dialogAskUploadShareable), findsNothing);
+        await waitForUpload(largeFuture);
+        final largeMeta = session.getObjectMetadata(
+          key: 'large_auto_share.bin',
+          bucket: 'share-prompt-bkt',
+        );
+        expect(largeMeta?.isStandalone, isTrue);
+      },
+    );
+
+    test('standalone share drop page enforces WCAG AAA link and primary button contrast in light and dark modes', () {
+      final html = File('web/share.html').readAsStringSync();
+      expect(html, contains('a,a:visited{color:var(--a)}'));
+      expect(html, contains('.btn,.btn:visited{'));
+      expect(
+        html,
+        contains(
+          '.p,.p:visited{background:var(--a);color:var(--p);border-color:var(--a)}',
+        ),
+      );
+
+      Color parseHex(String hex) {
+        final clean = hex.startsWith('#') ? hex.substring(1) : hex;
+        final expanded = clean.length == 3
+            ? clean.split('').map((c) => '$c$c').join()
+            : clean;
+        return Color(int.parse('ff$expanded', radix: 16));
+      }
+
+      // Light mode palette
+      final lightSurface = parseHex('#fff');
+      final lightAccent = parseHex('#0a367f');
+      final lightPrimaryFg = parseHex('#fff');
+      expect(
+        _contrastRatio(lightAccent, lightSurface),
+        greaterThanOrEqualTo(7.0),
+      );
+      expect(
+        _contrastRatio(lightPrimaryFg, lightAccent),
+        greaterThanOrEqualTo(7.0),
+      );
+
+      // Dark mode palette
+      final darkSurface = parseHex('#111827');
+      final darkAccent = parseHex('#93c5fd');
+      final darkPrimaryFg = parseHex('#090d16');
+      expect(
+        _contrastRatio(darkAccent, darkSurface),
+        greaterThanOrEqualTo(7.0),
+      );
+      expect(
+        _contrastRatio(darkPrimaryFg, darkAccent),
+        greaterThanOrEqualTo(7.0),
+      );
+
+      // Verify dark-mode primary foreground token is defined and base .p does not overwrite it.
+      expect(html, contains('--p:#fff'));
+      expect(html, contains('--p:#090d16'));
+      expect(html, isNot(contains('.p{color:#090d16}')));
+    });
+
+    test('DeepLinkBridge preserves share link fragment from Linux CLI args and clears on consume', () async {
+      DeepLinkBridge.instance.resetForTesting();
+      addTearDown(DeepLinkBridge.instance.resetForTesting);
+
+      const shareUri =
+          's3nomi://share/sh_AbCdEfGhIjKlMnOpQrStUv#ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcde';
+      await DeepLinkBridge.instance.init(<String>['--some-flag', shareUri]);
+
+      expect(DeepLinkBridge.instance.pendingUri.value, equals(shareUri));
+      expect(DeepLinkBridge.instance.consumePendingUri(), equals(shareUri));
+      expect(DeepLinkBridge.instance.pendingUri.value, isNull);
+      expect(DeepLinkBridge.instance.consumePendingUri(), isNull);
+    });
+
+    test('Linux xdg scheme registration escapes Freedesktop Exec values, enforces idempotency, and refuses symlinks in temp XDG dirs', () {
+      if (!Platform.isLinux) return;
+      final clangCheck = Process.runSync('sh', <String>[
+        '-c',
+        'command -v clang++',
+      ]);
+      if (clangCheck.exitCode != 0) return;
+
+      final tmpDir = Directory.systemTemp.createTempSync(
+        's3nomi_xdg_reg_test_',
+      );
+      try {
+        final testCpp = File('${tmpDir.path}/xdg_test.cc');
+        testCpp.writeAsStringSync(r'''
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "xdg_scheme_registration.h"
+
+namespace {
+
+std::string ReadAll(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  assert(in.good());
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+void WriteAll(const std::string& path, const std::string& data) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  assert(out.good());
+  out << data;
+  assert(out.good());
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  assert(argc == 2);
+  const std::string root(argv[1]);
+
+  // 1. Control-character & relative-path rejection.
+  assert(s3nomi_xdg::EscapeDesktopExecPath("").empty());
+  assert(s3nomi_xdg::EscapeDesktopExecPath("relative/s3nomi_app").empty());
+  assert(s3nomi_xdg::EscapeDesktopExecPath("/opt/s3nomi\nExec=evil").empty());
+  assert(s3nomi_xdg::EscapeDesktopExecPath(std::string("/opt/a\x01b", 8)).empty());
+
+  // 2. Freedesktop v1.5 Exec= escaping (spaces, %, ", `, $, \).
+  const std::string tricky = "/opt/My Apps/s3nomi 100% \"quoted\" `cmd` $HOME\\bin.AppImage";
+  const std::string escaped = s3nomi_xdg::EscapeDesktopExecPath(tricky);
+  assert(escaped ==
+         "\"/opt/My Apps/s3nomi 100%% \\\\\"quoted\\\\\" \\\\`cmd\\\\` \\\\$HOME\\\\\\\\bin.AppImage\" %u");
+
+  // 3. Ephemeral & dev path detection.
+  assert(s3nomi_xdg::IsEphemeralAppImageMountOrCache("/tmp/.mount_s3nomiXYZ/usr/bin/s3nomi_app"));
+  assert(s3nomi_xdg::IsEphemeralAppImageMountOrCache("/run/user/1000/s3nomi-appimage-1000/mounts/abc/AppRun"));
+  assert(!s3nomi_xdg::IsEphemeralAppImageMountOrCache("/home/alice/Applications/S3nomi.AppImage"));
+  assert(s3nomi_xdg::IsDevBuildOrTempPath("/home/alice/s3nomi_app/build/linux/x64/release/bundle/s3nomi_app"));
+  assert(s3nomi_xdg::IsDevBuildOrTempPath("/tmp/s3nomi_app"));
+  assert(!s3nomi_xdg::IsDevBuildOrTempPath("/home/alice/Applications/S3nomi.AppImage"));
+
+  // 4. mimeapps.list parsing and upsert preserving unrelated sections.
+  assert(!s3nomi_xdg::MimeAppsMapsSchemeToDesktop(
+      "[Added Associations]\nx-scheme-handler/s3nomi=com.s3nomi.app.desktop\n",
+      "x-scheme-handler/s3nomi", "com.s3nomi.app.desktop"));
+  assert(s3nomi_xdg::MimeAppsMapsSchemeToDesktop(
+      "[Default Applications]\nx-scheme-handler/s3nomi=com.s3nomi.app.desktop\n",
+      "x-scheme-handler/s3nomi", "com.s3nomi.app.desktop"));
+  assert(s3nomi_xdg::MimeAppsMapsSchemeToDesktop(
+      "[Default Applications]\nx-scheme-handler/s3nomi=com.s3nomi.app.desktop;other.desktop;\n",
+      "x-scheme-handler/s3nomi", "com.s3nomi.app.desktop"));
+  assert(!s3nomi_xdg::MimeAppsMapsSchemeToDesktop(
+      "[Default Applications]\nx-scheme-handler/s3nomi=other.desktop;com.s3nomi.app.desktop;\n",
+      "x-scheme-handler/s3nomi", "com.s3nomi.app.desktop"));
+
+  const std::string existing_mime =
+      "[Added Associations]\n"
+      "text/plain=org.example.editor.desktop;\n\n"
+      "[Default Applications]\n"
+      "text/plain=org.example.editor.desktop\n"
+      "x-scheme-handler/s3nomi=old.desktop\n";
+  const std::string updated_mime = s3nomi_xdg::UpsertMimeAppsDefault(
+      existing_mime, "x-scheme-handler/s3nomi", "com.s3nomi.app.desktop");
+  assert(updated_mime.find("text/plain=org.example.editor.desktop\n") != std::string::npos);
+  assert(updated_mime.find("x-scheme-handler/s3nomi=com.s3nomi.app.desktop\n") != std::string::npos);
+  assert(updated_mime.find("old.desktop") == std::string::npos);
+
+  const std::string appended_mime = s3nomi_xdg::UpsertMimeAppsDefault(
+      "[Added Associations]\ntext/plain=a.desktop\n",
+      "x-scheme-handler/s3nomi", "com.s3nomi.app.desktop");
+  assert(s3nomi_xdg::MimeAppsMapsSchemeToDesktop(
+      appended_mime, "x-scheme-handler/s3nomi", "com.s3nomi.app.desktop"));
+
+  // 5. End-to-end registration into temp XDG_DATA_HOME / XDG_CONFIG_HOME.
+  const std::string data_home = root + "/data_home";
+  const std::string config_home = root + "/config_home";
+  const std::string fake_app = root + "/My S3nomi 100%.AppImage";
+  const std::string fake_icon = root + "/source_icon.png";
+  WriteAll(fake_app, "#!/bin/sh\n");
+  assert(::chmod(fake_app.c_str(), 0755) == 0);
+  WriteAll(fake_icon, "FAKEPNGDATA");
+
+  assert(s3nomi_xdg::RegisterLinuxUriSchemeHandlerWithPaths(
+      fake_app, fake_icon, data_home, config_home, /*run_external_tools=*/false));
+
+  const std::string desktop_path = data_home + "/applications/com.s3nomi.app.desktop";
+  const std::string mime_path = config_home + "/mimeapps.list";
+  const std::string icon_path = data_home + "/icons/hicolor/256x256/apps/com.s3nomi.app.png";
+
+  const std::string desktop_body = ReadAll(desktop_path);
+  assert(desktop_body.find("Exec=\"" + root + "/My S3nomi 100%%.AppImage\" %u\n") !=
+         std::string::npos);
+  assert(desktop_body.find("MimeType=x-scheme-handler/s3nomi;\n") != std::string::npos);
+  assert(desktop_body.find("Icon=com.s3nomi.app\n") != std::string::npos);
+  assert(s3nomi_xdg::MimeAppsMapsSchemeToDesktop(
+      ReadAll(mime_path), "x-scheme-handler/s3nomi", "com.s3nomi.app.desktop"));
+  assert(ReadAll(icon_path) == "FAKEPNGDATA");
+
+  // 6. Idempotent fast-path preserves inode on second call.
+  struct stat st_desktop_1{};
+  struct stat st_mime_1{};
+  assert(::stat(desktop_path.c_str(), &st_desktop_1) == 0);
+  assert(::stat(mime_path.c_str(), &st_mime_1) == 0);
+  assert(s3nomi_xdg::RegisterLinuxUriSchemeHandlerWithPaths(
+      fake_app, fake_icon, data_home, config_home, /*run_external_tools=*/false));
+  struct stat st_desktop_2{};
+  struct stat st_mime_2{};
+  assert(::stat(desktop_path.c_str(), &st_desktop_2) == 0);
+  assert(::stat(mime_path.c_str(), &st_mime_2) == 0);
+  assert(st_desktop_1.st_ino == st_desktop_2.st_ino);
+  assert(st_mime_1.st_ino == st_mime_2.st_ino);
+
+  // 7. Symlink refusal on desktop file and mimeapps.list.
+  const std::string sym_data = root + "/sym_data";
+  const std::string sym_cfg = root + "/sym_cfg";
+  const std::string victim = root + "/victim.txt";
+  WriteAll(victim, "UNTOUCHED");
+  assert(::mkdir(sym_data.c_str(), 0700) == 0);
+  assert(::mkdir((sym_data + "/applications").c_str(), 0700) == 0);
+  assert(::mkdir(sym_cfg.c_str(), 0700) == 0);
+  assert(::symlink(victim.c_str(), (sym_data + "/applications/com.s3nomi.app.desktop").c_str()) == 0);
+  assert(!s3nomi_xdg::RegisterLinuxUriSchemeHandlerWithPaths(
+      fake_app, fake_icon, sym_data, sym_cfg, /*run_external_tools=*/false));
+  assert(ReadAll(victim) == "UNTOUCHED");
+
+  const std::string sym_data_2 = root + "/sym_data_2";
+  const std::string sym_cfg_2 = root + "/sym_cfg_2";
+  assert(::mkdir(sym_data_2.c_str(), 0700) == 0);
+  assert(::mkdir(sym_cfg_2.c_str(), 0700) == 0);
+  assert(::symlink(victim.c_str(), (sym_cfg_2 + "/mimeapps.list").c_str()) == 0);
+  assert(!s3nomi_xdg::RegisterLinuxUriSchemeHandlerWithPaths(
+      fake_app, fake_icon, sym_data_2, sym_cfg_2, /*run_external_tools=*/false));
+  assert(ReadAll(victim) == "UNTOUCHED");
+
+  std::cout << "XDG_SCHEME_REGISTRATION_TEST_OK\n";
+  return 0;
+}
+''');
+        final testBin = '${tmpDir.path}/xdg_test';
+        final compile = Process.runSync('clang++', <String>[
+          '-std=c++17',
+          '-Wall',
+          '-Wextra',
+          '-Werror',
+          '-Ilinux/runner',
+          'linux/runner/xdg_scheme_registration.cc',
+          testCpp.path,
+          '-o',
+          testBin,
+        ]);
+        expect(
+          compile.exitCode,
+          equals(0),
+          reason:
+              'Failed to compile xdg_scheme_registration test:\n${compile.stdout}\n${compile.stderr}',
+        );
+
+        final run = Process.runSync(testBin, <String>[tmpDir.path]);
+        expect(
+          run.exitCode,
+          equals(0),
+          reason:
+              'xdg_scheme_registration test failed:\n${run.stdout}\n${run.stderr}',
+        );
+        expect(
+          run.stdout.toString(),
+          contains('XDG_SCHEME_REGISTRATION_TEST_OK'),
+        );
+
+        final validateCheck = Process.runSync('sh', <String>[
+          '-c',
+          'command -v desktop-file-validate',
+        ]);
+        if (validateCheck.exitCode == 0) {
+          final validateRes = Process.runSync('desktop-file-validate', <String>[
+            '${tmpDir.path}/data_home/applications/com.s3nomi.app.desktop',
+          ]);
+          expect(
+            validateRes.exitCode,
+            equals(0),
+            reason:
+                'desktop-file-validate rejected generated .desktop:\n${validateRes.stdout}\n${validateRes.stderr}',
+          );
+        }
+      } finally {
+        if (tmpDir.existsSync()) {
+          tmpDir.deleteSync(recursive: true);
+        }
+      }
+    });
   });
 }

@@ -202,6 +202,68 @@ impl S3HttpClient {
         s3n_bind_hex: Option<&str>,
         precondition: ConditionalPutPrecondition<'_>,
     ) -> Result<ConditionalPutOutcome, S3nomiError> {
+        self.put_object_conditional_with_metadata(
+            bucket,
+            key,
+            payload_bytes,
+            is_sync,
+            standalone,
+            s3n_bind_hex,
+            precondition,
+            None,
+            &[],
+            false,
+        )
+    }
+
+    /// Uploads a raw already-encrypted ciphertext object (e.g. `.age`, `.gpg`, `rclone`) with
+    /// `x-s3nomi-sync: true` and `x-s3nomi-standalone: true`, preserving the original
+    /// `Content-Type` and user `x-amz-meta-*` headers without wrapping or asserting `S3N\x03`.
+    pub fn put_raw_ciphertext_standalone_with_metadata(
+        &self,
+        bucket: &str,
+        key: &str,
+        raw_ciphertext: bytes::Bytes,
+        content_type: Option<&str>,
+        user_metadata: &BTreeMap<String, String>,
+    ) -> Result<PutObjectResult, S3nomiError> {
+        let meta_pairs: Vec<(&str, &str)> = user_metadata
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        match self.put_object_conditional_with_metadata(
+            bucket,
+            key,
+            raw_ciphertext,
+            true,
+            true,
+            None,
+            ConditionalPutPrecondition::None,
+            content_type,
+            &meta_pairs,
+            true,
+        )? {
+            ConditionalPutOutcome::Applied(res) => Ok(res),
+            ConditionalPutOutcome::PreconditionFailed => Err(S3nomiError::internal(
+                "Unexpected 412 PreconditionFailed on raw standalone PUT",
+            )),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn put_object_conditional_with_metadata(
+        &self,
+        bucket: &str,
+        key: &str,
+        payload_bytes: bytes::Bytes,
+        is_sync: bool,
+        standalone: bool,
+        s3n_bind_hex: Option<&str>,
+        precondition: ConditionalPutPrecondition<'_>,
+        content_type_override: Option<&str>,
+        extra_user_metadata: &[(&str, &str)],
+        preserve_external_encryption_meta: bool,
+    ) -> Result<ConditionalPutOutcome, S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let payload_len = payload_bytes.len() as u64;
@@ -212,15 +274,35 @@ impl S3HttpClient {
         let effective_standalone = standalone && !is_folder_marker && !is_sentinel;
         let effective_sync = is_sync || effective_standalone;
 
+        let effective_ct = content_type_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("application/octet-stream");
         let mut extra_headers: Vec<(&str, String)> =
-            vec![("content-type", "application/octet-stream".to_string())];
+            vec![("content-type", effective_ct.to_string())];
         if effective_sync {
             extra_headers.push(("x-s3nomi-sync", "true".to_string()));
         }
         if effective_standalone {
             extra_headers.push(("x-s3nomi-standalone", "true".to_string()));
         }
-        if is_folder_marker {
+        if preserve_external_encryption_meta {
+            for (k, v) in extra_user_metadata {
+                let lower = k.trim().to_ascii_lowercase();
+                if lower.starts_with("x-amz-meta-")
+                    && !matches!(
+                        lower.as_str(),
+                        "x-amz-meta-datamap"
+                            | "x-amz-meta-batch-offset"
+                            | "x-amz-meta-file-length"
+                            | "x-amz-meta-s3n-bind"
+                            | "x-amz-meta-standalone"
+                    )
+                {
+                    extra_headers.push((k, v.trim().to_string()));
+                }
+            }
+        } else if is_folder_marker {
             extra_headers.push(("x-amz-meta-x-amz-key", "folder-marker".to_string()));
             extra_headers.push(("x-amz-meta-x-amz-key-v2", "folder-marker".to_string()));
         } else {
@@ -1311,6 +1393,12 @@ impl S3HttpClient {
                         .get("content-length")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.trim().parse::<u64>().ok());
+                    let content_type = resp_headers
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
                     let mut user_meta = BTreeMap::new();
                     for (name, val) in resp_headers.iter() {
                         let lower = name.as_str().to_ascii_lowercase();
@@ -1331,7 +1419,11 @@ impl S3HttpClient {
                     }
                     let _ = resp.bytes();
                     return RetryDecision::Done((
-                        commit_hdrs.into_head_result(clean_key, content_length),
+                        commit_hdrs.into_head_result_with_content_type(
+                            clean_key,
+                            content_length,
+                            content_type,
+                        ),
                         user_meta,
                     ));
                 }
@@ -1602,6 +1694,7 @@ impl S3HttpClient {
             },
             is_standalone,
             s3n_bind: head.s3n_bind,
+            is_devnet_gateway: head.is_devnet_gateway,
         })
     }
 

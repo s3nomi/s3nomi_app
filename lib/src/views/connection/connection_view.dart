@@ -11,6 +11,7 @@ import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/deep_link_bridge.dart';
+import '../../utils/platform_io.dart';
 import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../explorer/explorer_dialogs.dart';
@@ -142,8 +143,14 @@ class _ConnectionViewState extends State<ConnectionView> {
   late ConnectionTab _selectedTab;
   final ScrollController _scrollController = ScrollController();
   String? _lastAutoScrolledError;
-  final ValueNotifier<KeylessOnboardingOption> _onboardingOptionNotifier =
-      ValueNotifier<KeylessOnboardingOption>(KeylessOnboardingOption.scanQr);
+  late final ValueNotifier<KeylessOnboardingOption> _onboardingOptionNotifier =
+      ValueNotifier<KeylessOnboardingOption>(
+        KeylessOnboardingCard.resolveDefaultOnboardingOption(
+          platform: defaultTargetPlatform,
+          isWeb: kIsWeb,
+          maxTouchPoints: getWebNavigatorMaxTouchPoints(),
+        ),
+      );
 
   bool get _shouldShowDevLocalServerLauncher {
     return ConnectionView.resolveShowDevLocalServerLauncher(
@@ -159,28 +166,13 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
-  static bool _hasNonDefaultManualConfig(S3NomiSession session) {
-    if (session.isDisposed) return false;
-    final cfg = session.getConfig();
-    final ep = cfg.endpoint.trim();
-    final defaultEp = ConnectionConfig.defaultConfig().endpoint.trim();
-    final hasCustomEndpoint =
-        ep.isNotEmpty && ep != defaultEp && ep != 'https://s3.s3nomi.net';
-    return cfg.accessKey.trim().isNotEmpty ||
-        cfg.secretKey.trim().isNotEmpty ||
-        cfg.passphrase.trim().isNotEmpty ||
-        cfg.tenant.trim().isNotEmpty ||
-        hasCustomEndpoint;
-  }
-
   @override
   void initState() {
     super.initState();
     _pendingShareDeepLink = OpenSharedLinkCard.resolveStartupShareDeepLink();
     _selectedTab =
         widget.initialTab ??
-        ((widget.initialAdvancedManualExpanded == true ||
-                _hasNonDefaultManualConfig(widget.session))
+        (widget.initialAdvancedManualExpanded == true
             ? ConnectionTab.advanced
             : ConnectionTab.signIn);
     if ((kIsWeb ||
@@ -285,22 +277,15 @@ class _ConnectionViewState extends State<ConnectionView> {
           ? ConnectionTab.advanced
           : ConnectionTab.signIn;
     } else if (widget.initialTab == null &&
-        widget.initialAdvancedManualExpanded == null) {
-      if (sessionChanged) {
-        _selectedTab = _hasNonDefaultManualConfig(widget.session)
-            ? ConnectionTab.advanced
-            : ConnectionTab.signIn;
-      } else if (changed && _hasNonDefaultManualConfig(widget.session)) {
-        _selectedTab = ConnectionTab.advanced;
-      }
+        widget.initialAdvancedManualExpanded == null &&
+        sessionChanged) {
+      _selectedTab = ConnectionTab.signIn;
     }
     if (_selectedTab == ConnectionTab.sharedLink &&
         (kIsWeb ||
             (!widget.session.isSharesEligible() &&
                 _pendingShareDeepLink == null))) {
-      _selectedTab = _hasNonDefaultManualConfig(widget.session)
-          ? ConnectionTab.advanced
-          : ConnectionTab.signIn;
+      _selectedTab = ConnectionTab.signIn;
     }
   }
 

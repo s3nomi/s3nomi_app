@@ -58,6 +58,7 @@ pub struct PutObjectResult {
     pub file_length: u64,
     pub is_standalone: bool,
     pub s3n_bind: Option<String>,
+    pub is_devnet_gateway: bool,
 }
 
 pub type S3PutResult = PutObjectResult;
@@ -106,6 +107,10 @@ pub struct HeadObjectResult {
     pub content_length: Option<u64>,
     /// Optional 64-hex `x-amz-meta-s3n-bind` key-to-header binding tag (`38.1`).
     pub s3n_bind: Option<String>,
+    /// Optional `Content-Type` header returned by `HEAD`.
+    pub content_type: Option<String>,
+    /// Whether the gateway response carried `x-s3nomi-devnet: 1` / `true`.
+    pub is_devnet_gateway: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -125,6 +130,20 @@ pub(crate) struct S3nomiCommitHeaders {
     pub file_length: Option<u64>,
     pub standalone: Option<bool>,
     pub s3n_bind: Option<String>,
+    pub is_devnet_gateway: bool,
+}
+
+/// Parses `x-s3nomi-devnet` (`"1"` or `"true"`, ASCII case-insensitive -> `Some(true)`;
+/// `"0"` or `"false"` -> `Some(false)`; otherwise `None`).
+pub(crate) fn parse_devnet_gateway_header(headers: &HeaderMap) -> Option<bool> {
+    let raw = headers.get("x-s3nomi-devnet")?.to_str().ok()?.trim();
+    if raw == "1" || raw.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if raw == "0" || raw.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn parse_optional_bool_header(headers: &HeaderMap, name: &str) -> Option<bool> {
@@ -165,6 +184,7 @@ pub(crate) fn parse_s3nomi_commit_headers(headers: &HeaderMap) -> S3nomiCommitHe
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase());
+    let is_devnet_gateway = parse_devnet_gateway_header(headers).unwrap_or(false);
     S3nomiCommitHeaders {
         etag,
         raw_datamap,
@@ -172,6 +192,7 @@ pub(crate) fn parse_s3nomi_commit_headers(headers: &HeaderMap) -> S3nomiCommitHe
         file_length,
         standalone,
         s3n_bind,
+        is_devnet_gateway,
     }
 }
 
@@ -201,13 +222,24 @@ impl S3nomiCommitHeaders {
             file_length: self.file_length.unwrap_or(fallback_file_length),
             is_standalone,
             s3n_bind: self.s3n_bind,
+            is_devnet_gateway: self.is_devnet_gateway,
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn into_head_result(
         self,
         clean_key: &str,
         content_length: Option<u64>,
+    ) -> HeadObjectResult {
+        self.into_head_result_with_content_type(clean_key, content_length, None)
+    }
+
+    pub(crate) fn into_head_result_with_content_type(
+        self,
+        clean_key: &str,
+        content_length: Option<u64>,
+        content_type: Option<String>,
     ) -> HeadObjectResult {
         let is_standalone =
             self.batch_offset == 0 && !clean_key.ends_with('/') && self.standalone.unwrap_or(false);
@@ -220,6 +252,8 @@ impl S3nomiCommitHeaders {
             is_standalone,
             content_length,
             s3n_bind: self.s3n_bind,
+            content_type,
+            is_devnet_gateway: self.is_devnet_gateway,
         }
     }
 }
@@ -246,7 +280,7 @@ pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
 /// Authoritative list of non-CORS-safelisted response headers that MUST be listed explicitly in
 /// `Access-Control-Expose-Headers` on any cross-origin reverse proxy fronting `s3nomi` for Web
 /// browsers (note: the WHATWG Fetch Standard does NOT treat `x-s3nomi-*` as a prefix wildcard).
-pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Date, Retry-After, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens, x-s3nomi-shares-eligible";
+pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Date, Retry-After, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens, x-s3nomi-shares-eligible, x-s3nomi-devnet";
 
 /// Resolves the authoritative total object wire size from an HTTP `206 Partial Content` response.
 /// On `wasm32` (`require_exposed_content_range == true`), browsers strip `Content-Range` from
@@ -770,6 +804,7 @@ pub struct GatewayAdvisoryHeaders {
     pub pending_notices: Option<u32>,
     pub deactivation_reason: Option<String>,
     pub shares_eligible: Option<bool>,
+    pub is_devnet_gateway: Option<bool>,
 }
 
 pub(crate) fn parse_gateway_advisory_headers(headers: &HeaderMap) -> GatewayAdvisoryHeaders {
@@ -795,9 +830,11 @@ pub(crate) fn parse_gateway_advisory_headers(headers: &HeaderMap) -> GatewayAdvi
                 None
             }
         });
+    let is_devnet_gateway = parse_devnet_gateway_header(headers);
     GatewayAdvisoryHeaders {
         pending_notices,
         deactivation_reason,
         shares_eligible,
+        is_devnet_gateway,
     }
 }

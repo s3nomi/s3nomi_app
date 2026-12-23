@@ -18,9 +18,10 @@ use crate::transfer_engine::{
     session_download_object_to_downloads_folder_mode, session_download_object_to_path,
     session_download_object_to_path_mode, session_download_object_to_payload,
     session_download_object_to_payload_mode, session_fetch_pending_datamaps,
-    session_remove_local_folder, session_remove_local_objects, session_update_pending_datamaps,
-    session_upload_file_from_path, session_upload_file_from_path_with_options,
-    session_upload_object, session_upload_object_with_options, session_upload_payload,
+    session_promote_raw_ciphertext_object_to_standalone, session_remove_local_folder,
+    session_remove_local_objects, session_update_pending_datamaps, session_upload_file_from_path,
+    session_upload_file_from_path_with_options, session_upload_object,
+    session_upload_object_with_options, session_upload_payload,
     session_upload_payload_with_options, session_upload_streaming_chunk, StreamingDownloadCore,
     StreamingUploadCore,
 };
@@ -336,6 +337,17 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
         session_upload_payload_with_options(self, &key, payload, is_sync, standalone, bucket)
+    }
+
+    /// Re-uploads an existing externally encrypted raw-ciphertext object (`.age`, `.gpg`,
+    /// `rclone`) in place as `is_sync: true`, `standalone: true`, preserving original
+    /// `Content-Type` and user `x-amz-meta-*` headers without wrapping in `S3N\x03`.
+    pub fn promote_raw_ciphertext_object_to_standalone(
+        &self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, S3nomiError> {
+        session_promote_raw_ciphertext_object_to_standalone(self, &key, bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_file_from_path")]

@@ -10,6 +10,7 @@ import '../l10n/app_language.dart';
 import '../rust/api/client.dart';
 import 'platform_io.dart';
 import 's3nomi_ffi_validators.dart' show isRustFfiReady;
+import 'web_runtime_config.dart';
 
 /// Abstract key-value store for **non-sensitive** UI & connection profile preferences
 /// (plus explicit opt-in AEAD-sealed `.s3nomi-profile.v3` ciphertext on Web).
@@ -128,6 +129,104 @@ class SharedPreferencesBackend implements PreferencesBackend {
   }
 }
 
+/// User preference for eligible Fast Mode uploads containing files under 18 MB.
+enum ShareableUploadPreference { ask, always, never }
+
+/// Decimal 18 MB standalone/sync quota floor used when deciding whether to prompt
+/// for immediate link-sharing on eligible Fast Mode uploads.
+const int kStandaloneSyncQuotaFloorBytes = 18000000;
+
+/// Estimates the `S3N\x03` framed ciphertext wire length for [plaintextBytes].
+///
+/// Matches the 32-byte `EnvelopeHeaderV3` header plus 16-byte Poly1305 tag per
+/// `8 MiB` STREAM frame (minimum 1 frame, yielding `48` bytes for a 0-byte payload).
+int estimateS3nV3CiphertextBytes(int plaintextBytes) {
+  final safeLen = plaintextBytes < 0 ? 0 : plaintextBytes;
+  final chunks = math.max(1, (safeLen + 8388607) ~/ 8388608);
+  return 32 + safeLen + chunks * 16;
+}
+
+/// Returns `true` when [plaintextBytes] already exceeds the 18 MB standalone/sync
+/// quota floor once encrypted with `S3N\x03`.
+bool isAlreadyLargeForStandaloneSync(int plaintextBytes) =>
+    estimateS3nV3CiphertextBytes(plaintextBytes) >
+    kStandaloneSyncQuotaFloorBytes;
+
+/// Estimates the minimum standalone sync quota cost in bytes for an object.
+int estimateStandaloneQuotaCostBytes(int objectSizeBytes) => math.max(
+  kStandaloneSyncQuotaFloorBytes,
+  objectSizeBytes < 0 ? 0 : objectSizeBytes,
+);
+
+/// Formats a byte count in decimal MB/GB for concise quota notices.
+String formatStandaloneQuotaMbLabel(int bytes) {
+  final safe = bytes < 0 ? 0 : bytes;
+  if (safe >= 1000000000) {
+    final gb = safe / 1000000000.0;
+    return '${gb.toStringAsFixed(gb >= 10 ? 0 : 1)} GB';
+  }
+  final mb = safe / 1000000.0;
+  return '${mb.toStringAsFixed(mb >= 100 || (mb % 1).abs() < 0.05 ? 0 : 1)} MB';
+}
+
+/// Resolves whether an upload flow should display the shareable-upload prompt
+/// or auto-select standalone vs Fast Mode without prompting.
+({bool shouldPrompt, bool defaultAllowLinkSharing})
+resolveUploadShareableDecision({
+  required bool sharesEligible,
+  required bool? explicitAllowLinkSharing,
+  required bool fastMode,
+  required Iterable<int> plaintextSizes,
+  required ShareableUploadPreference savedPreference,
+}) {
+  if (!sharesEligible) {
+    return (shouldPrompt: false, defaultAllowLinkSharing: false);
+  }
+  if (explicitAllowLinkSharing != null) {
+    return (
+      shouldPrompt: false,
+      defaultAllowLinkSharing: explicitAllowLinkSharing,
+    );
+  }
+  if (!fastMode) {
+    return (shouldPrompt: false, defaultAllowLinkSharing: true);
+  }
+  final sizes = plaintextSizes.toList(growable: false);
+  if (sizes.isNotEmpty && sizes.every(isAlreadyLargeForStandaloneSync)) {
+    return (shouldPrompt: false, defaultAllowLinkSharing: true);
+  }
+  return switch (savedPreference) {
+    ShareableUploadPreference.always => (
+      shouldPrompt: false,
+      defaultAllowLinkSharing: true,
+    ),
+    ShareableUploadPreference.never => (
+      shouldPrompt: false,
+      defaultAllowLinkSharing: false,
+    ),
+    ShareableUploadPreference.ask => (
+      shouldPrompt: true,
+      defaultAllowLinkSharing: false,
+    ),
+  };
+}
+
+/// Resolves the effective `standalone` / shareable flag for an individual file.
+///
+/// Even when the user selects Standard Fast upload for a mixed batch, any file
+/// whose `S3N\x03` ciphertext already exceeds 18 MB is uploaded standalone.
+bool resolveEffectiveFileAllowLinkSharing({
+  required bool sharesEligible,
+  required bool selectionAllowLinkSharing,
+  required int plaintextBytes,
+  bool? explicitAllowLinkSharing,
+}) {
+  if (!sharesEligible) return false;
+  if (explicitAllowLinkSharing != null) return explicitAllowLinkSharing;
+  if (selectionAllowLinkSharing) return true;
+  return isAlreadyLargeForStandaloneSync(plaintextBytes);
+}
+
 class PersistedPreferenceSnapshot {
   final String endpoint;
   final String tenant;
@@ -205,6 +304,8 @@ class AppPersistenceService {
       's3nomi_updater_max_seen_seq_v1';
   static const String prefKeyObjectPathEncryptionMode =
       's3nomi.pref.object_path_encryption_mode';
+  static const String prefKeyShareableUploadPreference =
+      's3nomi.pref.shareable_upload_preference';
 
   static const List<int> sealedProfileMagic = <int>[
     0x53,
@@ -316,7 +417,9 @@ class AppPersistenceService {
   bool isOsKeychainSupported() => false;
 
   static String _sanitizePersistedEndpoint(String? raw) {
-    final fallback = ConnectionConfig.defaultConfig().endpoint;
+    final fallback = kIsWeb
+        ? resolveDefaultWebS3Endpoint(Uri.base)
+        : ConnectionConfig.defaultConfig().endpoint;
     if (raw == null || raw.trim().isEmpty) return fallback;
     final candidate = raw.trim();
     try {
@@ -843,6 +946,20 @@ class AppPersistenceService {
     await _prefs.setBool(prefKeyFastMode, fastMode);
     await _prefs.setBool(prefKeyAllowEnterpriseOsRoots, allowEnterpriseOsRoots);
     await _prefs.setBool(prefKeyPrivacyProxyRead, privacyProxyRead);
+  }
+
+  Future<ShareableUploadPreference> loadShareableUploadPreference() async {
+    return _parseEnumByName(
+      ShareableUploadPreference.values,
+      await _prefs.getString(prefKeyShareableUploadPreference),
+      ShareableUploadPreference.ask,
+    );
+  }
+
+  Future<void> setShareableUploadPreference(
+    ShareableUploadPreference preference,
+  ) async {
+    await _prefs.setString(prefKeyShareableUploadPreference, preference.name);
   }
 
   Future<void> persistActiveBucket(String bucketName) async {

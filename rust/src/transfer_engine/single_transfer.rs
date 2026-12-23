@@ -520,6 +520,101 @@ pub fn session_upload_object(
     session_upload_object_with_options(session, key, raw_bytes, is_sync, false, bucket)
 }
 
+/// Re-uploads an existing externally encrypted raw-ciphertext object (e.g. `.age`, `.gpg`,
+/// `rclone`) in place with `x-s3nomi-sync: true` and `x-s3nomi-standalone: true`, preserving
+/// original `Content-Type` and user `x-amz-meta-*` headers without wrapping in `S3N\x03`.
+///
+/// Enforces the `64 MiB` (`MAX_PAYLOAD_BUFFER_BYTES`) ceiling via `HEAD` before downloading.
+pub fn session_promote_raw_ciphertext_object_to_standalone(
+    session: &S3nomiSession,
+    key: &str,
+    bucket: Option<String>,
+) -> Result<ObjectMetadata, S3nomiError> {
+    const MAX_RAW_PROMOTE_BYTES: u64 = crate::api::payload::MAX_PAYLOAD_BUFFER_BYTES as u64;
+
+    let clean_key = validate_single_file_download_key(key)?;
+    let _prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let (dl_target, wire_key, upload_target) = {
+        let inner = session.read_inner();
+        inner
+            .oob_state
+            .ensure_not_recovery_only("Standalone share promotion")?;
+        let (dl, wire) = super::context::prepare_download_target_for_mode_with_wire(
+            &inner.vault_auth,
+            &inner.catalog,
+            &clean_key,
+            bucket.clone(),
+            /* raw_ciphertext */ true,
+            /* check_catalog_not_found */ false,
+        )?;
+        let up = PreparedUploadTarget {
+            http_client: dl.http_client.clone(),
+            target_bucket: dl.target_bucket.clone(),
+            clean_key: dl.clean_key.clone(),
+            wire_key: wire.clone(),
+        };
+        (dl, wire, up)
+    };
+
+    if !upload_target.clean_key.ends_with('/')
+        && !is_reserved_vault_sentinel_key(&upload_target.clean_key)
+    {
+        ensure_session_bucket_vault_verified_for_write(session, &upload_target.target_bucket)?;
+    }
+    if dl_target.http_client.is_cancelled() {
+        return Err(S3nomiError::cancelled());
+    }
+
+    let (head, user_meta) = dl_target
+        .http_client
+        .head_object_with_user_metadata(&dl_target.target_bucket, &wire_key)?;
+    let known_len = head.content_length.unwrap_or(head.file_length);
+    if known_len > MAX_RAW_PROMOTE_BYTES {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Object exceeds {} MiB in-memory limit for raw standalone promotion",
+            MAX_RAW_PROMOTE_BYTES / (1024 * 1024)
+        )));
+    }
+    if dl_target.http_client.is_cancelled() {
+        return Err(S3nomiError::cancelled());
+    }
+
+    let prior_share_revoke = capture_prior_standalone_share_revoke_target(session, &upload_target)?;
+    let mut raw_bytes = Zeroizing::new(dl_target.http_client.get_object_with_size_hint(
+        &dl_target.target_bucket,
+        &wire_key,
+        known_len,
+    )?);
+    if dl_target.http_client.is_cancelled() {
+        return Err(S3nomiError::cancelled());
+    }
+    if raw_bytes.len() as u64 > MAX_RAW_PROMOTE_BYTES {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "Object exceeds {} MiB in-memory limit for raw standalone promotion",
+            MAX_RAW_PROMOTE_BYTES / (1024 * 1024)
+        )));
+    }
+
+    let payload_len = raw_bytes.len() as u64;
+    let body = bytes::Bytes::from(std::mem::take(&mut *raw_bytes));
+    let res = upload_target
+        .http_client
+        .put_raw_ciphertext_standalone_with_metadata(
+            &upload_target.target_bucket,
+            &upload_target.wire_key,
+            body,
+            head.content_type.as_deref(),
+            &user_meta,
+        )?;
+    finalize_session_upload_result(
+        session,
+        &upload_target,
+        payload_len,
+        res,
+        prior_share_revoke,
+    )
+}
+
 pub fn session_upload_object_with_options(
     session: &S3nomiSession,
     key: &str,

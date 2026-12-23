@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../../rust/api/client.dart';
 import '../oob_wasm_error_parser.dart';
 import '../s3nomi_ffi_validators.dart';
+import '../web_runtime_config.dart';
 import 'fsa_dom_types.dart';
 
 @JS('AbortSignal')
@@ -290,6 +291,15 @@ abstract final class WebOobWebrtcClient {
   }
 }
 
+bool _safeIsDevnetGateway(S3NomiSession session) {
+  if (session.isDisposed) return false;
+  try {
+    return session.isDevnetGateway();
+  } on NoSuchMethodError {
+    return false;
+  }
+}
+
 /// Invokes the Web OOB WASM sidecar to verify a committed `autonomi://` datamap
 /// on upload commit or `pollDatamapsFromGateway`, records the resulting
 /// [CommitVerificationDisposition] on [session], and rethrows decoded
@@ -315,6 +325,19 @@ Future<CommitVerificationDisposition> verifyCommittedDatamapSpotCheckOnWeb({
     );
     return CommitVerificationDisposition.committedSkippedPrivacyProxy;
   }
+  final customSeeds = session.getCustomOobBootstrapSeeds();
+  if (shouldSkipWebOobForLoopback(
+    endpoint: session.getConfig().endpoint,
+    customWebrtcSeeds: customSeeds,
+    isDevnetGateway: _safeIsDevnetGateway(session),
+  )) {
+    if (!session.isDisposed) {
+      session.recordWebCommitVerificationDisposition(
+        disposition: CommitVerificationDisposition.committedUnverifiedNoUdp,
+      );
+    }
+    return CommitVerificationDisposition.committedUnverifiedNoUdp;
+  }
   try {
     final disposition =
         await WebOobWebrtcClient.verifyCommittedDatamapSpotCheck(
@@ -322,7 +345,7 @@ Future<CommitVerificationDisposition> verifyCommittedDatamapSpotCheckOnWeb({
           batchOffset: batchOffset,
           fileLength: fileLength,
           privacyProxyActive: false,
-          customWebrtcSeeds: session.getCustomOobBootstrapSeeds(),
+          customWebrtcSeeds: customSeeds,
         );
     if (!session.isDisposed) {
       session.recordWebCommitVerificationDisposition(disposition: disposition);

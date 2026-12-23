@@ -5,6 +5,7 @@ import '../../models/web_transfer_models.dart';
 import '../../rust/api/client.dart';
 import '../../rust/transfer_engine/oob_router.dart';
 import '../s3nomi_error_formatter.dart';
+import '../web_runtime_config.dart';
 import 'web_oob_webrtc_client.dart';
 
 /// Groups [WebFolderFileEntry] items sharing the same committed `autonomi://` container URI and
@@ -102,12 +103,28 @@ final class WebOobBatchContainerLease {
     if (dm == null || group.entries.length <= 1) {
       return const WebOobBatchContainerLease._(null);
     }
+    final customSeeds = session.getCustomOobBootstrapSeeds();
+    bool isDevnetGateway = false;
+    if (!session.isDisposed) {
+      try {
+        isDevnetGateway = session.isDevnetGateway();
+      } on NoSuchMethodError {
+        isDevnetGateway = false;
+      }
+    }
+    if (shouldSkipWebOobForLoopback(
+      endpoint: session.getConfig().endpoint,
+      customWebrtcSeeds: customSeeds,
+      isDevnetGateway: isDevnetGateway,
+    )) {
+      return const WebOobBatchContainerLease._(null);
+    }
     try {
       final anchor = await WebOobWebrtcClient.openRangeReader(
         datamapUri: dm,
         batchOffset: 0,
         fileLength: 0,
-        customWebrtcSeeds: session.getCustomOobBootstrapSeeds(),
+        customWebrtcSeeds: customSeeds,
       );
       return WebOobBatchContainerLease._(anchor);
     } catch (_) {

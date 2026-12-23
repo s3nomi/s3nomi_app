@@ -9,6 +9,7 @@ import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/app_persistence.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
@@ -1869,4 +1870,331 @@ class _ShareLinkDialogState extends State<_ShareLinkDialog> {
       ),
     );
   }
+}
+
+/// Adaptive tri-shell prompt shown after file/folder selection for eligible
+/// Fast Mode uploads containing at least one file under the 18 MB standalone floor.
+///
+/// Returns:
+/// - `true` when the user chooses **Make Shareable** (persisting `always` if Remember is ON)
+/// - `false` when the user chooses **Standard Upload** (persisting `never` if Remember is ON)
+/// - `null` when dismissed/cancelled (never mutating the saved preference)
+Future<bool?> showAskUploadShareableDialog({
+  required BuildContext context,
+  S3NomiSession? session,
+  bool? isCupertino,
+  bool? isFluent,
+  FocusNode? returnFocusNode,
+  FocusNode? fallbackFocusNode,
+}) async {
+  final style = AdaptiveShellStyle.of(
+    context,
+    session: session,
+    isCupertino: isCupertino,
+    isFluent: isFluent,
+  );
+  final l10n = context.l10n;
+  final previousFocus = returnFocusNode ?? FocusManager.instance.primaryFocus;
+  bool rememberChoice = false;
+  bool didClose = false;
+
+  void popOnce(BuildContext dialogCtx, bool? result) {
+    if (didClose) return;
+    didClose = true;
+    if (dialogCtx.mounted && (ModalRoute.of(dialogCtx)?.isCurrent ?? false)) {
+      Navigator.of(dialogCtx).pop(result);
+    }
+  }
+
+  Future<void> choose(BuildContext dialogCtx, bool makeShareable) async {
+    if (rememberChoice) {
+      await AppPersistenceService.instance.setShareableUploadPreference(
+        makeShareable
+            ? ShareableUploadPreference.always
+            : ShareableUploadPreference.never,
+      );
+    }
+    if (dialogCtx.mounted) {
+      popOnce(dialogCtx, makeShareable);
+    }
+  }
+
+  Widget wrapScope(Widget child) => PopScope(
+    onPopInvokedWithResult: (didPop, _) {
+      if (didPop) didClose = true;
+    },
+    child: child,
+  );
+
+  Widget buildRememberToggle(
+    BuildContext ctx,
+    void Function(void Function()) setLocalState,
+  ) {
+    return Semantics(
+      toggled: rememberChoice,
+      attributedLabel: AppAccessibility.attributed(
+        ctx,
+        l10n.shareableUploadRememberChoiceLabel,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                l10n.shareableUploadRememberChoiceLabel,
+                softWrap: true,
+                style: TextStyle(
+                  fontFamily: style.fontFamily,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _buildAdaptiveSwitch(
+              key: AppKeys.toggleRememberShareableChoice,
+              value: rememberChoice,
+              style: style,
+              onChanged: (next) => setLocalState(() => rememberChoice = next),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  try {
+    if (style.isCupertino) {
+      return await cupertino.showCupertinoDialog<bool>(
+        context: context,
+        builder: (ctx) => wrapScope(
+          StatefulBuilder(
+            builder: (innerCtx, setLocalState) =>
+                cupertino.CupertinoAlertDialog(
+                  key: AppKeys.dialogAskUploadShareable,
+                  title: Semantics(
+                    header: true,
+                    child: Text(l10n.shareableUploadPromptTitle),
+                  ),
+                  content: Material(
+                    type: MaterialType.transparency,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8.0),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            l10n.shareableUploadPromptMessage,
+                            textAlign: TextAlign.start,
+                          ),
+                          const SizedBox(height: 12),
+                          buildRememberToggle(innerCtx, setLocalState),
+                        ],
+                      ),
+                    ),
+                  ),
+                  actions: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      child: cupertino.CupertinoDialogAction(
+                        key: AppKeys.btnUploadMakeShareable,
+                        isDefaultAction: true,
+                        onPressed: () => unawaited(choose(innerCtx, true)),
+                        child: Text(l10n.shareableUploadMakeShareableButton),
+                      ),
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      child: cupertino.CupertinoDialogAction(
+                        key: AppKeys.btnUploadStandardFast,
+                        onPressed: () => unawaited(choose(innerCtx, false)),
+                        child: Text(l10n.shareableUploadStandardFastButton),
+                      ),
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      child: cupertino.CupertinoDialogAction(
+                        key: AppKeys.btnCancelShareablePrompt,
+                        onPressed: () => popOnce(innerCtx, null),
+                        child: Text(l10n.cancelButton),
+                      ),
+                    ),
+                  ],
+                ),
+          ),
+        ),
+      );
+    }
+
+    if (style.isFluent && AdaptiveShellStyle.canPresentFluentModal(context)) {
+      return await fluent.showDialog<bool>(
+        context: context,
+        builder: (ctx) => wrapScope(
+          StatefulBuilder(
+            builder: (innerCtx, setLocalState) => fluent.ContentDialog(
+              key: AppKeys.dialogAskUploadShareable,
+              title: Semantics(
+                header: true,
+                child: Text(l10n.shareableUploadPromptTitle),
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(l10n.shareableUploadPromptMessage),
+                    const SizedBox(height: 12),
+                    buildRememberToggle(innerCtx, setLocalState),
+                  ],
+                ),
+              ),
+              actions: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  child: fluent.Button(
+                    key: AppKeys.btnCancelShareablePrompt,
+                    onPressed: () => popOnce(innerCtx, null),
+                    child: Text(l10n.cancelButton, textAlign: TextAlign.center),
+                  ),
+                ),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  child: fluent.Button(
+                    key: AppKeys.btnUploadStandardFast,
+                    onPressed: () => unawaited(choose(innerCtx, false)),
+                    child: Text(
+                      l10n.shareableUploadStandardFastButton,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  child: fluent.FilledButton(
+                    key: AppKeys.btnUploadMakeShareable,
+                    onPressed: () => unawaited(choose(innerCtx, true)),
+                    child: Text(
+                      l10n.shareableUploadMakeShareableButton,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return await showDialog<bool>(
+      context: context,
+      builder: (ctx) => wrapScope(
+        StatefulBuilder(
+          builder: (innerCtx, setLocalState) => AlertDialog(
+            key: AppKeys.dialogAskUploadShareable,
+            scrollable: true,
+            title: Semantics(
+              header: true,
+              child: Text(l10n.shareableUploadPromptTitle),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(l10n.shareableUploadPromptMessage),
+                const SizedBox(height: 12),
+                buildRememberToggle(innerCtx, setLocalState),
+              ],
+            ),
+            actions: [
+              TextButton(
+                key: AppKeys.btnCancelShareablePrompt,
+                style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+                onPressed: () => popOnce(innerCtx, null),
+                child: Text(l10n.cancelButton, textAlign: TextAlign.center),
+              ),
+              OutlinedButton(
+                key: AppKeys.btnUploadStandardFast,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(88, 48),
+                ),
+                onPressed: () => unawaited(choose(innerCtx, false)),
+                child: Text(
+                  l10n.shareableUploadStandardFastButton,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+              ElevatedButton(
+                key: AppKeys.btnUploadMakeShareable,
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(88, 48),
+                ),
+                onPressed: () => unawaited(choose(innerCtx, true)),
+                child: Text(
+                  l10n.shareableUploadMakeShareableButton,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  } finally {
+    AppAccessibility.restoreFocus(
+      returnFocusNode,
+      fallbackFocusNode ?? previousFocus,
+    );
+  }
+}
+
+/// Adaptive tri-shell confirmation dialog warning that re-uploading a
+/// non-standalone file for sharing will consume upload quota.
+Future<bool> showConfirmReuploadForShareDialog({
+  required BuildContext context,
+  required String fileName,
+  required String estimatedQuotaLabel,
+  S3NomiSession? session,
+  bool? isCupertino,
+  bool? isFluent,
+  FocusNode? returnFocusNode,
+  FocusNode? fallbackFocusNode,
+}) {
+  final l10n = context.l10n;
+  return showAdaptiveConfirmDialog(
+    context: context,
+    session: session,
+    isCupertino: isCupertino,
+    isFluent: isFluent,
+    dialogKey: AppKeys.dialogConfirmReuploadForShare,
+    cancelKey: AppKeys.btnCancelReuploadForShare,
+    confirmKey: AppKeys.btnConfirmReuploadForShare,
+    title: l10n.reuploadForShareDialogTitle,
+    message: l10n.reuploadForShareDialogMessage(fileName, estimatedQuotaLabel),
+    confirmLabel: l10n.reuploadForShareConfirmButton,
+    cancelLabel: l10n.cancelButton,
+    isDestructive: false,
+    returnFocusNode: returnFocusNode,
+    fallbackFocusNode: fallbackFocusNode,
+  );
 }

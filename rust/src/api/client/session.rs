@@ -1845,6 +1845,16 @@ impl S3nomiSession {
             .unwrap_or(false)
     }
 
+    /// Returns `true` when the active gateway endpoint advertised `x-s3nomi-devnet: 1` / `true`.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_devnet_gateway(&self) -> bool {
+        let inner = self.read_inner();
+        if inner.oob_state.is_recovery_only() {
+            return false;
+        }
+        inner.vault_auth.clone_http_client().is_devnet_gateway()
+    }
+
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_config(&self) -> ConnectionConfig {
         self.read_inner().vault_auth.config().clone()

@@ -17,6 +17,8 @@ import '../utils/folder_transfer_workers.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
+import '../views/explorer/explorer_dialogs.dart'
+    show showAskUploadShareableDialog;
 import 'explorer_transfer_controller.dart';
 import 'single_file_transfer_service.dart';
 
@@ -867,11 +869,22 @@ class PosixIsolateUploadSource implements UploadFolderSource {
         }
       }
       bool isolateRan = false;
+      final sharesEligible =
+          !ctx.session.isDisposed &&
+          !ctx.session.isOobRecoveryOnly() &&
+          ctx.session.isSharesEligible();
+      final hasMixedLargeShareable =
+          sharesEligible &&
+          !ctx.allowLinkSharing &&
+          _filePaths.any(
+            (p) => isAlreadyLargeForStandaloneSync(localFileLengthSync(p)),
+          );
       final useDefaultIsolatePool =
           !ctx.allowLinkSharing &&
+          !hasMixedLargeShareable &&
           customPoolRunner == null &&
           !isFlutterTestEnvironment();
-      final poolRunner = ctx.allowLinkSharing
+      final poolRunner = (ctx.allowLinkSharing || hasMixedLargeShareable)
           ? null
           : (customPoolRunner ??
                 (useDefaultIsolatePool
@@ -964,15 +977,22 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             yieldBeforeUpload: true,
             shouldStop: () => !ctx.isMounted || !ctx.isSameBucket,
             readFileSize: localFileLengthSync,
-            uploadSingleFile: (_, key, path) => singleFileService.uploadFile(
-              key,
-              path,
-              isSync: ctx.allowLinkSharing ? true : !ctx.fastMode,
-              allowLinkSharing: ctx.allowLinkSharing,
-              bucket: ctx.bucket,
-              advanceVaultEpoch: false,
-              sessionOverride: inProcScoped.session,
-            ),
+            uploadSingleFile: (_, key, path) {
+              final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+                sharesEligible: sharesEligible,
+                selectionAllowLinkSharing: ctx.allowLinkSharing,
+                plaintextBytes: localFileLengthSync(path),
+              );
+              return singleFileService.uploadFile(
+                key,
+                path,
+                isSync: fileAllowShare ? true : !ctx.fastMode,
+                allowLinkSharing: fileAllowShare,
+                bucket: ctx.bucket,
+                advanceVaultEpoch: false,
+                sessionOverride: inProcScoped.session,
+              );
+            },
           );
         } finally {
           if (inProcScoped.ownsSession) {
@@ -1087,17 +1107,27 @@ class AndroidSafTreeUploadSource implements UploadFolderSource {
     ctx: ctx,
     relPathOf: (e) => e.relPath,
     sizeBytesOf: (e) => e.sizeBytes,
-    uploadEntry: (session, e, key, shouldAbort) =>
-        AndroidSafBridge.streamUploadSafDocument(
-          session: session,
-          uri: e.uri,
-          key: key,
-          reportedSizeBytes: e.sizeBytes,
-          isSync: ctx.allowLinkSharing || !ctx.fastMode,
-          standalone: ctx.allowLinkSharing,
-          bucket: ctx.bucket,
-          shouldAbort: shouldAbort,
-        ),
+    uploadEntry: (session, e, key, shouldAbort) {
+      final sharesEligible =
+          !session.isDisposed &&
+          !session.isOobRecoveryOnly() &&
+          session.isSharesEligible();
+      final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+        sharesEligible: sharesEligible,
+        selectionAllowLinkSharing: ctx.allowLinkSharing,
+        plaintextBytes: e.sizeBytes,
+      );
+      return AndroidSafBridge.streamUploadSafDocument(
+        session: session,
+        uri: e.uri,
+        key: key,
+        reportedSizeBytes: e.sizeBytes,
+        isSync: fileAllowShare || !ctx.fastMode,
+        standalone: fileAllowShare,
+        bucket: ctx.bucket,
+        shouldAbort: shouldAbort,
+      );
+    },
   );
 }
 
@@ -1149,26 +1179,37 @@ class WebSliceTreeUploadSource implements UploadFolderSource {
     ctx: ctx,
     relPathOf: (e) => e.relPath,
     sizeBytesOf: (e) => e.sizeBytes,
-    uploadEntry: (session, e, key, shouldAbort) => ctx.allowLinkSharing
-        ? streamUploadSlicesWithOptions(
-            session: session,
-            getLength: e.getLength,
-            openRead: e.openRead,
-            key: key,
-            isSync: true,
-            standalone: true,
-            bucket: ctx.bucket,
-            shouldAbort: shouldAbort,
-          )
-        : streamUploader(
-            session: session,
-            getLength: e.getLength,
-            openRead: e.openRead,
-            key: key,
-            isSync: !ctx.fastMode,
-            bucket: ctx.bucket,
-            shouldAbort: shouldAbort,
-          ),
+    uploadEntry: (session, e, key, shouldAbort) {
+      final sharesEligible =
+          !session.isDisposed &&
+          !session.isOobRecoveryOnly() &&
+          session.isSharesEligible();
+      final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+        sharesEligible: sharesEligible,
+        selectionAllowLinkSharing: ctx.allowLinkSharing,
+        plaintextBytes: e.sizeBytes,
+      );
+      return fileAllowShare
+          ? streamUploadSlicesWithOptions(
+              session: session,
+              getLength: e.getLength,
+              openRead: e.openRead,
+              key: key,
+              isSync: true,
+              standalone: true,
+              bucket: ctx.bucket,
+              shouldAbort: shouldAbort,
+            )
+          : streamUploader(
+              session: session,
+              getLength: e.getLength,
+              openRead: e.openRead,
+              key: key,
+              isSync: !ctx.fastMode,
+              bucket: ctx.bucket,
+              shouldAbort: shouldAbort,
+            );
+    },
   );
 }
 
@@ -1353,7 +1394,7 @@ class FolderUploadCoordinator {
     bool syncGatewayOnComplete = true,
     bool emitCompletionSnackbars = false,
     bool showPartialWarningWhenSilent = false,
-    bool allowLinkSharing = false,
+    bool? allowLinkSharing,
     int? maxWorkersOverride,
   }) async {
     if (!source.checkPreconditions()) return (uploadedCount: 0, errorCount: 0);
@@ -1568,6 +1609,51 @@ class FolderUploadCoordinator {
 
         try {
           final fastMode = host.fastMode;
+          final sharesEligible =
+              !session.isDisposed &&
+              !session.isOobRecoveryOnly() &&
+              session.isSharesEligible();
+          final scannedSizes = switch (source) {
+            PosixIsolateUploadSource s => [
+              for (final p in s._filePaths) localFileLengthSync(p),
+            ],
+            AndroidSafTreeUploadSource s => [
+              for (final f in s._files) f.sizeBytes,
+            ],
+            WebSliceTreeUploadSource s => [
+              for (final f in s.picked.files) f.sizeBytes,
+            ],
+            _ => const <int>[],
+          };
+          final savedPref = sharesEligible
+              ? await AppPersistenceService.instance
+                    .loadShareableUploadPreference()
+              : ShareableUploadPreference.ask;
+          final decision = resolveUploadShareableDecision(
+            sharesEligible: sharesEligible,
+            explicitAllowLinkSharing: allowLinkSharing,
+            fastMode: fastMode,
+            plaintextSizes: scannedSizes,
+            savedPreference: savedPref,
+          );
+          if (!context.mounted ||
+              !host.isMounted() ||
+              !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+            return (uploadedCount: 0, errorCount: 0);
+          }
+          bool effectiveAllowShare = decision.defaultAllowLinkSharing;
+          if (decision.shouldPrompt) {
+            final choice = await showAskUploadShareableDialog(
+              context: context,
+              session: session,
+            );
+            if (choice == null ||
+                !host.isMounted() ||
+                !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+              return (uploadedCount: 0, errorCount: 0);
+            }
+            effectiveAllowShare = choice;
+          }
           final outcome = await source.uploadFiles(
             FolderUploadExecutionContext(
               host: host,
@@ -1577,7 +1663,7 @@ class FolderUploadCoordinator {
               cleanPrefix: cleanPrefix,
               rootFolderKey: rootFolderKey,
               fastMode: fastMode,
-              allowLinkSharing: allowLinkSharing,
+              allowLinkSharing: effectiveAllowShare,
               maxUploadWorkers: maxWorkersOverride ?? host.maxWorkers,
               folderItemMap: folderItemMap,
             ),
@@ -1671,7 +1757,7 @@ class FolderUploadCoordinator {
 
   Future<void> pickAndUploadFolder({
     required BuildContext context,
-    bool allowLinkSharing = false,
+    bool? allowLinkSharing,
     Future<String?> Function()? onPickDirectory,
     DirectoryUploadPoolRunner? directoryUploadPoolRunner,
   }) async {

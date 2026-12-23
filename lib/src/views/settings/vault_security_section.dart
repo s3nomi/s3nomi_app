@@ -7,6 +7,7 @@ import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/app_persistence.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../connection/keyless_onboarding_card.dart';
@@ -20,6 +21,10 @@ import 'settings_category.dart';
 class SettingsVaultSecuritySection extends StatelessWidget {
   final S3NomiSession? session;
   final bool currentFastMode;
+  final bool sharesEligible;
+  final ShareableUploadPreference shareableUploadPreference;
+  final ValueChanged<ShareableUploadPreference>?
+  onShareableUploadPreferenceChanged;
   final bool allowEnterpriseOsRoots;
   final bool privacyProxyRead;
   final CommitVerificationDisposition? latestCommitDisposition;
@@ -57,6 +62,9 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     super.key,
     this.session,
     required this.currentFastMode,
+    this.sharesEligible = false,
+    this.shareableUploadPreference = ShareableUploadPreference.ask,
+    this.onShareableUploadPreferenceChanged,
     this.allowEnterpriseOsRoots = false,
     this.privacyProxyRead = false,
     this.latestCommitDisposition,
@@ -888,6 +896,143 @@ class SettingsVaultSecuritySection extends StatelessWidget {
                 onChanged: onFastModeChanged,
               ),
             ),
+            if (sharesEligible) ...[
+              const SizedBox(height: 16),
+              Semantics(
+                header: true,
+                child: Text(
+                  l10n.shareableUploadPreferenceSectionTitle,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l10n.shareableUploadPreferenceSectionSubtitle,
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              Card(
+                key: AppKeys.settingsShareableUploadPreferenceCard,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: theme.colorScheme.outlineVariant),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final option
+                          in const <
+                            ({ShareableUploadPreference pref, Key key})
+                          >[
+                            (
+                              pref: ShareableUploadPreference.ask,
+                              key: AppKeys.btnShareablePrefAsk,
+                            ),
+                            (
+                              pref: ShareableUploadPreference.always,
+                              key: AppKeys.btnShareablePrefAlways,
+                            ),
+                            (
+                              pref: ShareableUploadPreference.never,
+                              key: AppKeys.btnShareablePrefNever,
+                            ),
+                          ])
+                        () {
+                          final selected =
+                              shareableUploadPreference == option.pref;
+                          final label = switch (option.pref) {
+                            ShareableUploadPreference.ask =>
+                              l10n.shareableUploadPrefAskLabel,
+                            ShareableUploadPreference.always =>
+                              l10n.shareableUploadPrefAlwaysLabel,
+                            ShareableUploadPreference.never =>
+                              l10n.shareableUploadPrefNeverLabel,
+                          };
+                          final bg = selected
+                              ? theme.colorScheme.primaryContainer
+                              : theme.colorScheme.surfaceContainerLow;
+                          final fg = selected
+                              ? theme.colorScheme.onPrimaryContainer
+                              : theme.colorScheme.onSurfaceVariant;
+                          final border = selected
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.outlineVariant;
+                          return Semantics(
+                            button: true,
+                            selected: selected,
+                            attributedLabel: AppAccessibility.attributed(
+                              context,
+                              label,
+                            ),
+                            child: Material(
+                              color: bg,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(
+                                  color: border,
+                                  width: selected ? 1.5 : 1,
+                                ),
+                              ),
+                              child: InkWell(
+                                key: option.key,
+                                borderRadius: BorderRadius.circular(10),
+                                onTap:
+                                    onShareableUploadPreferenceChanged == null
+                                    ? null
+                                    : () => onShareableUploadPreferenceChanged!(
+                                        option.pref,
+                                      ),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    minHeight: 48,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          selected
+                                              ? Icons.radio_button_checked
+                                              : Icons.radio_button_unchecked,
+                                          size: 18,
+                                          color: fg,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            label,
+                                            style: theme.textTheme.labelLarge
+                                                ?.copyWith(
+                                                  color: fg,
+                                                  fontWeight: selected
+                                                      ? FontWeight.bold
+                                                      : FontWeight.w500,
+                                                ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }(),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       );

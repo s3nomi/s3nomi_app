@@ -594,6 +594,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// partial-catalog diagnostic instead of treating the listing as complete.
   bool isActiveBucketIngestCapped();
 
+  /// Returns `true` when the active gateway endpoint advertised `x-s3nomi-devnet: 1` / `true`.
+  bool isDevnetGateway();
+
   bool isFastMode();
 
   /// Returns whether the gateway session is currently active and unlocked (`29.30`, `29.49`).
@@ -765,6 +768,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
       .crateApiClientSessionS3NomiSessionProbeLocalDirectoryCaseInsensitive(
         dirPath: dirPath,
       );
+
+  /// Re-uploads an existing externally encrypted raw-ciphertext object (`.age`, `.gpg`,
+  /// `rclone`) in place as `is_sync: true`, `standalone: true`, preserving original
+  /// `Content-Type` and user `x-amz-meta-*` headers without wrapping in `S3N\x03`.
+  Future<ObjectMetadata> promoteRawCiphertextObjectToStandalone({
+    required String key,
+    String? bucket,
+  });
 
   /// Reads, authenticates, and decrypts the next chunk (`<= 8 MiB`) from an active
   /// `StreamingDownloadSession`, returning `Ok(None)` after the final authenticated frame.

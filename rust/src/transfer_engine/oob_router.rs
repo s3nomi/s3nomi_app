@@ -211,11 +211,20 @@ pub fn is_loopback_endpoint_url(endpoint: &str) -> bool {
     }
 }
 
+/// Returns `true` when `custom_seeds` contains at least one non-empty bootstrap seed token.
+fn has_custom_oob_seeds(custom_seeds: &[String]) -> bool {
+    custom_seeds.iter().any(|raw| {
+        raw.split([',', ';', '\n', '\r'])
+            .any(|part| !part.trim().is_empty())
+    })
+}
+
 /// Checks whether an Out-of-Band P2P bootstrap transport is eligible for `(endpoint, custom_seeds)`
 /// **before** issuing any speculative `HEAD` or `/_s3nomi/manifest` request (`34.4`).
 ///
 /// Returns `Ok(true)` if OOB can be attempted, `Ok(false)` if bootstrap is classified as
-/// `OutOfBandUdpBlocked` (e.g., loopback mock server with no `--devnet` QUIC/WebRTC peers), or
+/// `OutOfBandUdpBlocked` (e.g., loopback mock server with no `--devnet` QUIC/WebRTC peers, or a
+/// remote `--devnet` gateway advertising `x-s3nomi-devnet: 1` with no custom peer seeds), or
 /// `Err(S3nomiError)` if custom seeds or discovery files violate security validation.
 pub fn check_oob_bootstrap_available(
     endpoint: &str,
@@ -230,6 +239,12 @@ pub fn check_oob_bootstrap_available(
             Some(endpoint),
             custom_seeds,
         )?;
+        if !has_custom_oob_seeds(custom_seeds)
+            && !is_loopback_endpoint_url(endpoint)
+            && crate::s3_client::is_devnet_gateway_endpoint(endpoint)
+        {
+            return Ok(false);
+        }
         if let crate::oob_read::OobBootstrapSource::LocalDevnet { port_hint } = source {
             match crate::oob_read::discover_local_devnet_peers(port_hint) {
                 Ok(_) => return Ok(true),
@@ -243,7 +258,10 @@ pub fn check_oob_bootstrap_available(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = crate::session_core::validate_custom_oob_bootstrap_seeds(custom_seeds)?;
-        if custom_seeds.is_empty() && is_loopback_endpoint_url(endpoint) {
+        if !has_custom_oob_seeds(custom_seeds)
+            && (is_loopback_endpoint_url(endpoint)
+                || crate::s3_client::is_devnet_gateway_endpoint(endpoint))
+        {
             return Ok(false);
         }
         Ok(true)
@@ -625,6 +643,48 @@ fn resolve_read_route_for_session_inner(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase());
+    let is_remote_devnet_no_seeds = (head.is_devnet_gateway
+        || crate::s3_client::is_devnet_gateway_endpoint(&target.http_client.endpoint))
+        && !is_loopback_endpoint_url(&target.http_client.endpoint)
+        && !has_custom_oob_seeds(&custom_seeds);
+    if is_remote_devnet_no_seeds {
+        #[cfg(not(target_arch = "wasm32"))]
+        let skip_for_override = current_test_oob_fetcher_override().is_some();
+        #[cfg(target_arch = "wasm32")]
+        let skip_for_override = false;
+        if !skip_for_override {
+            if !clean_head_etag.is_empty() {
+                session.read_inner().oob_state.record_hydrated_coordinates(
+                    &target.target_bucket,
+                    ResolvedObjectCoordinates {
+                        key: target.clean_key.clone(),
+                        size_bytes: head_size,
+                        etag: clean_head_etag,
+                        data_map: head.data_map,
+                        batch_offset: head.batch_offset,
+                        file_length: head_file_length,
+                        is_standalone: head.is_standalone
+                            && head.batch_offset == 0
+                            && !target.clean_key.ends_with('/'),
+                        s3n_bind: head_s3n_bind,
+                    },
+                );
+            }
+            if record_fallback_telemetry {
+                telemetry.record_gateway_udp_blocked_fallback();
+            }
+            return Ok((
+                ObjectReadRoutePlan::HttpGatewayFallback {
+                    target,
+                    wire_key: target_wire_key,
+                    recovery_alt_bind_key: None,
+                    effective_tenant,
+                    expected_etag: resolved_etag,
+                },
+                WebObjectReadRouteKind::GatewayUdpBlocked,
+            ));
+        }
+    }
     if !is_committed_datamap(&head.data_map) {
         if !clean_head_etag.is_empty() {
             session.read_inner().oob_state.record_hydrated_coordinates(

@@ -1047,7 +1047,11 @@ void main() {
             localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
-              body: ConnectionView(session: session1, onConnected: () {}),
+              body: ConnectionView(
+                session: session1,
+                initialTab: ConnectionTab.advanced,
+                onConnected: () {},
+              ),
             ),
           ),
         );
@@ -1061,7 +1065,11 @@ void main() {
             localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
-              body: ConnectionView(session: session2, onConnected: () {}),
+              body: ConnectionView(
+                session: session2,
+                initialTab: ConnectionTab.advanced,
+                onConnected: () {},
+              ),
             ),
           ),
         );

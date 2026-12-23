@@ -1968,7 +1968,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get shareOpsecCalloutBody =>
-      '零知识加密仅隐藏文件内容与文件名，不会隐藏 P2P UDP IP 数据包。如需隐藏 IP，请配合 VPN 或 Tor 并使用原生 s3nomi 应用打开链接。';
+      '零知识加密仅隐藏文件内容与文件名，不会隐藏 P2P UDP IP 数据包。如需隐藏 IP，请配合 VPN 或 Tor 并使用原生 s3nomi 应用打开链接。分享此链接还会将该文件的解密密钥放入链接的 # 部分，因此任何保存了该链接并获取该文件 Autonomi 存储映射（datamap）的人都可以永久解密此文件，即使链接已过期或被撤销。';
 
   @override
   String get shareIncludeFilenameTitle => '在加密胶囊中包含文件名';
@@ -2882,8 +2882,58 @@ class AppLocalizationsZh extends AppLocalizations {
   String get advancedVaultPassphraseTitle => '保险库密码与加密';
 
   @override
-  String get shareLinkPendingCommit => '分享链接（正在完成 P2P 提交…）';
+  String get importGuardianClaimButton => '导入守护者恢复凭据';
 
   @override
-  String get importGuardianClaimButton => '导入守护者恢复凭据';
+  String get shareableUploadPromptTitle => '要使此次上传可分享吗？';
+
+  @override
+  String get shareableUploadPromptMessage =>
+      '立即分享的上传会按独立对象提交，每个小文件按 18 MB 同步配额下限计费。标准快速上传会正常暂存并批量提交，后续仍可从文件菜单重新上传以创建分享链接。';
+
+  @override
+  String get shareableUploadRememberChoiceLabel => '记住我的选择';
+
+  @override
+  String get shareableUploadMakeShareableButton => '设为可分享';
+
+  @override
+  String get shareableUploadStandardFastButton => '标准上传';
+
+  @override
+  String get shareableUploadPreferenceSectionTitle => '可分享上传偏好';
+
+  @override
+  String get shareableUploadPreferenceSectionSubtitle =>
+      '在账户已启用链接分享时，选择快速模式如何处理小于 18 MB 的文件。同步模式及大于 18 MB 的文件将始终以可分享方式上传。';
+
+  @override
+  String get shareableUploadPrefAskLabel => '每次询问';
+
+  @override
+  String get shareableUploadPrefAlwaysLabel => '始终设为可分享';
+
+  @override
+  String get shareableUploadPrefNeverLabel => '标准快速上传';
+
+  @override
+  String get reuploadForShareDialogTitle => '重新上传该文件以便分享？';
+
+  @override
+  String reuploadForShareDialogMessage(String fileName, String estimatedSize) {
+    return '$fileName 是以批量或暂存模式上传的，必须重新上传为独立提交的对象后才能创建分享链接。重新上传将消耗上传配额（预计至少 $estimatedSize）。';
+  }
+
+  @override
+  String get reuploadForShareConfirmButton => '重新上传并分享';
+
+  @override
+  String reuploadForShareProgressTitle(String fileName) {
+    return '正在以独立模式重新上传 $fileName…';
+  }
+
+  @override
+  String reuploadForShareFailedSnackbar(String error) {
+    return '为分享重新上传文件失败：$error';
+  }
 }

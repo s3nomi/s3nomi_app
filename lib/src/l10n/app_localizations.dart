@@ -3261,7 +3261,7 @@ abstract class AppLocalizations {
   /// Detailed OpSec warning explaining P2P UDP IP visibility and advising VPN or Tor plus the native s3nomi app.
   ///
   /// In en, this message translates to:
-  /// **'Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app.'**
+  /// **'Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app. Sharing this link also puts this file\'s decryption key in the # part of the link—so anyone who saves that link and gets ahold of the file\'s Autonomi storage map (datamap) can decrypt this file forever, even after the link expires or is revoked.'**
   String get shareOpsecCalloutBody;
 
   /// Toggle label inside the Share Link dialog controlling whether the object basename is sealed inside the encrypted S3S\x01 capsule.
@@ -4795,17 +4795,101 @@ abstract class AppLocalizations {
   /// **'Vault Passphrase & Encryption'**
   String get advancedVaultPassphraseTitle;
 
-  /// Disabled menu label shown for a standalone spooled object waiting for its decentralized Autonomi commit before link sharing is enabled.
-  ///
-  /// In en, this message translates to:
-  /// **'Share Link (Finalizing P2P commit…)'**
-  String get shareLinkPendingCommit;
-
   /// Button label to import a post-KDF Guardian-recovered claim JSON file without double-deriving the vault key.
   ///
   /// In en, this message translates to:
   /// **'Import Guardian Claim'**
   String get importGuardianClaimButton;
+
+  /// Title of the dialog asking eligible users whether a Fast Mode upload under 18 MB should be committed standalone for immediate link sharing.
+  ///
+  /// In en, this message translates to:
+  /// **'Make this upload shareable?'**
+  String get shareableUploadPromptTitle;
+
+  /// Body copy explaining the quota trade-off between immediate standalone shareable upload and standard Fast batched upload.
+  ///
+  /// In en, this message translates to:
+  /// **'Immediate shareable uploads commit standalone at the 18 MB sync quota floor per small file. Standard Fast upload spools and batches normally, and individual files can still be re-uploaded for sharing later from the file menu.'**
+  String get shareableUploadPromptMessage;
+
+  /// Toggle label inside the shareable upload prompt letting the user persist their selection.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember my choice'**
+  String get shareableUploadRememberChoiceLabel;
+
+  /// Action button choosing immediate standalone shareable upload in the shareable upload prompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Make Shareable'**
+  String get shareableUploadMakeShareableButton;
+
+  /// Action button choosing standard Fast Mode batched upload in the shareable upload prompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard Upload'**
+  String get shareableUploadStandardFastButton;
+
+  /// Settings section heading for choosing default shareable upload behavior for files under 18 MB in Fast Mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Shareable Upload Preference'**
+  String get shareableUploadPreferenceSectionTitle;
+
+  /// Settings section description clarifying that Sync Mode and files over 18 MB skip the prompt and upload standalone automatically.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose how Fast Mode handles files under 18 MB when link sharing is enabled for your account. Sync Mode and files over 18 MB are always uploaded shareable.'**
+  String get shareableUploadPreferenceSectionSubtitle;
+
+  /// Option label prompting the user before each eligible Fast Mode upload containing small files.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask every time'**
+  String get shareableUploadPrefAskLabel;
+
+  /// Option label automatically committing eligible uploads standalone for immediate link sharing.
+  ///
+  /// In en, this message translates to:
+  /// **'Always make shareable'**
+  String get shareableUploadPrefAlwaysLabel;
+
+  /// Option label uploading small files in standard Fast Mode without prompting.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard Fast upload'**
+  String get shareableUploadPrefNeverLabel;
+
+  /// Confirmation dialog title before re-uploading a non-standalone object as a standalone committed file for sharing.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-upload file for sharing?'**
+  String get reuploadForShareDialogTitle;
+
+  /// Confirmation dialog body warning that re-uploading an object standalone for sharing consumes upload quota.
+  ///
+  /// In en, this message translates to:
+  /// **'{fileName} was uploaded in batched or spooled mode and must be re-uploaded as a standalone committed object before a share link can be created. Re-uploading will consume upload quota (estimated at least {estimatedSize}).'**
+  String reuploadForShareDialogMessage(String fileName, String estimatedSize);
+
+  /// Primary button confirming standalone re-upload promotion so a share link can be created.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-upload & Share'**
+  String get reuploadForShareConfirmButton;
+
+  /// Progress label displayed while re-uploading an object in place as standalone for link sharing.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-uploading {fileName} as standalone…'**
+  String reuploadForShareProgressTitle(String fileName);
+
+  /// Error snackbar shown when standalone re-upload promotion fails before opening the share link dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to re-upload file for sharing: {error}'**
+  String reuploadForShareFailedSnackbar(String error);
 }
 
 class _AppLocalizationsDelegate

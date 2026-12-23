@@ -160,7 +160,7 @@ cat <<EOF > "$ENV_FILE"
 export AWS_ACCESS_KEY_ID="$(escape_dq "$ACCESS_KEY")"
 export AWS_SECRET_ACCESS_KEY="$(escape_dq "$SECRET_KEY")"
 export AWS_ENDPOINT_URL="http://127.0.0.1:${PORT}"
-export AWS_DEFAULT_REGION="us-east-1"
+export AWS_DEFAULT_REGION="eu-north-1"
 export S3NOMI_TEST_BUCKET="$(escape_dq "$BUCKET")"
 export S3NOMI_TEST_TENANT="$(escape_dq "$TENANT")"
 EOF

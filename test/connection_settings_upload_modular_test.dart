@@ -780,6 +780,9 @@ void main() {
         expect(securityRevision, equals(1));
         expect(activeIndex, equals(0));
         expect(session.hasVaultKey(), isFalse);
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
         expect(
           tester
               .widget<TextField>(find.byKey(AppKeys.inputPassphrase))

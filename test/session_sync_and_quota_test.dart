@@ -1114,6 +1114,7 @@ void main() {
             home: Scaffold(
               body: ConnectionView(
                 session: sessionWithPass,
+                initialTab: ConnectionTab.advanced,
                 onConnected: () => connectedCount++,
               ),
             ),
@@ -1160,6 +1161,7 @@ void main() {
             home: Scaffold(
               body: ConnectionView(
                 session: workerSession,
+                initialTab: ConnectionTab.advanced,
                 onConnected: () => connectedCount++,
               ),
             ),

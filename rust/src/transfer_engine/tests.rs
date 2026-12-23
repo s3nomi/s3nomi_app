@@ -4426,4 +4426,199 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
 
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
     }
+
+    #[test]
+    fn remote_devnet_endpoint_skips_mainnet_p2p_and_returns_unverified_no_udp() {
+        use crate::s3_client::{
+            clear_devnet_gateway_flag_for_endpoint, record_devnet_gateway_flag_for_endpoint,
+        };
+        use crate::transfer_engine::oob_router::check_oob_bootstrap_available;
+        use crate::transfer_engine::vault_epoch::{
+            verify_committed_datamap_spot_check, VaultCommitDisposition,
+        };
+
+        let remote_ep = "https://devnet-test.s3nomi.example";
+        clear_devnet_gateway_flag_for_endpoint(remote_ep);
+        assert!(
+            check_oob_bootstrap_available(remote_ep, &[]).expect("non-devnet remote allowed"),
+            "remote endpoint without devnet header remains OOB-eligible"
+        );
+
+        record_devnet_gateway_flag_for_endpoint(remote_ep, true);
+        assert!(
+            !check_oob_bootstrap_available(remote_ep, &[]).expect("devnet remote falls back"),
+            "remote devnet gateway without custom seeds must skip Mainnet P2P"
+        );
+        let disp = verify_committed_datamap_spot_check(
+            remote_ep,
+            &[],
+            "autonomi://fake-devnet-datamap-without-mainnet-peers",
+            0,
+            64,
+            None,
+        )
+        .expect("remote devnet verify-on-commit degrades cleanly");
+        assert_eq!(disp, VaultCommitDisposition::CommittedUnverifiedNoUdp);
+
+        // With explicit valid custom seeds, bootstrap remains eligible.
+        let custom = vec!["/ip4/1.1.1.1/udp/10000/quic".to_string()];
+        assert!(
+            check_oob_bootstrap_available(remote_ep, &custom)
+                .expect("custom seeds stay eligible on remote devnet"),
+            "custom remote devnet seeds override fallback"
+        );
+
+        clear_devnet_gateway_flag_for_endpoint(remote_ep);
+    }
+
+    #[test]
+    fn promotes_external_ciphertext_to_standalone_without_double_encryption() {
+        use crate::api::payload::MAX_PAYLOAD_BUFFER_BYTES;
+        use crate::crypto_v3::ENVELOPE_MAGIC_V3;
+        use crate::errors::S3nomiErrorCode;
+        use crate::test_support::mock_s3::{HookAction, MockHttpResponse, StoredMockObject};
+        use crate::transfer_engine::session_promote_raw_ciphertext_object_to_standalone;
+        use std::sync::Mutex;
+
+        let bucket = "raw-share-bkt";
+        let key = "external/secret.age";
+        let raw_age_bytes: Vec<u8> = (0..4096).map(|i| ((i * 73 + 19) & 0xff) as u8).collect();
+        assert!(!raw_age_bytes.starts_with(&ENVELOPE_MAGIC_V3));
+
+        let captured_put_body: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let captured_put_ct: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_put_sync: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_put_standalone: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_put_tool_meta: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+        let body_clone = Arc::clone(&captured_put_body);
+        let ct_clone = Arc::clone(&captured_put_ct);
+        let sync_clone = Arc::clone(&captured_put_sync);
+        let standalone_clone = Arc::clone(&captured_put_standalone);
+        let meta_clone = Arc::clone(&captured_put_tool_meta);
+
+        let srv = TestS3Server::with_hook(move |req, _store| {
+            if req.method == "HEAD" && req.path == format!("/{bucket}/{key}") {
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_header("ETag", "\"raw-age-etag-1\"")
+                        .with_header("Content-Length", "4096")
+                        .with_header("Content-Type", "application/x-age-encrypted")
+                        .with_header("x-amz-meta-datamap", "autonomi://batched-dm")
+                        .with_header("x-amz-meta-batch-offset", "128")
+                        .with_header("x-amz-meta-file-length", "4096")
+                        .with_header("x-amz-meta-standalone", "false")
+                        .with_header("x-amz-meta-x-amz-key", "age-x25519")
+                        .with_header("x-amz-meta-tool", "age-cli"),
+                );
+            }
+            if req.method == "HEAD" && req.path == format!("/{bucket}/external/huge.age") {
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_header("ETag", "\"huge-etag\"")
+                        .with_header(
+                            "Content-Length",
+                            (MAX_PAYLOAD_BUFFER_BYTES as u64 + 1).to_string(),
+                        ),
+                );
+            }
+            if req.method == "PUT" && req.path == format!("/{bucket}/{key}") {
+                *body_clone.lock().unwrap() = Some(req.body.clone());
+                *ct_clone.lock().unwrap() = req.header("content-type").map(ToString::to_string);
+                *sync_clone.lock().unwrap() = req.header("x-s3nomi-sync").map(ToString::to_string);
+                *standalone_clone.lock().unwrap() =
+                    req.header("x-s3nomi-standalone").map(ToString::to_string);
+                *meta_clone.lock().unwrap() =
+                    req.header("x-amz-meta-tool").map(ToString::to_string);
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_header("ETag", "\"promoted-etag-2\"")
+                        .with_header("x-amz-meta-datamap", "autonomi://standalone-dm-2")
+                        .with_header("x-amz-meta-batch-offset", "0")
+                        .with_header("x-amz-meta-file-length", req.body.len().to_string())
+                        .with_header("x-amz-meta-standalone", "true"),
+                );
+            }
+            HookAction::Delegate
+        });
+
+        srv.with_store(|st| {
+            st.buckets.insert(bucket.to_string());
+            let mut user_metadata = std::collections::BTreeMap::new();
+            user_metadata.insert("x-amz-meta-x-amz-key".to_string(), "age-x25519".to_string());
+            user_metadata.insert("x-amz-meta-tool".to_string(), "age-cli".to_string());
+            st.objects.insert(
+                (bucket.to_string(), key.to_string()),
+                StoredMockObject {
+                    key: key.to_string(),
+                    bytes: raw_age_bytes.clone(),
+                    etag: "\"raw-age-etag-1\"".to_string(),
+                    datamap: "autonomi://batched-dm".to_string(),
+                    batch_offset: 128,
+                    file_length: raw_age_bytes.len() as u64,
+                    standalone: false,
+                    last_modified: "2026-12-20 12:00:00".to_string(),
+                    version_id: None,
+                    is_latest: Some(true),
+                    s3n_bind: None,
+                    user_metadata,
+                },
+            );
+        });
+
+        let mut cfg = ConnectionConfig::default_config();
+        cfg.endpoint = srv.endpoint();
+        cfg.tenant = "raw-tenant".to_string();
+        cfg.bucket = bucket.to_string();
+        cfg.access_key = "AK_RAW".to_string();
+        cfg.secret_key = "SK_RAW".to_string();
+        cfg.passphrase = "Correct Horse Battery Staple 42!".to_string();
+        let session = S3nomiSession::new(cfg);
+        session.set_object_path_encryption_mode(
+            crate::api::client::config::ObjectPathEncryptionMode::Cleartext,
+        );
+        session.set_gateway_session_active(true);
+
+        // Oversized external ciphertext is rejected via HEAD before issuing any GET.
+        let too_big_err = session_promote_raw_ciphertext_object_to_standalone(
+            &session,
+            "external/huge.age",
+            Some(bucket.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(too_big_err.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
+        assert!(
+            !srv.recorded_requests()
+                .iter()
+                .any(|r| r.method == "GET" && r.path == format!("/{bucket}/external/huge.age")),
+            "must reject >64 MiB object via HEAD before downloading"
+        );
+
+        // Valid external ciphertext is uploaded verbatim without S3N\x03 wrapping.
+        let promoted = session_promote_raw_ciphertext_object_to_standalone(
+            &session,
+            key,
+            Some(bucket.to_string()),
+        )
+        .expect("raw external ciphertext promoted cleanly");
+        assert!(promoted.is_standalone);
+        assert_eq!(promoted.data_map, "autonomi://standalone-dm-2");
+
+        let uploaded = captured_put_body.lock().unwrap().clone().expect("PUT body");
+        assert_eq!(uploaded, raw_age_bytes);
+        assert!(!uploaded.starts_with(&ENVELOPE_MAGIC_V3));
+        assert_eq!(
+            captured_put_ct.lock().unwrap().as_deref(),
+            Some("application/x-age-encrypted")
+        );
+        assert_eq!(captured_put_sync.lock().unwrap().as_deref(), Some("true"));
+        assert_eq!(
+            captured_put_standalone.lock().unwrap().as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            captured_put_tool_meta.lock().unwrap().as_deref(),
+            Some("age-cli")
+        );
+    }
 }

@@ -9,6 +9,7 @@ import '../constants/widget_keys.dart';
 import '../l10n/l10n.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
+import '../rust/api/payload.dart';
 import '../rust/frb_generated.dart';
 import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
@@ -17,6 +18,8 @@ import '../utils/apple_storage_bridge.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
+import '../views/explorer/explorer_dialogs.dart'
+    show showAskUploadShareableDialog;
 import 'explorer_transfer_controller.dart';
 import 'worker_batch_runner.dart';
 
@@ -495,7 +498,7 @@ class SingleFileTransferService {
 
   Future<void> pickAndUploadFiles(
     BuildContext context, {
-    bool allowLinkSharing = false,
+    bool? allowLinkSharing,
     Future<List<PickedLocalFileEntry>> Function()? pickNativeFilesOverride,
     Future<void> Function(Iterable<String?> paths) wipeAndroidFiles =
         AndroidSafBridge.wipeAndClearAndroidPickedFiles,
@@ -542,6 +545,44 @@ class SingleFileTransferService {
             !host.isSameBucketSession(initialBucket, initialBucketGen)) {
           return;
         }
+        final sharesEligible =
+            !session.isDisposed &&
+            !session.isOobRecoveryOnly() &&
+            session.isSharesEligible();
+        final webLengths = <int>[
+          for (final file in webFiles) await file.getLength(),
+        ];
+        if (!host.isSameBucketSession(initialBucket, initialBucketGen) ||
+            !context.mounted) {
+          return;
+        }
+        final savedPref = sharesEligible
+            ? await AppPersistenceService.instance
+                  .loadShareableUploadPreference()
+            : ShareableUploadPreference.ask;
+        final decision = resolveUploadShareableDecision(
+          sharesEligible: sharesEligible,
+          explicitAllowLinkSharing: allowLinkSharing,
+          fastMode: host.fastMode,
+          plaintextSizes: webLengths,
+          savedPreference: savedPref,
+        );
+        if (!context.mounted ||
+            !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
+        bool selectionAllowShare = decision.defaultAllowLinkSharing;
+        if (decision.shouldPrompt) {
+          final choice = await showAskUploadShareableDialog(
+            context: context,
+            session: session,
+          );
+          if (choice == null ||
+              !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+            return;
+          }
+          selectionAllowShare = choice;
+        }
         batchGroupId = nextTransferGroupId('pick_web');
         batchScoped = deriveScopedSessionOrBorrow(
           session,
@@ -552,17 +593,25 @@ class SingleFileTransferService {
         controller.registerCancel(cancelPickUpload);
         try {
           await controller.runWithBackgroundKeepalive(() async {
-            for (final file in webFiles) {
+            for (int fi = 0; fi < webFiles.length; fi++) {
+              final file = webFiles[fi];
+              final fileSize = webLengths[fi];
               if (cancelled ||
                   !host.isMounted() ||
                   !host.isSameBucketSession(initialBucket, initialBucketGen)) {
                 break;
               }
+              final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+                sharesEligible: sharesEligible,
+                selectionAllowLinkSharing: selectionAllowShare,
+                plaintextBytes: fileSize,
+                explicitAllowLinkSharing: allowLinkSharing,
+              );
               final ObjectMetadata meta;
-              if (allowLinkSharing) {
+              if (fileAllowShare) {
                 meta = await streamUploadSlicesWithOptions(
                   session: opSession,
-                  getLength: file.getLength,
+                  getLength: () async => fileSize,
                   openRead: file.openRead,
                   key: '$initialPrefix${file.relPath}',
                   isSync: true,
@@ -579,7 +628,7 @@ class SingleFileTransferService {
               } else {
                 meta = await streamUploadSlicesOnWeb(
                   session: opSession,
-                  getLength: file.getLength,
+                  getLength: () async => fileSize,
                   openRead: file.openRead,
                   key: '$initialPrefix${file.relPath}',
                   isSync: !host.fastMode,
@@ -628,6 +677,44 @@ class SingleFileTransferService {
         pickedPaths = files.map((f) => f.path).toList(growable: false);
         if (!host.isSameBucketSession(initialBucket, initialBucketGen)) return;
 
+        final sharesEligible =
+            !session.isDisposed &&
+            !session.isOobRecoveryOnly() &&
+            session.isSharesEligible();
+        final nativeSizes = <int>[
+          for (final f in files)
+            (f.path != null && f.path!.isNotEmpty)
+                ? localFileLengthSync(f.path!)
+                : 0,
+        ];
+        final savedPref = sharesEligible
+            ? await AppPersistenceService.instance
+                  .loadShareableUploadPreference()
+            : ShareableUploadPreference.ask;
+        final decision = resolveUploadShareableDecision(
+          sharesEligible: sharesEligible,
+          explicitAllowLinkSharing: allowLinkSharing,
+          fastMode: host.fastMode,
+          plaintextSizes: nativeSizes,
+          savedPreference: savedPref,
+        );
+        if (!context.mounted ||
+            !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
+        bool selectionAllowShare = decision.defaultAllowLinkSharing;
+        if (decision.shouldPrompt) {
+          final choice = await showAskUploadShareableDialog(
+            context: context,
+            session: session,
+          );
+          if (choice == null ||
+              !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+            return;
+          }
+          selectionAllowShare = choice;
+        }
+
         batchGroupId = nextTransferGroupId('pick_native');
         batchScoped = deriveScopedSessionOrBorrow(
           session,
@@ -638,7 +725,8 @@ class SingleFileTransferService {
         controller.registerCancel(cancelPickUpload);
         try {
           await controller.runWithBackgroundKeepalive(() async {
-            for (final file in files) {
+            for (int fi = 0; fi < files.length; fi++) {
+              final file = files[fi];
               if (cancelled ||
                   !host.isMounted() ||
                   !host.isSameBucketSession(initialBucket, initialBucketGen)) {
@@ -648,11 +736,17 @@ class SingleFileTransferService {
               final filePath = file.path;
               try {
                 if (filePath != null && filePath.isNotEmpty) {
+                  final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+                    sharesEligible: sharesEligible,
+                    selectionAllowLinkSharing: selectionAllowShare,
+                    plaintextBytes: nativeSizes[fi],
+                    explicitAllowLinkSharing: allowLinkSharing,
+                  );
                   await uploadFile(
                     targetKey,
                     filePath,
-                    isSync: allowLinkSharing ? true : !host.fastMode,
-                    allowLinkSharing: allowLinkSharing,
+                    isSync: fileAllowShare ? true : !host.fastMode,
+                    allowLinkSharing: fileAllowShare,
                     bucket: initialBucket,
                     advanceVaultEpoch: false,
                     sessionOverride: opSession,
@@ -668,11 +762,17 @@ class SingleFileTransferService {
                         )) {
                       break;
                     }
+                    final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+                      sharesEligible: sharesEligible,
+                      selectionAllowLinkSharing: selectionAllowShare,
+                      plaintextBytes: bytes.length,
+                      explicitAllowLinkSharing: allowLinkSharing,
+                    );
                     await uploadBytes(
                       targetKey,
                       bytes,
-                      isSync: allowLinkSharing ? true : !host.fastMode,
-                      allowLinkSharing: allowLinkSharing,
+                      isSync: fileAllowShare ? true : !host.fastMode,
+                      allowLinkSharing: fileAllowShare,
                       bucket: initialBucket,
                       advanceVaultEpoch: false,
                       sessionOverride: opSession,
@@ -727,6 +827,167 @@ class SingleFileTransferService {
         await wipeAndroidFiles(pickedPaths);
         await wipeIOSFiles(pickedPaths);
       }
+    }
+  }
+
+  /// Re-uploads an existing non-standalone object in place as `isSync: true`
+  /// and `standalone: true` so a share link can be minted without leaving it
+  /// co-batched or spooled. Zeroizes every plaintext chunk in `finally`.
+  ///
+  /// For externally encrypted raw-ciphertext objects (`.age`, `.gpg`, `rclone`),
+  /// delegates directly to `promoteRawCiphertextObjectToStandalone` so the raw
+  /// ciphertext is uploaded verbatim with preserved `Content-Type` and user
+  /// metadata without `S3N\x03` double-encryption.
+  Future<ObjectMetadata> promoteObjectToStandaloneForShare(
+    ObjectMetadata item, {
+    required String bucket,
+    String? transferGroupId,
+    bool Function()? isCancelled,
+  }) async {
+    final parentSession = host.session;
+    final cleanKey = item.key.replaceAll(RegExp(r'^/+'), '');
+    final groupId = transferGroupId ?? nextTransferGroupId('promote_share');
+    final scoped = deriveScopedSessionOrBorrow(
+      parentSession,
+      transferGroupId: groupId,
+      bucket: bucket,
+    );
+    final opSession = scoped.session;
+    StreamingDownloadSession? downloadSession;
+    StreamingUploadSession? uploadSession;
+    bool uploadFinalized = false;
+    void throwIfCancelled() {
+      if (isCancelled != null && isCancelled()) {
+        throw const S3nomiError(
+          code: S3nomiErrorCode.cancelled,
+          message: 'Standalone share promotion cancelled',
+        );
+      }
+    }
+
+    try {
+      final promoted = await controller.runWithBackgroundKeepalive(() async {
+        throwIfCancelled();
+        try {
+          downloadSession = await opSession.beginStreamingDownload(
+            key: cleanKey,
+            bucket: bucket,
+          );
+        } on S3nomiError catch (e) {
+          if (e.code != S3nomiErrorCode.nonV3BespokeCiphertext) {
+            rethrow;
+          }
+          throwIfCancelled();
+          final maxBuf = S3NomiPayload.maxBufferBytes().toInt();
+          final estSize = item.sizeBytes.toInt();
+          if (estSize > maxBuf) {
+            throw S3nomiError(
+              code: S3nomiErrorCode.objectTooLargeForBuffer,
+              message:
+                  'Object exceeds ${maxBuf ~/ (1024 * 1024)} MiB in-memory limit for raw standalone promotion',
+            );
+          }
+          return await opSession.promoteRawCiphertextObjectToStandalone(
+            key: cleanKey,
+            bucket: bucket,
+          );
+        }
+
+        throwIfCancelled();
+        final dl = downloadSession!;
+        uploadSession = await opSession.beginStreamingUploadWithOptions(
+          key: cleanKey,
+          totalPlaintextBytes: dl.totalPlaintextBytes(),
+          isSync: true,
+          standalone: true,
+          bucket: bucket,
+        );
+        final up = uploadSession!;
+
+        Uint8List? pendingChunk = await opSession
+            .readNextStreamingDownloadChunk(download: dl);
+        if (pendingChunk == null) {
+          throwIfCancelled();
+          final meta = await opSession.uploadStreamingChunk(
+            upload: up,
+            plaintextChunk: Uint8List(0),
+            isFinal: true,
+          );
+          uploadFinalized = true;
+          if (meta == null) {
+            throw StateError(
+              'Empty standalone re-upload did not return object metadata',
+            );
+          }
+          return meta;
+        }
+
+        ObjectMetadata? finalMeta;
+        while (pendingChunk != null) {
+          throwIfCancelled();
+          final currentChunk = pendingChunk;
+          final nextChunk = await opSession.readNextStreamingDownloadChunk(
+            download: dl,
+          );
+          final isFinal = nextChunk == null;
+          try {
+            final meta = await opSession.uploadStreamingChunk(
+              upload: up,
+              plaintextChunk: currentChunk,
+              isFinal: isFinal,
+            );
+            if (isFinal) {
+              uploadFinalized = true;
+              finalMeta = meta;
+            }
+          } finally {
+            if (currentChunk.isNotEmpty) {
+              currentChunk.fillRange(0, currentChunk.length, 0);
+            }
+          }
+          pendingChunk = nextChunk;
+        }
+        if (finalMeta == null) {
+          throw StateError(
+            'Standalone re-upload finished without returning object metadata',
+          );
+        }
+        return finalMeta;
+      }, reason: 'promote_share_standalone');
+
+      _syncWorkerUploadToParentSession(
+        parentSession: parentSession,
+        workerSession: opSession,
+        item: promoted,
+        bucket: bucket,
+      );
+      if (kIsWeb && s3IsCommittedDatamap(promoted.dataMap)) {
+        await verifyCommittedDatamapSpotCheckOnWeb(
+          session: parentSession,
+          datamapJson: promoted.dataMap,
+          batchOffset: promoted.batchOffset.toInt(),
+          fileLength: promoted.fileLength.toInt(),
+        );
+      }
+      if (!identical(parentSession, opSession)) {
+        await _advanceAndPersistVaultEpoch(parentSession, bucket);
+      } else {
+        unawaited(AppPersistenceService.instance.persistVaultEpochState());
+      }
+      host.refreshLocalState();
+      return promoted;
+    } catch (_) {
+      final up = uploadSession;
+      if (up != null && !uploadFinalized && !opSession.isDisposed) {
+        try {
+          await opSession.abortStreamingUpload(upload: up);
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      downloadSession?.dispose();
+      uploadSession?.dispose();
+      _releaseScopedUploadSession(scoped, groupId);
     }
   }
 

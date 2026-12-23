@@ -510,6 +510,11 @@ pub(crate) fn parse_devnet_multiaddrs_from_server_log(log_text: &str) -> Vec<Mul
 }
 
 /// Builds the ordered, deduplicated list of candidate `devnet-manifest.json` paths for `--devnet`.
+///
+/// When `port_hint` is a non-default port (`Some(p)` with `p != 8080`), strictly checks only
+/// port-scoped manifests (`devnet-manifest-{p}.json` and `{temp_dir}/{prefix}_{p}/devnet-manifest*.json`)
+/// so an unrelated host process's unscoped `~/.local/share/autonomi/devnet-manifest.json` is never
+/// loaded for a different loopback port.
 pub fn candidate_devnet_manifest_paths_for_port(
     explicit_manifest: Option<&Path>,
     port_hint: Option<u16>,
@@ -526,26 +531,43 @@ pub fn candidate_devnet_manifest_paths_for_port(
             out.push(p);
         }
     };
+    let port_scoped_filename = port_hint.map(|p| format!("devnet-manifest-{p}.json"));
     if let Some(port) = port_hint {
         for prefix in ["s3nomi_srv", "s3nomi_test", "s3nomi_fixture"] {
+            let port_dir = temp_dir.join(format!("{prefix}_{port}"));
+            if let Some(ref scoped_name) = port_scoped_filename {
+                push_unique(port_dir.join(scoped_name));
+            }
+            push_unique(port_dir.join(DEVNET_MANIFEST_FILENAME));
+        }
+        if let Some(ref scoped_name) = port_scoped_filename {
+            if let Some(dir) = ant_data_dir {
+                push_unique(dir.join(scoped_name));
+            }
+            if let Some(dir) = cwd {
+                push_unique(
+                    dir.join(".local")
+                        .join("share")
+                        .join("autonomi")
+                        .join(scoped_name),
+                );
+            }
+        }
+    }
+    let allow_unscoped_fallback = matches!(port_hint, None | Some(8080));
+    if allow_unscoped_fallback {
+        if let Some(dir) = ant_data_dir {
+            push_unique(dir.join(DEVNET_MANIFEST_FILENAME));
+        }
+        push_unique(PathBuf::from(SERVICE_DEVNET_MANIFEST_PATH));
+        if let Some(dir) = cwd {
             push_unique(
-                temp_dir
-                    .join(format!("{prefix}_{port}"))
+                dir.join(".local")
+                    .join("share")
+                    .join("autonomi")
                     .join(DEVNET_MANIFEST_FILENAME),
             );
         }
-    }
-    if let Some(dir) = ant_data_dir {
-        push_unique(dir.join(DEVNET_MANIFEST_FILENAME));
-    }
-    push_unique(PathBuf::from(SERVICE_DEVNET_MANIFEST_PATH));
-    if let Some(dir) = cwd {
-        push_unique(
-            dir.join(".local")
-                .join("share")
-                .join("autonomi")
-                .join(DEVNET_MANIFEST_FILENAME),
-        );
     }
     out
 }

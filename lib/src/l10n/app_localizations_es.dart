@@ -2120,7 +2120,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get shareOpsecCalloutBody =>
-      'El cifrado de conocimiento cero oculta el contenido y los nombres de archivo, NO las direcciones IP UDP P2P. Para anonimato IP, usa VPN o Tor y abre enlaces con la app nativa s3nomi.';
+      'El cifrado de conocimiento cero oculta el contenido y los nombres de archivo, NO las direcciones IP UDP P2P. Para anonimato IP, usa VPN o Tor y abre enlaces con la app nativa s3nomi. Compartir este enlace también incluye la clave de descifrado de este archivo en la parte # del enlace, por lo que cualquiera que guarde ese enlace y obtenga el mapa de almacenamiento de Autonomi (datamap) del archivo podrá descifrarlo para siempre, incluso después de que el enlace expire o sea revocado.';
 
   @override
   String get shareIncludeFilenameTitle =>
@@ -3121,9 +3121,61 @@ class AppLocalizationsEs extends AppLocalizations {
   String get advancedVaultPassphraseTitle => 'Frase de contraseña y cifrado';
 
   @override
-  String get shareLinkPendingCommit =>
-      'Compartir enlace (finalizando confirmación P2P…)';
+  String get importGuardianClaimButton => 'Importar reclamo de Guardián';
 
   @override
-  String get importGuardianClaimButton => 'Importar reclamo de Guardián';
+  String get shareableUploadPromptTitle =>
+      '¿Hacer que esta carga sea compartible?';
+
+  @override
+  String get shareableUploadPromptMessage =>
+      'Las cargas compartibles inmediatas se confirman de forma independiente con el mínimo de cuota sincronizada de 18 MB por archivo pequeño. La carga rápida estándar agrupa normalmente y cualquier archivo puede volver a subirse para compartirse más tarde desde su menú.';
+
+  @override
+  String get shareableUploadRememberChoiceLabel => 'Recordar mi elección';
+
+  @override
+  String get shareableUploadMakeShareableButton => 'Hacer compartible';
+
+  @override
+  String get shareableUploadStandardFastButton => 'Carga estándar';
+
+  @override
+  String get shareableUploadPreferenceSectionTitle =>
+      'Preferencia de carga compartible';
+
+  @override
+  String get shareableUploadPreferenceSectionSubtitle =>
+      'Elige cómo gestiona el modo rápido los archivos menores de 18 MB cuando tu cuenta puede compartir enlaces. El modo sincronizado y los archivos mayores de 18 MB siempre se suben compartibles.';
+
+  @override
+  String get shareableUploadPrefAskLabel => 'Preguntar cada vez';
+
+  @override
+  String get shareableUploadPrefAlwaysLabel => 'Hacer siempre compartible';
+
+  @override
+  String get shareableUploadPrefNeverLabel => 'Carga rápida estándar';
+
+  @override
+  String get reuploadForShareDialogTitle =>
+      '¿Volver a subir el archivo para compartir?';
+
+  @override
+  String reuploadForShareDialogMessage(String fileName, String estimatedSize) {
+    return '$fileName se subió en modo agrupado o en cola y debe volver a subirse como un objeto independiente confirmado antes de crear un enlace. Volver a subir consumirá cuota de carga (estimado al menos $estimatedSize).';
+  }
+
+  @override
+  String get reuploadForShareConfirmButton => 'Volver a subir y compartir';
+
+  @override
+  String reuploadForShareProgressTitle(String fileName) {
+    return 'Volviendo a subir $fileName de forma independiente…';
+  }
+
+  @override
+  String reuploadForShareFailedSnackbar(String error) {
+    return 'No se pudo volver a subir el archivo para compartir: $error';
+  }
 }

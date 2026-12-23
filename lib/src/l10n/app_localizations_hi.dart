@@ -2092,7 +2092,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get shareOpsecCalloutBody =>
-      'शून्य-ज्ञान एन्क्रिप्शन फ़ाइल सामग्री और नाम छिपाता है, P2P UDP IP पैकेट नहीं। IP गुमनामी के लिए VPN या Tor उपयोग करें और मूल s3nomi ऐप से लिंक खोलें।';
+      'शून्य-ज्ञान एन्क्रिप्शन फ़ाइल सामग्री और नाम छिपाता है, P2P UDP IP पैकेट नहीं। IP गुमनामी के लिए VPN या Tor उपयोग करें और मूल s3nomi ऐप से लिंक खोलें। इस लिंक को साझा करने पर इस फ़ाइल की डिक्रिप्शन कुंजी लिंक के # भाग में भी चली जाती है—इसलिए जो कोई भी उस लिंक को सहेजता है और फ़ाइल का Autonomi स्टोरेज मैप (datamap) हासिल कर लेता है, वह लिंक की अवधि समाप्त होने या रद्द किए जाने के बाद भी इस फ़ाइल को हमेशा के लिए डिक्रिप्ट कर सकता है।';
 
   @override
   String get shareIncludeFilenameTitle =>
@@ -3078,9 +3078,61 @@ class AppLocalizationsHi extends AppLocalizations {
   String get advancedVaultPassphraseTitle => 'वॉल्ट पासफ़्रेज़ और एन्क्रिप्शन';
 
   @override
-  String get shareLinkPendingCommit =>
-      'लिंक साझा करें (P2P कमिट पूर्ण हो रहा है…)';
+  String get importGuardianClaimButton => 'गार्जियन क्लेम आयात करें';
 
   @override
-  String get importGuardianClaimButton => 'गार्जियन क्लेम आयात करें';
+  String get shareableUploadPromptTitle =>
+      'क्या इस अपलोड को साझा करने योग्य बनाना है?';
+
+  @override
+  String get shareableUploadPromptMessage =>
+      'तुरंत साझा करने योग्य अपलोड प्रति छोटी फ़ाइल 18 MB सिंक कोटा सीमा पर स्वतंत्र रूप से कमिट होते हैं। मानक तेज़ अपलोड सामान्य रूप से स्पूल और बैच करता है, और आप बाद में फ़ाइल मेनू से किसी भी फ़ाइल को फिर से अपलोड कर साझा कर सकते हैं।';
+
+  @override
+  String get shareableUploadRememberChoiceLabel => 'मेरी पसंद याद रखें';
+
+  @override
+  String get shareableUploadMakeShareableButton => 'साझा करने योग्य बनाएं';
+
+  @override
+  String get shareableUploadStandardFastButton => 'मानक अपलोड';
+
+  @override
+  String get shareableUploadPreferenceSectionTitle =>
+      'साझा करने योग्य अपलोड प्राथमिकता';
+
+  @override
+  String get shareableUploadPreferenceSectionSubtitle =>
+      'चुनें कि लिंक शेयरिंग सक्षम होने पर तेज़ मोड 18 MB से छोटी फ़ाइलों को कैसे संभालता है। सिंक मोड और 18 MB से बड़ी फ़ाइलें हमेशा साझा करने योग्य अपलोड होती हैं।';
+
+  @override
+  String get shareableUploadPrefAskLabel => 'हर बार पूछें';
+
+  @override
+  String get shareableUploadPrefAlwaysLabel => 'हमेशा साझा करने योग्य बनाएं';
+
+  @override
+  String get shareableUploadPrefNeverLabel => 'मानक तेज़ अपलोड';
+
+  @override
+  String get reuploadForShareDialogTitle =>
+      'साझा करने के लिए फ़ाइल को फिर से अपलोड करें?';
+
+  @override
+  String reuploadForShareDialogMessage(String fileName, String estimatedSize) {
+    return '$fileName को बैच या स्पूल मोड में अपलोड किया गया था और शेयर लिंक बनाने से पहले इसे स्वतंत्र कमिट ऑब्जेक्ट के रूप में फिर से अपलोड करना होगा। पुनः अपलोड करने से अपलोड कोटा खर्च होगा (अनुमानित कम से कम $estimatedSize)।';
+  }
+
+  @override
+  String get reuploadForShareConfirmButton => 'पुनः अपलोड और साझा करें';
+
+  @override
+  String reuploadForShareProgressTitle(String fileName) {
+    return '$fileName को स्वतंत्र रूप से पुनः अपलोड किया जा रहा है…';
+  }
+
+  @override
+  String reuploadForShareFailedSnackbar(String error) {
+    return 'साझा करने के लिए फ़ाइल पुनः अपलोड करने में विफल: $error';
+  }
 }

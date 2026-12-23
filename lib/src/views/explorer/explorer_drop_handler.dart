@@ -15,6 +15,54 @@ import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
+import 'explorer_dialogs.dart' show showAskUploadShareableDialog;
+
+typedef ExplorerDropDirectoryWithSharingUploader =
+    Future<({int uploadedCount, int errorCount})> Function(
+      String dirPath,
+      String baseDirName, {
+      required String bucket,
+      required String prefix,
+      required bool syncGatewayOnComplete,
+      required bool allowLinkSharing,
+    });
+
+typedef ExplorerDropWebDirectoryWithSharingUploader =
+    Future<({int uploadedCount, int errorCount})> Function({
+      required WebPickedDirectoryForUpload picked,
+      required String bucket,
+      required String prefix,
+      required bool emitCompletionSnackbars,
+      required bool allowLinkSharing,
+    });
+
+typedef ExplorerDropFileWithSharingUploader = Future<void> Function(
+  String key,
+  String filePath, {
+  required bool isSync,
+  required bool allowLinkSharing,
+  required String bucket,
+});
+
+typedef ExplorerDropBytesWithSharingUploader = Future<void> Function(
+  String key,
+  Uint8List bytes, {
+  required bool isSync,
+  required bool allowLinkSharing,
+  required String bucket,
+});
+
+typedef ExplorerDropWebStreamWithSharingUploader =
+    Future<ObjectMetadata> Function({
+      required S3NomiSession session,
+      required Future<int> Function() getLength,
+      required Stream<Uint8List> Function([int? start, int? end]) openRead,
+      required String key,
+      required bool isSync,
+      required bool standalone,
+      required String bucket,
+      required bool Function() shouldAbort,
+    });
 
 typedef ExplorerDropDirectoryUploader =
     Future<({int uploadedCount, int errorCount})> Function(
@@ -80,6 +128,12 @@ class ExplorerDropHandler {
   final ExplorerDropFileUploader uploadFile;
   final ExplorerDropBytesUploader uploadBytes;
   final ExplorerDropWebStreamUploader streamWebSlices;
+  final ExplorerDropDirectoryWithSharingUploader? uploadDirectoryWithSharing;
+  final ExplorerDropWebDirectoryWithSharingUploader?
+  uploadWebDirectoryWithSharing;
+  final ExplorerDropFileWithSharingUploader? uploadFileWithSharing;
+  final ExplorerDropBytesWithSharingUploader? uploadBytesWithSharing;
+  final ExplorerDropWebStreamWithSharingUploader? streamWebSlicesWithSharing;
   final VoidCallback refreshLocalState;
   final Future<void> Function() syncGatewayAfterDrop;
   final bool Function(String path) directoryExistsSync;
@@ -101,6 +155,11 @@ class ExplorerDropHandler {
     required this.uploadFile,
     required this.uploadBytes,
     this.streamWebSlices = streamUploadSlicesOnWeb,
+    this.uploadDirectoryWithSharing,
+    this.uploadWebDirectoryWithSharing,
+    this.uploadFileWithSharing,
+    this.uploadBytesWithSharing,
+    this.streamWebSlicesWithSharing,
     required this.refreshLocalState,
     required this.syncGatewayAfterDrop,
     this.directoryExistsSync = localDirectoryExistsSync,
@@ -195,6 +254,74 @@ class ExplorerDropHandler {
       String? dropWebGroupId;
       ({S3NomiSession session, bool ownsSession})? dropWebScoped;
 
+      final sharesEligible =
+          !session.isDisposed &&
+          !session.isOobRecoveryOnly() &&
+          session.isSharesEligible();
+      final collectedWebDirs =
+          <
+            int,
+            ({List<WebUploadFileSliceSource> files, List<String> emptyDirs})
+          >{};
+      final itemSizes = <int, int>{};
+      bool selectionAllowShare = false;
+      if (sharesEligible && detail.files.isNotEmpty) {
+        final plaintextSizes = <int>[];
+        for (int idx = 0; idx < detail.files.length; idx++) {
+          final xfile = detail.files[idx];
+          if (directoryExistsSync(xfile.path)) {
+            for (final f in listDirectoryFilesSync(xfile.path)) {
+              plaintextSizes.add(localFileLengthSync(f));
+            }
+          } else if (isWeb && xfile is DropItemDirectory) {
+            final collected = await collectWebDroppedDirectory(xfile);
+            collectedWebDirs[idx] = collected;
+            for (final f in collected.files) {
+              plaintextSizes.add(f.sizeBytes);
+            }
+          } else if (fileExistsSync(xfile.path)) {
+            final sz = localFileLengthSync(xfile.path);
+            itemSizes[idx] = sz;
+            plaintextSizes.add(sz);
+          } else if (isWeb) {
+            final sz = await xfile.length();
+            itemSizes[idx] = sz;
+            plaintextSizes.add(sz);
+          } else {
+            plaintextSizes.add(0);
+          }
+        }
+        if (!context.mounted ||
+            !isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
+        final savedPref = await AppPersistenceService.instance
+            .loadShareableUploadPreference();
+        final decision = resolveUploadShareableDecision(
+          sharesEligible: sharesEligible,
+          explicitAllowLinkSharing: null,
+          fastMode: fastMode,
+          plaintextSizes: plaintextSizes,
+          savedPreference: savedPref,
+        );
+        if (!context.mounted ||
+            !isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
+        selectionAllowShare = decision.defaultAllowLinkSharing;
+        if (decision.shouldPrompt) {
+          final choice = await showAskUploadShareableDialog(
+            context: context,
+            session: session,
+          );
+          if (choice == null ||
+              !isSameBucketSession(initialBucket, initialBucketGen)) {
+            return;
+          }
+          selectionAllowShare = choice;
+        }
+      }
+
       try {
         for (int idx = 0; idx < detail.files.length; idx++) {
           final xfile = detail.files[idx];
@@ -229,44 +356,84 @@ class ExplorerDropHandler {
                 xfile.path,
                 fallback: 'folder',
               );
-              final result = await uploadDirectoryRecursive(
-                xfile.path,
-                baseDirName,
-                bucket: initialBucket,
-                prefix: initialPrefix,
-                syncGatewayOnComplete: false,
-              );
+              final dirSharingCb = uploadDirectoryWithSharing;
+              final result = dirSharingCb != null
+                  ? await dirSharingCb(
+                      xfile.path,
+                      baseDirName,
+                      bucket: initialBucket,
+                      prefix: initialPrefix,
+                      syncGatewayOnComplete: false,
+                      allowLinkSharing: selectionAllowShare,
+                    )
+                  : await uploadDirectoryRecursive(
+                      xfile.path,
+                      baseDirName,
+                      bucket: initialBucket,
+                      prefix: initialPrefix,
+                      syncGatewayOnComplete: false,
+                    );
               uploadedCount += result.uploadedCount;
               partialErrorCount += result.errorCount;
             } else if (isWeb && xfile is DropItemDirectory) {
               final baseDirName = xfile.name.isNotEmpty
                   ? xfile.name
                   : localDirectoryLeafName(xfile.path, fallback: 'folder');
-              final collected = await collectWebDroppedDirectory(xfile);
+              final collected =
+                  collectedWebDirs[idx] ??
+                  await collectWebDroppedDirectory(xfile);
               if (!isSameBucketSession(initialBucket, initialBucketGen)) {
                 break;
               }
-              final result = await uploadWebSliceEntriesRecursive(
-                picked: WebPickedDirectoryForUpload(
-                  folderName: baseDirName,
-                  files: collected.files,
-                  emptyDirs: collected.emptyDirs,
-                ),
-                bucket: initialBucket,
-                prefix: initialPrefix,
-                emitCompletionSnackbars: false,
+              final webDirSharingCb = uploadWebDirectoryWithSharing;
+              final pickedDir = WebPickedDirectoryForUpload(
+                folderName: baseDirName,
+                files: collected.files,
+                emptyDirs: collected.emptyDirs,
               );
+              final result = webDirSharingCb != null
+                  ? await webDirSharingCb(
+                      picked: pickedDir,
+                      bucket: initialBucket,
+                      prefix: initialPrefix,
+                      emitCompletionSnackbars: false,
+                      allowLinkSharing: selectionAllowShare,
+                    )
+                  : await uploadWebSliceEntriesRecursive(
+                      picked: pickedDir,
+                      bucket: initialBucket,
+                      prefix: initialPrefix,
+                      emitCompletionSnackbars: false,
+                    );
               uploadedCount += result.uploadedCount;
               partialErrorCount += result.errorCount;
             } else {
               final targetKey = '$initialPrefix${xfile.name}';
               if (fileExistsSync(xfile.path)) {
-                await uploadFile(
-                  targetKey,
-                  xfile.path,
-                  isSync: !fastMode,
-                  bucket: initialBucket,
+                final fileSz =
+                    itemSizes[idx] ?? localFileLengthSync(xfile.path);
+                final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+                  sharesEligible: sharesEligible,
+                  selectionAllowLinkSharing: selectionAllowShare,
+                  plaintextBytes: fileSz,
                 );
+                final fileSharingCb = uploadFileWithSharing;
+                if (fileSharingCb != null) {
+                  await fileSharingCb(
+                    targetKey,
+                    xfile.path,
+                    isSync: fileAllowShare ? true : !fastMode,
+                    allowLinkSharing: fileAllowShare,
+                    bucket: initialBucket,
+                  );
+                } else {
+                  await uploadFile(
+                    targetKey,
+                    xfile.path,
+                    isSync: fileAllowShare ? true : !fastMode,
+                    bucket: initialBucket,
+                  );
+                }
               } else if (isWeb) {
                 if (dropWebScoped == null) {
                   dropWebGroupId = nextTransferGroupId('drop_web');
@@ -277,17 +444,43 @@ class ExplorerDropHandler {
                   );
                 }
                 final opSession = dropWebScoped.session;
-                final meta = await streamWebSlices(
-                  session: opSession,
-                  getLength: xfile.length,
-                  openRead: xfile.openRead,
-                  key: targetKey,
-                  isSync: !fastMode,
-                  bucket: initialBucket,
-                  shouldAbort: () =>
-                      !isMounted() ||
-                      !isSameBucketSession(initialBucket, initialBucketGen),
+                final fileSz = itemSizes[idx] ?? await xfile.length();
+                final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+                  sharesEligible: sharesEligible,
+                  selectionAllowLinkSharing: selectionAllowShare,
+                  plaintextBytes: fileSz,
                 );
+                final streamSharingCb = streamWebSlicesWithSharing;
+                final meta = (fileAllowShare && streamSharingCb != null)
+                    ? await streamSharingCb(
+                        session: opSession,
+                        getLength: () async => fileSz,
+                        openRead: xfile.openRead,
+                        key: targetKey,
+                        isSync: true,
+                        standalone: true,
+                        bucket: initialBucket,
+                        shouldAbort: () =>
+                            !isMounted() ||
+                            !isSameBucketSession(
+                              initialBucket,
+                              initialBucketGen,
+                            ),
+                      )
+                    : await streamWebSlices(
+                        session: opSession,
+                        getLength: () async => fileSz,
+                        openRead: xfile.openRead,
+                        key: targetKey,
+                        isSync: fileAllowShare ? true : !fastMode,
+                        bucket: initialBucket,
+                        shouldAbort: () =>
+                            !isMounted() ||
+                            !isSameBucketSession(
+                              initialBucket,
+                              initialBucketGen,
+                            ),
+                      );
                 if (dropWebScoped.ownsSession && !session.isDisposed) {
                   session.addObject(item: meta, bucket: initialBucket);
                   if (!opSession.isDisposed) {
@@ -306,12 +499,28 @@ class ExplorerDropHandler {
                   if (!isSameBucketSession(initialBucket, initialBucketGen)) {
                     break;
                   }
-                  await uploadBytes(
-                    targetKey,
-                    bytes,
-                    isSync: !fastMode,
-                    bucket: initialBucket,
+                  final fileAllowShare = resolveEffectiveFileAllowLinkSharing(
+                    sharesEligible: sharesEligible,
+                    selectionAllowLinkSharing: selectionAllowShare,
+                    plaintextBytes: bytes.length,
                   );
+                  final bytesSharingCb = uploadBytesWithSharing;
+                  if (bytesSharingCb != null) {
+                    await bytesSharingCb(
+                      targetKey,
+                      bytes,
+                      isSync: fileAllowShare ? true : !fastMode,
+                      allowLinkSharing: fileAllowShare,
+                      bucket: initialBucket,
+                    );
+                  } else {
+                    await uploadBytes(
+                      targetKey,
+                      bytes,
+                      isSync: fileAllowShare ? true : !fastMode,
+                      bucket: initialBucket,
+                    );
+                  }
                 } finally {
                   bytes.fillRange(0, bytes.length, 0);
                 }

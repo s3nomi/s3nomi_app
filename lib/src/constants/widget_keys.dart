@@ -880,4 +880,35 @@ abstract final class AppKeys {
       ValueKey<String>('btn_forward_held_guardian_share_$shareId');
   static Key btnDeleteHeldGuardianShare(String shareId) =>
       ValueKey<String>('btn_delete_held_guardian_share_$shareId');
+
+  // Shareable upload prompt, preference & re-upload promotion
+  static const Key dialogAskUploadShareable = Key(
+    'dialog_ask_upload_shareable',
+  );
+  static const Key toggleRememberShareableChoice = Key(
+    'toggle_remember_shareable_choice',
+  );
+  static const Key btnUploadMakeShareable = Key('btn_upload_make_shareable');
+  static const Key btnUploadStandardFast = Key('btn_upload_standard_fast');
+  static const Key btnCancelShareablePrompt = Key(
+    'btn_cancel_shareable_prompt',
+  );
+  static const Key dialogConfirmReuploadForShare = Key(
+    'dialog_confirm_reupload_for_share',
+  );
+  static const Key btnCancelReuploadForShare = Key(
+    'btn_cancel_reupload_for_share',
+  );
+  static const Key btnConfirmReuploadForShare = Key(
+    'btn_confirm_reupload_for_share',
+  );
+  static const Key btnCancelReuploadForShareProgress = Key(
+    'btn_cancel_reupload_for_share_progress',
+  );
+  static const Key settingsShareableUploadPreferenceCard = Key(
+    'settings_shareable_upload_preference_card',
+  );
+  static const Key btnShareablePrefAsk = Key('btn_shareable_pref_ask');
+  static const Key btnShareablePrefAlways = Key('btn_shareable_pref_always');
+  static const Key btnShareablePrefNever = Key('btn_shareable_pref_never');
 }

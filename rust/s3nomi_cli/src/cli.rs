@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 pub const DEFAULT_ENDPOINT: &str = "https://s3.s3nomi.net";
-pub const DEFAULT_REGION: &str = "us-east-1";
+pub const DEFAULT_REGION: &str = "eu-north-1";
 pub const DEFAULT_WEB_ORIGIN: &str = "https://app.s3nomi.net";
 pub const DEFAULT_SHARE_ORIGIN: &str = "https://s3nomi.link";
 
@@ -39,7 +39,7 @@ pub struct GlobalArgs {
     #[arg(long, global = true, value_name = "URL")]
     pub endpoint: Option<String>,
 
-    /// S3 region for SigV4 signing (env: S3NOMI_REGION, default: us-east-1)
+    /// S3 region for SigV4 signing (env: S3NOMI_REGION, default: eu-north-1)
     #[arg(long, global = true, value_name = "REGION")]
     pub region: Option<String>,
 

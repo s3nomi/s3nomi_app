@@ -20,6 +20,7 @@ import '../../utils/platform_io.dart';
 import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/secret_screen_protection.dart';
+import '../../utils/web_runtime_config.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import 'vault_posture_panels.dart';
 
@@ -688,6 +689,23 @@ class KeylessOnboardingCard extends StatefulWidget {
   final void Function(String message) onLocalError;
   final ValueNotifier<KeylessOnboardingOption>? optionNotifier;
 
+  /// Selects the initial onboarding tab by device class:
+  /// - Mobile (`Android`, `iOS`, or iPadOS desktop-mode Safari on Web): [KeylessOnboardingOption.scanQr].
+  /// - Desktop (`Linux`, `macOS`, `Windows`, `Fuchsia`, including Desktop Web): [KeylessOnboardingOption.importKit].
+  static KeylessOnboardingOption resolveDefaultOnboardingOption({
+    required TargetPlatform platform,
+    required bool isWeb,
+    int maxTouchPoints = 0,
+  }) {
+    final isMobilePlatform =
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+    final isIpadDesktopWeb =
+        isWeb && platform == TargetPlatform.macOS && maxTouchPoints > 1;
+    return (isMobilePlatform || isIpadDesktopWeb)
+        ? KeylessOnboardingOption.scanQr
+        : KeylessOnboardingOption.importKit;
+  }
+
   const KeylessOnboardingCard({
     super.key,
     required this.session,
@@ -721,7 +739,8 @@ class KeylessOnboardingCard extends StatefulWidget {
 
 class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
   static const int _maxOnboardingFileBytes = 1024 * 1024;
-  static const String _defaultPairingSiteOrigin = 'https://s3nomi.net';
+  static String get _defaultPairingSiteOrigin =>
+      resolveDefaultPairingRelayOrigin(isWeb: kIsWeb);
 
   late KeylessOnboardingOption _selectedOption;
   bool _hasQrPayloadText = false;
@@ -737,7 +756,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     super.initState();
     _selectedOption = widget.activePairingInfo != null
         ? KeylessOnboardingOption.pairCode
-        : (widget.optionNotifier?.value ?? KeylessOnboardingOption.scanQr);
+        : (widget.optionNotifier?.value ??
+              KeylessOnboardingCard.resolveDefaultOnboardingOption(
+                platform: defaultTargetPlatform,
+                isWeb: kIsWeb,
+                maxTouchPoints: getWebNavigatorMaxTouchPoints(),
+              ));
     widget.optionNotifier?.addListener(_onExternalOptionChanged);
     _qrPayloadCtrl.addListener(_onQrPayloadChanged);
   }

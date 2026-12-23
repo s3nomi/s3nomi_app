@@ -1038,12 +1038,26 @@ void main() {
           );
         }
 
+        // Desktop defaults to BIP-39 / Cold Recovery Kit token entry tab -> engaged initially (1).
         await tester.pumpWidget(buildCard(null));
         await tester.pumpAndSettleAsync();
-        expect(SecretScreenProtection.activeCount, equals(0));
-        expect(macCalls, isEmpty);
+        await tester.runAsync(
+          () => SecretScreenProtection.debugPendingTransitions,
+        );
+        expect(SecretScreenProtection.activeCount, equals(1));
+        expect(macCalls, equals(const <bool>[true]));
 
-        // Switch to BIP-39 / Cold Recovery Kit token entry tab -> engages (0 -> 1).
+        // Switch to idle Scan QR tab -> releases (1 -> 0).
+        await tester.ensureVisible(find.byKey(AppKeys.btnOnboardingTabScanQr));
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabScanQr));
+        await tester.pumpAndSettleAsync();
+        await tester.runAsync(
+          () => SecretScreenProtection.debugPendingTransitions,
+        );
+        expect(SecretScreenProtection.activeCount, equals(0));
+        expect(macCalls, equals(const <bool>[true, false]));
+
+        // Switch back to BIP-39 / Cold Recovery Kit token entry tab -> engages (0 -> 1).
         await tester.ensureVisible(
           find.byKey(AppKeys.btnOnboardingTabImportKit),
         );
@@ -1053,7 +1067,7 @@ void main() {
           () => SecretScreenProtection.debugPendingTransitions,
         );
         expect(SecretScreenProtection.activeCount, equals(1));
-        expect(macCalls, equals(const <bool>[true]));
+        expect(macCalls, equals(const <bool>[true, false, true]));
 
         // Switch back to idle Scan QR tab -> releases (1 -> 0).
         await tester.ensureVisible(find.byKey(AppKeys.btnOnboardingTabScanQr));
@@ -1063,7 +1077,7 @@ void main() {
           () => SecretScreenProtection.debugPendingTransitions,
         );
         expect(SecretScreenProtection.activeCount, equals(0));
-        expect(macCalls, equals(const <bool>[true, false]));
+        expect(macCalls, equals(const <bool>[true, false, true, false]));
 
         // Active SLOT4-SAS4-PIN4 pairing code displayed -> engages (0 -> 1).
         await tester.pumpWidget(
@@ -1081,7 +1095,7 @@ void main() {
           () => SecretScreenProtection.debugPendingTransitions,
         );
         expect(SecretScreenProtection.activeCount, equals(1));
-        expect(macCalls, equals(const <bool>[true, false, true]));
+        expect(macCalls, equals(const <bool>[true, false, true, false, true]));
 
         // Clearing active pairing session -> releases (1 -> 0).
         await tester.pumpWidget(buildCard(null));
@@ -1090,7 +1104,10 @@ void main() {
           () => SecretScreenProtection.debugPendingTransitions,
         );
         expect(SecretScreenProtection.activeCount, equals(0));
-        expect(macCalls, equals(const <bool>[true, false, true, false]));
+        expect(
+          macCalls,
+          equals(const <bool>[true, false, true, false, true, false]),
+        );
       },
     );
 

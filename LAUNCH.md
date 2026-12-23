@@ -135,3 +135,38 @@ Official releases use 2-of-2 offline `Ed25519 + ML-DSA-65` signing (`s3nomi-cli 
    ```
 4. Sync `S3NOMI_APP_VERSION`, `S3NOMI_RELEASES_BASE_URL`, `S3NOMI_SHA256_{LINUX,MACOS,WINDOWS,ANDROID}`, and optional `S3NOMI_SHA256_CLI` into `s3nomi_site`'s `/etc/s3nomi/s3nomi_site.env` separately via `../s3nomi/scripts/deploy/remote/sync_site_env.sh` / `./deploy.sh` (`publish-release` itself does not edit `/etc/s3nomi/s3nomi_site.env`).
 5. Verify live artifacts out-of-band with `s3nomi-cli self-verify` and **`s3nomi-cli audit-web`** (which audits `https://app.s3nomi.net` against the 2-of-2 `Ed25519 + ML-DSA-65` signed `release-manifest.v1.json` + Autonomi `Pointer` witness).
+
+---
+
+## 4. Invitation-Only Alpha Release, Remote Devnet Mode & Pre-Beta Root Key Rotation
+
+### 4.1 Quota-Gated Multi-Platform GitHub Releases (`v*` Tags Only)
+To conserve GitHub Actions quota, routine pushes and pull requests to `main` execute only the fast Linux verification jobs in [`ci.yml`](.github/workflows/ci.yml) (`rust-workspace`, `wasm-verification`, `flutter-analyze-and-test`, `linux-build`, `cli-verification`, and `web-e2e-headless`). Cross-platform packaging (`release-smoke-builds` + `publish-github-release`) runs strictly on `v*` tag pushes or manual `workflow_dispatch`:
+```bash
+git tag -a v1.0.0 -m "S3nomi v1.0.0 Alpha"
+git push origin main --follow-tags
+```
+A tagged push builds and publishes all predetermined platform download URLs (`https://github.com/s3nomi/s3nomi_app/releases/download/v<VER>/...`):
+- `s3nomi-app-<VER>-linux-x86_64.AppImage` + `s3nomi-cli-<VER>-linux-x86_64.tar.gz`
+- `s3nomi-app-<VER>-macos-universal.dmg` + `s3nomi-cli-<VER>-macos-universal.tar.gz` (universal `x86_64` + `arm64` with recursive ad-hoc `codesign --force --deep --sign -` so Apple Silicon Macs run cleanly prior to paid Apple Developer ID notarization)
+- `s3nomi-app-<VER>-windows-x86_64.exe` + `s3nomi-cli-<VER>-windows-x86_64.zip`
+- `s3nomi-app-<VER>-android-universal.apk` (signed with a non-debug release signing keystore so standard Android devices accept sideload installs)
+- `SHA256SUMS`
+
+### 4.2 Remote Devnet Alpha Gateway Compatibility (`x-s3nomi-devnet: 1`)
+When connected to an invitation-only Alpha gateway running `S3NOMI_DEVNET=true` (either on `https://s3.s3nomi.net` or local Void Linux VM `http://127.0.0.1:18090`), `s3nomi` emits `x-s3nomi-devnet: 1`. Both Native ([`rust/src/transfer_engine/oob_router.rs`](rust/src/transfer_engine/oob_router.rs)) and Web ([`lib/src/utils/web_runtime_config.dart`](lib/src/utils/web_runtime_config.dart)) clients detect that header automatically and route committed object downloads via authenticated HTTPS `GetObject` (`Range` + `If-Match`) and `Verify-on-Commit` checks via `committedUnverifiedNoUdp` instead of dialing the public Mainnet Autonomi UDP swarm.
+
+### 4.3 Rotating the Offline `Ed25519 + ML-DSA-65` Release Signing Root Before Paid Beta
+Before transitioning from invitation-only Alpha to paid Mainnet Beta (for example, if the Alpha `.secrets/release/` keypair was stored on removable media during testing):
+1. Move the Alpha `.secrets/release/` directory aside in `../s3nomi` and initialize a fresh `age1pq1...`-sealed hybrid-PQ release signing keypair onto air-gapped hardware tokens:
+   ```bash
+   cd ../s3nomi
+   ./deploy.sh init-release-signing-key
+   ```
+2. Print the new Rust `RELEASE_ROOT_PUBKEY` constant and composite/witness fingerprints (unsealing into volatile RAM only), update [`rust/s3nomi_loader_verify/src/lib.rs`](rust/s3nomi_loader_verify/src/lib.rs) and `../s3nomi_site/src/download.rs`, and rebuild the CLI and WebAssembly bundles:
+   ```bash
+   ./tool/build_web_wasm.sh
+   ./tool/dev.sh verify-web-pkg
+   cargo build --manifest-path rust/Cargo.toml --release --locked -p s3nomi_cli
+   ```
+3. Confirm parity across all three repositories via `../s3nomi/deploy.sh prelaunch-check --local-only` before cutting the paid-beta `v*` tag.

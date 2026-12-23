@@ -3097,7 +3097,7 @@
   "@shareOpsecCalloutTitle": {
     "description": "High-contrast warning title alerting users that zero-knowledge encryption hides file bytes and filenames, not P2P UDP IP packets."
   },
-  "shareOpsecCalloutBody": "Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app.",
+  "shareOpsecCalloutBody": "Zero-knowledge encryption hides file contents and filenames, NOT P2P UDP IP addresses. For IP anonymity, connect via VPN or Tor and open shared links with the native s3nomi app. Sharing this link also puts this file's decryption key in the # part of the link—so anyone who saves that link and gets ahold of the file's Autonomi storage map (datamap) can decrypt this file forever, even after the link expires or is revoked.",
   "@shareOpsecCalloutBody": {
     "description": "Detailed OpSec warning explaining P2P UDP IP visibility and advising VPN or Tor plus the native s3nomi app."
   },
@@ -4355,12 +4355,86 @@
   "@advancedVaultPassphraseTitle": {
     "description": "Card heading in the Connection Advanced tab for master passphrase and path encryption mode."
   },
-  "shareLinkPendingCommit": "Share Link (Finalizing P2P commit…)",
-  "@shareLinkPendingCommit": {
-    "description": "Disabled menu label shown for a standalone spooled object waiting for its decentralized Autonomi commit before link sharing is enabled."
-  },
   "importGuardianClaimButton": "Import Guardian Claim",
   "@importGuardianClaimButton": {
     "description": "Button label to import a post-KDF Guardian-recovered claim JSON file without double-deriving the vault key."
+  },
+  "shareableUploadPromptTitle": "Make this upload shareable?",
+  "@shareableUploadPromptTitle": {
+    "description": "Title of the dialog asking eligible users whether a Fast Mode upload under 18 MB should be committed standalone for immediate link sharing."
+  },
+  "shareableUploadPromptMessage": "Immediate shareable uploads commit standalone at the 18 MB sync quota floor per small file. Standard Fast upload spools and batches normally, and individual files can still be re-uploaded for sharing later from the file menu.",
+  "@shareableUploadPromptMessage": {
+    "description": "Body copy explaining the quota trade-off between immediate standalone shareable upload and standard Fast batched upload."
+  },
+  "shareableUploadRememberChoiceLabel": "Remember my choice",
+  "@shareableUploadRememberChoiceLabel": {
+    "description": "Toggle label inside the shareable upload prompt letting the user persist their selection."
+  },
+  "shareableUploadMakeShareableButton": "Make Shareable",
+  "@shareableUploadMakeShareableButton": {
+    "description": "Action button choosing immediate standalone shareable upload in the shareable upload prompt."
+  },
+  "shareableUploadStandardFastButton": "Standard Upload",
+  "@shareableUploadStandardFastButton": {
+    "description": "Action button choosing standard Fast Mode batched upload in the shareable upload prompt."
+  },
+  "shareableUploadPreferenceSectionTitle": "Shareable Upload Preference",
+  "@shareableUploadPreferenceSectionTitle": {
+    "description": "Settings section heading for choosing default shareable upload behavior for files under 18 MB in Fast Mode."
+  },
+  "shareableUploadPreferenceSectionSubtitle": "Choose how Fast Mode handles files under 18 MB when link sharing is enabled for your account. Sync Mode and files over 18 MB are always uploaded shareable.",
+  "@shareableUploadPreferenceSectionSubtitle": {
+    "description": "Settings section description clarifying that Sync Mode and files over 18 MB skip the prompt and upload standalone automatically."
+  },
+  "shareableUploadPrefAskLabel": "Ask every time",
+  "@shareableUploadPrefAskLabel": {
+    "description": "Option label prompting the user before each eligible Fast Mode upload containing small files."
+  },
+  "shareableUploadPrefAlwaysLabel": "Always make shareable",
+  "@shareableUploadPrefAlwaysLabel": {
+    "description": "Option label automatically committing eligible uploads standalone for immediate link sharing."
+  },
+  "shareableUploadPrefNeverLabel": "Standard Fast upload",
+  "@shareableUploadPrefNeverLabel": {
+    "description": "Option label uploading small files in standard Fast Mode without prompting."
+  },
+  "reuploadForShareDialogTitle": "Re-upload file for sharing?",
+  "@reuploadForShareDialogTitle": {
+    "description": "Confirmation dialog title before re-uploading a non-standalone object as a standalone committed file for sharing."
+  },
+  "reuploadForShareDialogMessage": "{fileName} was uploaded in batched or spooled mode and must be re-uploaded as a standalone committed object before a share link can be created. Re-uploading will consume upload quota (estimated at least {estimatedSize}).",
+  "@reuploadForShareDialogMessage": {
+    "description": "Confirmation dialog body warning that re-uploading an object standalone for sharing consumes upload quota.",
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "estimatedSize": {
+        "type": "String"
+      }
+    }
+  },
+  "reuploadForShareConfirmButton": "Re-upload & Share",
+  "@reuploadForShareConfirmButton": {
+    "description": "Primary button confirming standalone re-upload promotion so a share link can be created."
+  },
+  "reuploadForShareProgressTitle": "Re-uploading {fileName} as standalone…",
+  "@reuploadForShareProgressTitle": {
+    "description": "Progress label displayed while re-uploading an object in place as standalone for link sharing.",
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "reuploadForShareFailedSnackbar": "Failed to re-upload file for sharing: {error}",
+  "@reuploadForShareFailedSnackbar": {
+    "description": "Error snackbar shown when standalone re-upload promotion fails before opening the share link dialog.",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
   }
 }

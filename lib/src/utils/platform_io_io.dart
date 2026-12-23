@@ -278,6 +278,8 @@ Future<ObjectMetadata> streamUploadSlicesOnWeb({
   throw UnsupportedError('streamUploadSlicesOnWeb is only used on Web');
 }
 
+int getWebNavigatorMaxTouchPoints() => 0;
+
 Future<CommitVerificationDisposition> verifyCommittedDatamapSpotCheckOnWeb({
   required S3NomiSession session,
   required String datamapJson,

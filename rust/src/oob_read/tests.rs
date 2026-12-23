@@ -1885,3 +1885,67 @@ fn test_verify_committed_datamap_spot_check_valid_fake_tampered_and_udp_blocked(
     .unwrap_err();
     assert_eq!(missing_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
 }
+
+#[test]
+fn non_default_port_excludes_unscoped_host_devnet_manifest() {
+    use std::path::PathBuf;
+
+    let temp_dir = PathBuf::from("/tmp/s3nomi-test-tmp");
+    let ant_dir = PathBuf::from("/home/tester/.local/share/autonomi");
+    let cwd = PathBuf::from("/home/tester/work");
+
+    let custom_port_paths = client_pool::candidate_devnet_manifest_paths_for_port(
+        None,
+        Some(18090),
+        &temp_dir,
+        Some(&ant_dir),
+        Some(&cwd),
+    );
+    assert!(custom_port_paths.contains(&ant_dir.join("devnet-manifest-18090.json")));
+    assert!(
+        custom_port_paths.contains(&temp_dir.join("s3nomi_srv_18090/devnet-manifest-18090.json"))
+    );
+    assert!(custom_port_paths.contains(&temp_dir.join("s3nomi_srv_18090/devnet-manifest.json")));
+    assert!(
+        !custom_port_paths.contains(&ant_dir.join("devnet-manifest.json")),
+        "non-default port must never fall back to unscoped user devnet-manifest.json"
+    );
+    assert!(
+        !custom_port_paths.contains(&PathBuf::from(client_pool::SERVICE_DEVNET_MANIFEST_PATH)),
+        "non-default port must never fall back to unscoped service devnet-manifest.json"
+    );
+    assert!(
+        !custom_port_paths.contains(&cwd.join(".local/share/autonomi/devnet-manifest.json")),
+        "non-default port must never fall back to unscoped cwd devnet-manifest.json"
+    );
+
+    let default_port_paths = client_pool::candidate_devnet_manifest_paths_for_port(
+        None,
+        Some(8080),
+        &temp_dir,
+        Some(&ant_dir),
+        Some(&cwd),
+    );
+    assert!(default_port_paths.contains(&ant_dir.join("devnet-manifest.json")));
+
+    let unspecified_port_paths = client_pool::candidate_devnet_manifest_paths_for_port(
+        None,
+        None,
+        &temp_dir,
+        Some(&ant_dir),
+        Some(&cwd),
+    );
+    assert!(unspecified_port_paths.contains(&ant_dir.join("devnet-manifest.json")));
+
+    let explicit = PathBuf::from("/etc/custom/explicit-manifest.json");
+    assert_eq!(
+        client_pool::candidate_devnet_manifest_paths_for_port(
+            Some(&explicit),
+            Some(18090),
+            &temp_dir,
+            Some(&ant_dir),
+            Some(&cwd),
+        ),
+        vec![explicit]
+    );
+}

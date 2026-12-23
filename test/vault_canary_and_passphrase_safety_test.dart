@@ -465,6 +465,10 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
+
         await tester.enterText(
           find.byKey(AppKeys.inputAccessKey),
           'AKIA_MOCK_TEST',
@@ -545,7 +549,11 @@ void main() {
             localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
-              body: ConnectionView(session: staleSession, onConnected: () {}),
+              body: ConnectionView(
+                session: staleSession,
+                initialTab: ConnectionTab.advanced,
+                onConnected: () {},
+              ),
             ),
           ),
         );
@@ -886,6 +894,7 @@ void main() {
             home: Scaffold(
               body: ConnectionView(
                 session: staleTenantSession,
+                initialTab: ConnectionTab.advanced,
                 onConnected: () {},
               ),
             ),

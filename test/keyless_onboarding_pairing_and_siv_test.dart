@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -649,6 +651,10 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        await tester.ensureVisible(find.byKey(AppKeys.btnOnboardingTabScanQr));
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabScanQr));
+        await tester.pumpAndSettleAsync();
+
         await tester.enterText(
           find.byKey(AppKeys.inputOnboardingQrPayload),
           bundle.claimQrUri,
@@ -700,6 +706,9 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.btnOnboardingTabScanQr));
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabScanQr));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(find.byKey(AppKeys.btnPickOnboardingQrFile));
         await tester.tap(find.byKey(AppKeys.btnPickOnboardingQrFile));
@@ -1447,6 +1456,10 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
+
         await tester.ensureVisible(
           find.byKey(AppKeys.btnConnectionPathModeCleartext),
         );
@@ -1902,7 +1915,7 @@ void main() {
     );
 
     testWidgets(
-      'VisualVaultFingerprintBadge isolates 3-word token in LTR while preserving Arabic RTL label layout, and pre-populated manual ConnectionConfig auto-expands across widget updates',
+      'VisualVaultFingerprintBadge isolates 3-word token in LTR while preserving Arabic RTL label layout, and ConnectionView defaults to Sign In even with a pre-populated manual ConnectionConfig',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(375, 812));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1953,7 +1966,8 @@ void main() {
           equals(TextDirection.ltr),
         );
 
-        // Default unconfigured session starts collapsed, while swapping to a pre-populated manual session auto-expands.
+        // Both unconfigured and pre-populated manual sessions default to Sign In (not Advanced)
+        // unless the user explicitly switches to Advanced or passes initialTab / initialAdvancedManualExpanded.
         final emptySession = S3NomiSession(
           config: ConnectionConfig.defaultConfig(),
         );
@@ -1982,6 +1996,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.cardKeylessOnboarding), findsOneWidget);
         expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
         expect(find.byKey(AppKeys.btnConnect), findsNothing);
 
@@ -2000,6 +2015,14 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.cardKeylessOnboarding), findsOneWidget);
+        expect(find.byKey(AppKeys.inputEndpoint), findsNothing);
+        expect(find.byKey(AppKeys.btnConnect), findsNothing);
+
+        // Switching to Advanced manually reveals the pre-populated fields.
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.inputEndpoint), findsOneWidget);
         expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
@@ -2099,6 +2122,9 @@ void main() {
 
         // Strictly on-demand: mounting ConnectionView must NEVER touch the camera channel.
         expect(cameraCalls, equals(0));
+        await tester.ensureVisible(find.byKey(AppKeys.btnOnboardingTabScanQr));
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabScanQr));
+        await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.btnScanOnboardingQrCamera), findsOneWidget);
 
         // 1. User denies camera permission -> localized permission guidance surfaces.
@@ -2162,6 +2188,120 @@ void main() {
         );
         expect(scrubConnected, isTrue);
         expect(receiverLuma.every((b) => b == 0), isTrue);
+      },
+    );
+
+    testWidgets(
+      'default onboarding tab selects Import Kit on desktop and Scan Pairing QR on mobile',
+      (tester) async {
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.linux,
+            isWeb: false,
+          ),
+          equals(KeylessOnboardingOption.importKit),
+        );
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.macOS,
+            isWeb: false,
+          ),
+          equals(KeylessOnboardingOption.importKit),
+        );
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.windows,
+            isWeb: false,
+          ),
+          equals(KeylessOnboardingOption.importKit),
+        );
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.linux,
+            isWeb: true,
+          ),
+          equals(KeylessOnboardingOption.importKit),
+        );
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.android,
+            isWeb: false,
+          ),
+          equals(KeylessOnboardingOption.scanQr),
+        );
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.iOS,
+            isWeb: true,
+          ),
+          equals(KeylessOnboardingOption.scanQr),
+        );
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.macOS,
+            isWeb: true,
+            maxTouchPoints: 5,
+          ),
+          equals(KeylessOnboardingOption.scanQr),
+        );
+
+        final prevPlatform = debugDefaultTargetPlatformOverride;
+        try {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          final desktopSess = S3NomiSession(
+            config: ConnectionConfig.defaultConfig(),
+          );
+          addTearDown(desktopSess.dispose);
+          await tester.pumpWidget(
+            MaterialApp(
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ConnectionView(
+                  session: desktopSess,
+                  enableDevServerOverride: false,
+                  enableAutoPairingPollTimer: false,
+                  onConnected: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(
+            find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
+            findsOneWidget,
+          );
+          expect(find.byKey(AppKeys.inputOnboardingQrPayload), findsNothing);
+
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
+          final mobileSess = S3NomiSession(
+            config: ConnectionConfig.defaultConfig(),
+          );
+          addTearDown(mobileSess.dispose);
+          await tester.pumpWidget(
+            MaterialApp(
+              key: UniqueKey(),
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ConnectionView(
+                  session: mobileSess,
+                  enableDevServerOverride: false,
+                  enableAutoPairingPollTimer: false,
+                  onConnected: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.inputOnboardingQrPayload), findsOneWidget);
+          expect(
+            find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
+            findsNothing,
+          );
+        } finally {
+          debugDefaultTargetPlatformOverride = prevPlatform;
+        }
       },
     );
   });

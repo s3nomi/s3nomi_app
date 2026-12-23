@@ -1,7 +1,7 @@
 use super::cancel::cancellable_sleep;
 use super::types::{
-    parse_gateway_advisory_headers, parse_s3nomi_commit_headers, GatewayAdvisoryHeaders,
-    PutObjectResult,
+    parse_devnet_gateway_header, parse_gateway_advisory_headers, parse_s3nomi_commit_headers,
+    GatewayAdvisoryHeaders, PutObjectResult,
 };
 use super::xml::{classify_s3_xml_error_code, parse_s3_error_xml};
 use super::{HttpResponse, HttpTransportError, S3HttpClient};
@@ -47,6 +47,52 @@ fn gateway_advisory_store() -> &'static RwLock<HashMap<(String, String), Gateway
     static STORE: OnceLock<RwLock<HashMap<(String, String), GatewayAdvisoryHeaders>>> =
         OnceLock::new();
     STORE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn endpoint_devnet_store() -> &'static RwLock<HashMap<String, bool>> {
+    static STORE: OnceLock<RwLock<HashMap<String, bool>>> = OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn normalize_devnet_endpoint_key(endpoint: &str) -> Option<String> {
+    let ep = endpoint.trim().trim_end_matches('/').to_ascii_lowercase();
+    (!ep.is_empty()).then_some(ep)
+}
+
+pub(crate) fn record_devnet_gateway_flag_for_endpoint(endpoint: &str, is_devnet: bool) {
+    let Some(key) = normalize_devnet_endpoint_key(endpoint) else {
+        return;
+    };
+    let mut guard = endpoint_devnet_store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if !guard.contains_key(&key) && guard.len() >= MAX_GATEWAY_ADVISORY_STORE_ENTRIES {
+        if let Some(evict_key) = guard.keys().next().cloned() {
+            guard.remove(&evict_key);
+        }
+    }
+    guard.insert(key, is_devnet);
+}
+
+pub(crate) fn is_devnet_gateway_endpoint(endpoint: &str) -> bool {
+    let Some(key) = normalize_devnet_endpoint_key(endpoint) else {
+        return false;
+    };
+    let guard = endpoint_devnet_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.get(&key).copied().unwrap_or(false)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_devnet_gateway_flag_for_endpoint(endpoint: &str) {
+    let Some(key) = normalize_devnet_endpoint_key(endpoint) else {
+        return;
+    };
+    let mut guard = endpoint_devnet_store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.remove(&key);
 }
 
 fn advisory_store_key(endpoint: &str, access_key: &str) -> Option<(String, String)> {
@@ -710,6 +756,9 @@ impl S3HttpClient {
         status: http::StatusCode,
         headers: &HeaderMap,
     ) {
+        if let Some(is_devnet) = parse_devnet_gateway_header(headers) {
+            record_devnet_gateway_flag_for_endpoint(&self.endpoint, is_devnet);
+        }
         let Some(key) = advisory_store_key(&self.endpoint, &self.access_key) else {
             return;
         };
@@ -758,6 +807,9 @@ impl S3HttpClient {
             entry.deactivation_reason = Some(reason);
         } else if clear_deactivation {
             entry.deactivation_reason = None;
+        }
+        if let Some(is_devnet) = adv.is_devnet_gateway {
+            entry.is_devnet_gateway = Some(is_devnet);
         }
         if status.is_success() {
             if let Some(eligible) = adv.shares_eligible {
@@ -972,6 +1024,7 @@ impl S3HttpClient {
             file_length: fallback_file_length,
             is_standalone,
             s3n_bind: None,
+            is_devnet_gateway: commit_hdrs.is_devnet_gateway,
         })
     }
 

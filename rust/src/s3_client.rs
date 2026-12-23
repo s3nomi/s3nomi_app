@@ -38,6 +38,11 @@ pub use cancel::{
     release_transfer_group, run_cancellable_work_queue,
 };
 pub use control_plane::fetch_public_share_capsule_from_endpoint;
+pub(crate) use retry::is_devnet_gateway_endpoint;
+#[cfg(test)]
+pub(crate) use retry::{
+    clear_devnet_gateway_flag_for_endpoint, record_devnet_gateway_flag_for_endpoint,
+};
 pub use retry::{
     BUFFERED_OBJECT_LIMIT, CONTROL_PLANE_BODY_LIMIT, DEFAULT_CONTROL_PLANE_TIMEOUT,
     DEFAULT_DATA_TRANSFER_TIMEOUT, DEFAULT_METRICS_TIMEOUT, DEFAULT_SYNC_COMMIT_EXTRA_TIMEOUT,
@@ -860,7 +865,7 @@ impl S3HttpClient {
             endpoint: clean_endpoint,
             access_key: access_key.trim().to_string(),
             secret_key: clean_secret,
-            region: "us-east-1".to_string(),
+            region: "eu-north-1".to_string(),
             control_plane_timeout: DEFAULT_CONTROL_PLANE_TIMEOUT,
             data_transfer_timeout: DEFAULT_DATA_TRANSFER_TIMEOUT,
             cancel_flag,
@@ -941,5 +946,9 @@ impl S3HttpClient {
         !self.endpoint.trim().is_empty()
             && !self.access_key.trim().is_empty()
             && !self.secret_key.trim().is_empty()
+    }
+
+    pub fn is_devnet_gateway(&self) -> bool {
+        is_devnet_gateway_endpoint(&self.endpoint)
     }
 }

@@ -1,4 +1,5 @@
 #include "my_application.h"
+#include "xdg_scheme_registration.h"
 
 #include <cctype>
 #include <cerrno>
@@ -405,6 +406,8 @@ int main(int argc, char** argv) {
   if (LoadAndVerifyBundledRustLibrary(false) != 0) {
     return 1;
   }
+
+  (void)s3nomi_xdg::RegisterLinuxUriSchemeHandler();
 
   // Honor explicit single-backend user GDK_BACKEND overrides (e.g. `GDK_BACKEND=wayland`,
   // `GDK_BACKEND=x11`, or `S3NOMI_FORCE_GDK_BACKEND=1`) without restricting

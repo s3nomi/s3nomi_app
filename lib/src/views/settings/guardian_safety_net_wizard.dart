@@ -22,6 +22,7 @@ import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart'
     show isRustFfiReady, s3SanitizeBridgeFilename;
 import '../../utils/secret_screen_protection.dart';
+import '../../utils/web_runtime_config.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../connection/vault_posture_panels.dart';
 
@@ -2359,7 +2360,8 @@ class _ForwardHeldShareDialog extends StatefulWidget {
 }
 
 class _ForwardHeldShareDialogState extends State<_ForwardHeldShareDialog> {
-  static const String _defaultRelayOrigin = 'https://s3nomi.net';
+  static String get _defaultRelayOrigin =>
+      resolveDefaultPairingRelayOrigin(isWeb: kIsWeb);
 
   final TextEditingController _codeCtrl = TextEditingController();
   final TextEditingController _originCtrl = TextEditingController(

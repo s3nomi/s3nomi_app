@@ -112,6 +112,19 @@ int getEffectiveWebTransferWorkers() {
 
 /// Resolves the effective `Blob` download memory ceiling (`200 MiB` on mobile/iPadOS/low-memory
 /// browsers, `1 GiB` on desktop browsers) (`44.4`).
+int getWebNavigatorMaxTouchPoints() {
+  try {
+    final nav = jsNavigator;
+    if (nav == null) return 0;
+    final tpRaw = nav.maxTouchPoints;
+    return (tpRaw != null && tpRaw.isA<JSNumber>())
+        ? (tpRaw as JSNumber).toDartDouble.toInt()
+        : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
 int getEffectiveMaxWebBlobDownloadBytes() {
   try {
     final nav = jsNavigator;

@@ -302,7 +302,7 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
           ],
         ),
       ),
-      if (canShare && !isReadOnly)
+      if (canShare && !isReadOnly && !isSharePendingCommit)
         PopupMenuItem<ExplorerFileMenuAction>(
           key: AppKeys.menuItemShareFile,
           value: ExplorerFileMenuAction.share,
@@ -313,26 +313,6 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
               Expanded(
                 child: Text(
                   l10n.shareLinkMenu,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-        )
-      else if (isSharePendingCommit && !isReadOnly)
-        PopupMenuItem<ExplorerFileMenuAction>(
-          key: AppKeys.menuItemShareFile,
-          enabled: false,
-          child: Row(
-            children: [
-              IconTheme.merge(
-                data: const IconThemeData(opacity: 0.5),
-                child: shareFileIcon,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  l10n.shareLinkPendingCommit,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),

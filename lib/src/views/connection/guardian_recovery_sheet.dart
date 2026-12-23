@@ -20,6 +20,7 @@ import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import '../../utils/secret_screen_protection.dart';
+import '../../utils/web_runtime_config.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import 'connection_auth_controller.dart';
 import 'vault_posture_panels.dart';
@@ -115,7 +116,8 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
       : 'Guardian safety card file exceeds 192 MiB limit';
   static const String _relayHelperShareTooLargeMessage =
       'Guardian safety card file exceeds 4 MiB limit';
-  static const String _defaultPairingSiteOrigin = 'https://s3nomi.net';
+  static String get _defaultPairingSiteOrigin =>
+      resolveDefaultPairingRelayOrigin(isWeb: kIsWeb);
 
   late GuardianRecoveryWorkflow _selectedWorkflow;
   late final TextEditingController _manualShareUriCtrl;

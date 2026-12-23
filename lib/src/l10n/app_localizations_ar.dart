@@ -2078,7 +2078,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get shareOpsecCalloutBody =>
-      'التشفير عديم المعرفة يُخفي محتوى الملفات وأسماءها، لكنه لا يُخفي حزم IP عبر P2P UDP. لإخفاء الهوية استخدم VPN أو Tor وافتح الروابط بتطبيق s3nomi الأصلي.';
+      'التشفير عديم المعرفة يُخفي محتوى الملفات وأسماءها، لكنه لا يُخفي حزم IP عبر P2P UDP. لإخفاء الهوية استخدم VPN أو Tor وافتح الروابط بتطبيق s3nomi الأصلي. كما أن مشاركة هذا الرابط تضع مفتاح فك تشفير هذا الملف في الجزء # من الرابط، لذا فإن أي شخص يحفظ هذا الرابط ويحصل على خريطة تخزين Autonomi (datamap) الخاصة بالملف سيتمكن من فك تشفيره إلى الأبد، حتى بعد انتهاء صلاحية الرابط أو إلغائه.';
 
   @override
   String get shareIncludeFilenameTitle =>
@@ -3052,8 +3052,60 @@ class AppLocalizationsAr extends AppLocalizations {
   String get advancedVaultPassphraseTitle => 'عبارة مرور الخزنة والتشفير';
 
   @override
-  String get shareLinkPendingCommit => 'مشاركة الرابط (جارٍ إتمام تثبيت P2P…)';
+  String get importGuardianClaimButton => 'استيراد مطالبة الحارس';
 
   @override
-  String get importGuardianClaimButton => 'استيراد مطالبة الحارس';
+  String get shareableUploadPromptTitle =>
+      'هل تريد جعل هذا الرفع قابلاً للمشاركة؟';
+
+  @override
+  String get shareableUploadPromptMessage =>
+      'يتم تثبيت عمليات الرفع القابلة للمشاركة الفورية بشكل مستقل بالحد الأدنى لحصة المزامنة البالغ 18 ميجابايت لكل ملف صغير. يجمع الرفع السريع القياسي الملفات كالمعتاد، ويمكن إعادة رفع أي ملف للمشاركة لاحقاً من قائمته.';
+
+  @override
+  String get shareableUploadRememberChoiceLabel => 'تذكر اختياري';
+
+  @override
+  String get shareableUploadMakeShareableButton => 'اجعله قابلاً للمشاركة';
+
+  @override
+  String get shareableUploadStandardFastButton => 'رفع قياسي';
+
+  @override
+  String get shareableUploadPreferenceSectionTitle =>
+      'تفضيل الرفع القابل للمشاركة';
+
+  @override
+  String get shareableUploadPreferenceSectionSubtitle =>
+      'اختر كيف يتعامل الوضع السريع مع الملفات الأصغر من 18 ميجابايت عند تفعيل مشاركة الروابط لحسابك. وضع المزامنة والملفات الأكبر من 18 ميجابايت تُرفع دائماً قابلة للمشاركة.';
+
+  @override
+  String get shareableUploadPrefAskLabel => 'اسأل في كل مرة';
+
+  @override
+  String get shareableUploadPrefAlwaysLabel => 'اجعلها دائماً قابلة للمشاركة';
+
+  @override
+  String get shareableUploadPrefNeverLabel => 'رفع سريع قياسي';
+
+  @override
+  String get reuploadForShareDialogTitle => 'إعادة رفع الملف للمشاركة؟';
+
+  @override
+  String reuploadForShareDialogMessage(String fileName, String estimatedSize) {
+    return 'تم رفع $fileName في وضع مجمّع أو مؤقت ويجب إعادة رفعه ككائن مستقل مثبت قبل إنشاء رابط مشاركة. ستستهلك إعادة الرفع من حصة الرفع (يُقدّر بـ $estimatedSize على الأقل).';
+  }
+
+  @override
+  String get reuploadForShareConfirmButton => 'إعادة الرفع والمشاركة';
+
+  @override
+  String reuploadForShareProgressTitle(String fileName) {
+    return 'جارٍ إعادة رفع $fileName بشكل مستقل…';
+  }
+
+  @override
+  String reuploadForShareFailedSnackbar(String error) {
+    return 'فشلت إعادة رفع الملف للمشاركة: $error';
+  }
 }

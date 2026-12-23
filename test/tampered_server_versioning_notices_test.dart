@@ -1521,6 +1521,10 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
+
         final connectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);

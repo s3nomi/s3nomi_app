@@ -233,6 +233,9 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
         expect(find.text('Conectar a la Pasarela'), findsOneWidget);
 
         await tester.tap(find.byKey(AppKeys.openSettingsButton));
@@ -316,6 +319,9 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.pumpAndSettleAsync();
         expect(find.text('Connect to Gateway'), findsOneWidget);
       },
     );
@@ -376,6 +382,10 @@ void main() {
         );
 
         await tester.tap(find.byKey(AppKeys.navConnection));
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
+        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.pumpAndSettleAsync();
 
         expect(find.textContaining('Fuerte: Excelente frase'), findsOneWidget);
@@ -487,7 +497,11 @@ void main() {
               localizationsDelegates: s3nomiLocalizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               home: Scaffold(
-                body: ConnectionView(session: session, onConnected: () {}),
+                body: ConnectionView(
+                  session: session,
+                  initialTab: ConnectionTab.advanced,
+                  onConnected: () {},
+                ),
               ),
             ),
           );
