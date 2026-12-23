@@ -44,6 +44,7 @@ env:
   CARGO_INCREMENTAL: "0"
   FRB_CODEGEN_VERSION: "2.13.0"
   WASM_NIGHTLY_TOOLCHAIN: "nightly-2026-10-09"
+  RUSTUP_TOOLCHAIN_NIGHTLY: "nightly-2026-10-09"
 
 jobs:
   rust-checks:
@@ -115,10 +116,8 @@ jobs:
         run: |
           rustup toolchain install 1.97.1 --profile minimal --component rustfmt --target wasm32-unknown-unknown
           rustup toolchain install "${WASM_NIGHTLY_TOOLCHAIN}" --profile minimal --component rust-src --target wasm32-unknown-unknown
-          rustup toolchain uninstall nightly 2>/dev/null || true
-          rustup toolchain link nightly "$(rustc "+${WASM_NIGHTLY_TOOLCHAIN}" --print sysroot)"
           rustup default 1.97.1
-          NIGHTLY_HASH="$(rustc +nightly -vV | sha256sum | awk '{print substr($1, 1, 16)}')"
+          NIGHTLY_HASH="$(rustc "+${WASM_NIGHTLY_TOOLCHAIN}" -vV | sha256sum | awk '{print substr($1, 1, 16)}')"
           echo "nightly_hash=${NIGHTLY_HASH}" >> "${GITHUB_OUTPUT}"
 
       - name: Cache Cargo registry and WASM build artifacts

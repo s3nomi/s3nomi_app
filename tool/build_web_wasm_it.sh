@@ -44,10 +44,12 @@ WASM_RUSTFLAGS="--cfg s3nomi_it_hooks \
 -C link-args=--export=__tls_align \
 -C link-args=--export=__tls_base"
 
-echo "Building TEST-ONLY WebAssembly package in ${IT_OUT_DIR}/ (--cfg s3nomi_it_hooks, max shared memory: ${MAX_WASM_MEMORY_PAGES} pages / 256 MiB)..."
+WASM_TOOLCHAIN="${RUSTUP_TOOLCHAIN_NIGHTLY:-${WASM_NIGHTLY_TOOLCHAIN:-nightly}}"
+echo "Building TEST-ONLY WebAssembly package in ${IT_OUT_DIR}/ (--cfg s3nomi_it_hooks, toolchain: ${WASM_TOOLCHAIN}, max shared memory: ${MAX_WASM_MEMORY_PAGES} pages / 256 MiB)..."
 flutter_rust_bridge_codegen build-web \
   --release \
   --output "${REPO_ROOT}/${IT_OUT_DIR}" \
+  --wasm-pack-rustup-toolchain "${WASM_TOOLCHAIN}" \
   --wasm-pack-rustflags "${WASM_RUSTFLAGS}"
 
 # FRB nests wasm-pack output under `${IT_OUT_DIR}/pkg/` when `--output` is not named `web`;

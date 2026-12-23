@@ -75,14 +75,14 @@
     },
     "pkg-oob/s3nomi_oob_wasm.js": {
       "size": 42192,
-      "sha256": "7eed4d658f74dc39b1c038d0a2631a41d2ff77119cf4e55dd926b28dd7315372",
-      "blake3": "828835df30965a9bca5fcd5b781480077ef00b9ddf6e920b1eb9465aefcce34e",
+      "sha256": "14659cbb35b305b36849d71551324500b5244b19e51510ad7bac7eee0fb8a413",
+      "blake3": "ec1f4957479caf7192f16efadde84f24b9dba1adcf8417fc8a9608aec2053a34",
       "surface": "shared"
     },
     "pkg-oob/s3nomi_oob_wasm_bg.wasm": {
-      "size": 1313918,
-      "sha256": "18b56c07acf1865bd8ccb31aec7421aadc3010551b28f8b587351519c3b5db5f",
-      "blake3": "f0fbae4e079ba3b437855f3f394fe7b30a562fa49d97daed55ded6870f6bc605",
+      "size": 1313647,
+      "sha256": "5e7e417d1793cc874bf304e4909d49f44a225df07d73606839fd45850ef6fccc",
+      "blake3": "704f66e490f2745910a9e82e9387f08449819de6807492ad75e6110f826da091",
       "surface": "shared"
     },
     "pkg/rust_lib_s3nomi_app.js": {

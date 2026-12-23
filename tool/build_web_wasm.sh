@@ -38,9 +38,11 @@ WASM_RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
 --remap-path-prefix=${CARGO_HOME_PATH}=/cargo \
 --remap-path-prefix=${RUSTUP_HOME_PATH}=/rustup"
 
-echo "Building release WebAssembly package in web/pkg/ (max shared memory: ${MAX_WASM_MEMORY_PAGES} pages / 256 MiB)..."
+WASM_TOOLCHAIN="${RUSTUP_TOOLCHAIN_NIGHTLY:-${WASM_NIGHTLY_TOOLCHAIN:-nightly}}"
+echo "Building release WebAssembly package in web/pkg/ (toolchain: ${WASM_TOOLCHAIN}, max shared memory: ${MAX_WASM_MEMORY_PAGES} pages / 256 MiB)..."
 flutter_rust_bridge_codegen build-web \
   --release \
+  --wasm-pack-rustup-toolchain "${WASM_TOOLCHAIN}" \
   --wasm-pack-rustflags "${WASM_RUSTFLAGS}"
 
 rm -f web/pkg/.gitignore

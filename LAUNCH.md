@@ -141,10 +141,10 @@ Official releases use 2-of-2 offline `Ed25519 + ML-DSA-65` signing (`s3nomi-cli 
 ## 4. Invitation-Only Alpha Release, Remote Devnet Mode & Pre-Beta Root Key Rotation
 
 ### 4.1 Quota-Gated Multi-Platform GitHub Releases (`v*` Tags Only)
-To conserve GitHub Actions quota, routine pushes and pull requests to `main` execute only the fast Linux verification jobs in [`ci.yml`](.github/workflows/ci.yml) (`rust-workspace`, `wasm-verification`, `flutter-analyze-and-test`, `linux-build`, `cli-verification`, and `web-e2e-headless`). Cross-platform packaging (`release-smoke-builds` + `publish-github-release`) runs strictly on `v*` tag pushes or manual `workflow_dispatch`:
+To conserve GitHub Actions quota, routine pushes and pull requests to `main` execute only the fast Linux verification jobs in [`ci.yml`](.github/workflows/ci.yml) (`rust-checks`, `wasm-verification`, and `dart-analyze-and-test`). Cross-platform packaging (`release-smoke-builds` + `publish-github-release`) runs strictly on `v*` tag pushes or manual `workflow_dispatch` (push the tag ref by itself first so GitHub Actions triggers a single release workflow rather than parallel `main` + `v*` runs, and run the full local CI gate in §1 including live `cargo audit` before tagging):
 ```bash
 git tag -a v1.0.0 -m "S3nomi v1.0.0 Alpha"
-git push origin main --follow-tags
+git push origin v1.0.0
 ```
 A tagged push builds and publishes all predetermined platform download URLs (`https://github.com/s3nomi/s3nomi_app/releases/download/v<VER>/...`):
 - `s3nomi-app-<VER>-linux-x86_64.AppImage` + `s3nomi-cli-<VER>-linux-x86_64.tar.gz`

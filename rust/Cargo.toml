@@ -46,7 +46,7 @@ ant-core = "0.14.0"
 ant-protocol = "5.0.1"
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "alloc"] }
 dunce = "1.0.5"
-fips204 = "0.4.6"
+fips204 = "0.5.2"
 flate2 = "1.1.11"
 s3nomi_loader_verify = { path = "s3nomi_loader_verify" }
 self_encryption = "0.36.2"
