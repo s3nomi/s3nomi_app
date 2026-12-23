@@ -16,7 +16,7 @@ import 's3nomi_ffi_validators.dart';
 class AppDiagnosticLogger extends ChangeNotifier {
   static const int maxEntries = 100;
   static const int maxFieldChars = 4096;
-  static const String appVersion = '1.0.0+1';
+  static const String appVersion = '1.0.1+2';
 
   static AppDiagnosticLogger _instance = AppDiagnosticLogger();
   static AppDiagnosticLogger get instance => _instance;
