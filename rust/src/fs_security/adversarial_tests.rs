@@ -910,11 +910,12 @@ mod updater_extract_adversarial_tests {
                 inner_binary_blake3: None,
             },
         );
+        let next_seq = crate::updater::COMPILED_MONOTONIC_SEQ + 1;
         let manifest = ReleaseManifestV1 {
             schema: RELEASE_MANIFEST_SCHEMA_V1.to_string(),
             version: "2.0.0".to_string(),
-            monotonic_seq: 2,
-            min_allowed_seq: 1,
+            monotonic_seq: next_seq,
+            min_allowed_seq: crate::updater::COMPILED_MONOTONIC_SEQ,
             issued_at_unix: 1_750_000_000,
             expires_at_unix: 1_752_000_000,
             targets,
@@ -929,7 +930,7 @@ mod updater_extract_adversarial_tests {
             update_available: true,
             current_epoch_revoked: false,
             stale_manifest_warning: None,
-            next_persisted_max_seen_seq: 2,
+            next_persisted_max_seen_seq: next_seq,
         }
     }
 

@@ -17,6 +17,7 @@ import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
@@ -1365,7 +1366,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           widget.session.hasVaultKey()) {
         _qrPayloadCtrl.clear();
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'onboarding_qr_file',
+        stackTrace: st,
+      );
       if (mounted) {
         widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
       }
@@ -1386,7 +1392,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           widget.session.hasVaultKey()) {
         _qrPayloadCtrl.clear();
       }
-    } on QrCameraException catch (e) {
+    } on QrCameraException catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'qr_camera',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final l10n = context.l10n;
       final msg = switch (e.kind) {
@@ -1398,7 +1409,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
       if (msg != null) {
         widget.onLocalError(msg);
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'qr_camera',
+        stackTrace: st,
+      );
       if (mounted) {
         widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
       }
@@ -1464,7 +1480,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
       final pasteHandler =
           widget.onPasteSetupTokenBytes ?? widget.onImportKitBytes;
       await pasteHandler(bytes);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'onboarding_paste_token',
+        stackTrace: st,
+      );
       if (mounted) {
         widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
       }
@@ -1542,7 +1563,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           }
         }
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'onboarding_kit_file',
+        stackTrace: st,
+      );
       if (mounted) {
         widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
       }
@@ -1633,7 +1659,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           bytes.fillRange(0, bytes.length, 0);
         }
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'onboarding_guardian_claim',
+        stackTrace: st,
+      );
       if (mounted) {
         widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
       }

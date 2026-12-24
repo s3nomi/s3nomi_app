@@ -18,6 +18,7 @@ import '../transfers/single_file_transfer_service.dart';
 import '../transfers/worker_batch_runner.dart' show nextTransferGroupId;
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
+import '../utils/diagnostic_logger.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
@@ -662,7 +663,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   ),
                 );
               }
-            } catch (e) {
+            } catch (e, st) {
+              AppDiagnosticLogger.instance.recordOperationalError(
+                e,
+                source: 'object_upload_callback',
+                stackTrace: st,
+              );
               if (mounted) {
                 final l10n = context.l10n;
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -1115,10 +1121,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   transferGroupId: promoteGroupId,
                   isCancelled: () => promoteCancelled,
                 );
-          } catch (e) {
+          } catch (e, st) {
             final isCancelled =
                 promoteCancelled ||
                 S3nomiErrorFormatter.codeOf(e) == S3nomiErrorCode.cancelled;
+            if (!isCancelled) {
+              AppDiagnosticLogger.instance.recordOperationalError(
+                e,
+                source: 'share_promote',
+                stackTrace: st,
+              );
+            }
             if (!isCancelled &&
                 mounted &&
                 _isSameBucketSession(initialBucket, initialBucketGen)) {

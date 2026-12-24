@@ -6,7 +6,21 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::Sha256;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use zeroize::Zeroizing;
+
+static SIGV4_INVOCATION_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn next_mutating_invocation_id() -> String {
+    let mut id_bytes = [0u8; 24];
+    if getrandom::getrandom(&mut id_bytes[..16]).is_err() {
+        let now_nanos = crate::utc_time::now_unix_millis().max(0) as u64;
+        id_bytes[..8].copy_from_slice(&now_nanos.to_be_bytes());
+    }
+    let seq = SIGV4_INVOCATION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    id_bytes[16..24].copy_from_slice(&seq.to_be_bytes());
+    hex_encode(id_bytes)
+}
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -95,6 +109,17 @@ impl S3HttpClient {
             headers_map.insert(k.to_lowercase(), v.trim().to_string());
         }
 
+        let method_upper = method.trim().to_ascii_uppercase();
+        if date_time.is_none()
+            && matches!(method_upper.as_str(), "PUT" | "POST" | "DELETE" | "PATCH")
+            && !headers_map.contains_key("amz-sdk-invocation-id")
+        {
+            headers_map.insert(
+                "amz-sdk-invocation-id".to_string(),
+                next_mutating_invocation_id(),
+            );
+        }
+
         let signed_headers = headers_map.keys().cloned().collect::<Vec<_>>().join(";");
 
         let canonical_headers = headers_map
@@ -112,12 +137,7 @@ impl S3HttpClient {
 
         let canonical_request = format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
-            method.to_uppercase(),
-            canonical_uri,
-            query,
-            canonical_headers,
-            signed_headers,
-            payload_hash
+            method_upper, canonical_uri, query, canonical_headers, signed_headers, payload_hash
         );
 
         let canonical_request_hash = sha256_hex(canonical_request.as_bytes());

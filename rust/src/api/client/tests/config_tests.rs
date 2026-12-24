@@ -1348,3 +1348,12 @@ fn test_frb_quantum_safe_passphrase_generator_and_pq_margin_facade() {
     assert!(m1.grover_pq_bits >= 128);
     assert!(m1.classical_bits >= 256);
 }
+
+#[cfg(feature = "frb-ffi")]
+#[test]
+fn init_app_leaves_rust_backtrace_env_unmodified() {
+    let before = std::env::var_os("RUST_BACKTRACE");
+    crate::api::client::init_app();
+    let after = std::env::var_os("RUST_BACKTRACE");
+    assert_eq!(after, before);
+}

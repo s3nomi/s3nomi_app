@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/app_persistence.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
@@ -1022,7 +1023,12 @@ class _ShareLinkDialogState extends State<_ShareLinkDialog> {
         _activeShares = shares;
         _isLoadingList = false;
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'share_list',
+        stackTrace: st,
+      );
       if (!mounted || widget.session.isDisposed) return;
       setState(() {
         _isLoadingList = false;
@@ -1113,7 +1119,12 @@ class _ShareLinkDialogState extends State<_ShareLinkDialog> {
         context.l10n.shareLinkCreatedAnnouncement,
       );
       unawaited(_loadActiveShares());
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'share_create',
+        stackTrace: st,
+      );
       if (!mounted || widget.session.isDisposed) return;
       setState(() {
         _isCreating = false;
@@ -1157,7 +1168,12 @@ class _ShareLinkDialogState extends State<_ShareLinkDialog> {
         context.l10n.shareLinkRevokedAnnouncement(shareId),
       );
       unawaited(_loadActiveShares());
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'share_revoke',
+        stackTrace: st,
+      );
       if (!mounted || widget.session.isDisposed) return;
       setState(() {
         _revokingShareId = null;

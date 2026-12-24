@@ -15,6 +15,15 @@ class QrCameraException implements Exception {
   String toString() => 'QrCameraException($kind): $message';
 }
 
+void _bestEffortScrubBytes(Uint8List bytes) {
+  if (bytes.isEmpty) return;
+  try {
+    bytes.fillRange(0, bytes.length, 0);
+  } on UnsupportedError catch (_) {
+    // Platform codec byte views on Android/iOS may be unmodifiable.
+  }
+}
+
 /// Zeroizable 8-bit grayscale luma frame returned by the platform camera bridge.
 class QrLumaFrame {
   final Uint8List luma;
@@ -29,9 +38,7 @@ class QrLumaFrame {
 
   /// Zeroizes the raw luma bytes in memory after QR decoding completes or fails.
   void scrub() {
-    if (luma.isNotEmpty) {
-      luma.fillRange(0, luma.length, 0);
-    }
+    _bestEffortScrubBytes(luma);
   }
 }
 
@@ -78,8 +85,8 @@ class QrCameraBridge {
       final rawHeight = response['height'];
 
       if (rawLuma is! Uint8List || rawWidth is! int || rawHeight is! int) {
-        if (rawLuma is Uint8List && rawLuma.isNotEmpty) {
-          rawLuma.fillRange(0, rawLuma.length, 0);
+        if (rawLuma is Uint8List) {
+          _bestEffortScrubBytes(rawLuma);
         }
         throw const QrCameraException(
           QrCameraFailureKind.unavailable,
@@ -90,16 +97,16 @@ class QrCameraBridge {
       if (rawWidth <= 0 ||
           rawHeight <= 0 ||
           rawLuma.length != rawWidth * rawHeight) {
-        if (rawLuma.isNotEmpty) {
-          rawLuma.fillRange(0, rawLuma.length, 0);
-        }
+        _bestEffortScrubBytes(rawLuma);
         throw const QrCameraException(
           QrCameraFailureKind.unavailable,
           'Invalid camera frame dimensions from platform bridge',
         );
       }
 
-      return QrLumaFrame(luma: rawLuma, width: rawWidth, height: rawHeight);
+      final ownedLuma = Uint8List.fromList(rawLuma);
+      _bestEffortScrubBytes(rawLuma);
+      return QrLumaFrame(luma: ownedLuma, width: rawWidth, height: rawHeight);
     } on MissingPluginException catch (e) {
       throw QrCameraException(
         QrCameraFailureKind.unavailable,

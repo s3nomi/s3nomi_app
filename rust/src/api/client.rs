@@ -22,7 +22,10 @@ pub use transfers::*;
 #[cfg(feature = "frb-ffi")]
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
-    flutter_rust_bridge::setup_default_user_utils();
+    // Warm the lazy FRB handler without calling `setup_default_user_utils()`, which mutates
+    // `RUST_BACKTRACE=1` on a multi-threaded FFI worker and installs a backtrace hook that
+    // conflicts with Flutter Engine's embedded LLVM libunwind (`unw_get_reg`).
+    let _ = &*crate::api::FLUTTER_RUST_BRIDGE_HANDLER;
     #[cfg(not(target_arch = "wasm32"))]
     {
         static STARTUP_OLD_BINARY_SWEEP: std::sync::Once = std::sync::Once::new();

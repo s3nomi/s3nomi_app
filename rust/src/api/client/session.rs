@@ -3253,13 +3253,35 @@ impl S3nomiSession {
                     inner.vault_auth.clone_http_client().cancel_flag.clone(),
                 )
             };
-            let outcome = crate::updater::check_for_app_updates(
-                manifest_url_override.as_deref(),
-                &custom_seeds,
-                privacy_proxy_read,
-                false,
-                Some(cancel_flag.as_ref()),
-            )?;
+            let manifest_url_ref = manifest_url_override.as_deref();
+            let custom_seeds_ref = custom_seeds.as_slice();
+            let cancel_flag_ref = cancel_flag.as_ref();
+            let outcome = std::thread::scope(|s| {
+                match std::thread::Builder::new()
+                    .name("s3nomi-updater".to_string())
+                    .stack_size(crate::oob_read::client_pool::NATIVE_WORKER_STACK_BYTES)
+                    .spawn_scoped(s, || {
+                        crate::updater::check_for_app_updates(
+                            manifest_url_ref,
+                            custom_seeds_ref,
+                            privacy_proxy_read,
+                            false,
+                            Some(cancel_flag_ref),
+                        )
+                    }) {
+                    Ok(handle) => match handle.join() {
+                        Ok(res) => res,
+                        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+                    },
+                    Err(_) => crate::updater::check_for_app_updates(
+                        manifest_url_ref,
+                        custom_seeds_ref,
+                        privacy_proxy_read,
+                        false,
+                        Some(cancel_flag_ref),
+                    ),
+                }
+            })?;
             Ok(outcome.into())
         }
     }

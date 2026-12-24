@@ -17,6 +17,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Dedicated OS/worker thread stack size (`8 MiB`) for native Rust futures, QUIC/TLS 1.3
+/// `X25519MLKEM768`, and `FIPS 204 ML-DSA-65` verification. Windows PE and Android Bionic default
+/// to `1 MiB` stacks which can overflow deep crypto or async state machines.
+pub const NATIVE_WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 /// Bounded `ant-core` in-memory `ChunkCache` capacity on desktop (`8` chunks = `<= 32 MiB`).
 ///
 /// CRITICAL: Must NEVER be `0`, because `ant-core 0.14.0`'s `ChunkCache::new(0)` silently
@@ -1031,6 +1036,7 @@ fn oob_tokio_runtime() -> Result<&'static tokio::runtime::Runtime, S3nomiError> 
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("s3nomi-oob-quic")
+            .thread_stack_size(NATIVE_WORKER_STACK_BYTES)
             .enable_all()
             .build()
             .map_err(|e| format!("Failed to initialize Out-of-Band QUIC Tokio runtime: {e}"))
@@ -1043,23 +1049,20 @@ fn oob_tokio_runtime() -> Result<&'static tokio::runtime::Runtime, S3nomiError> 
 
 /// Fallibly drives an async Out-of-Band P2P future to completion on the bounded OOB Tokio runtime.
 ///
-/// - When called from a plain OS / FRB worker thread (`Handle::try_current().is_err()`), blocks
-///   directly on `oob_tokio_runtime()` with zero extra thread spawn.
-/// - When called from inside **any** active Tokio runtime context (`CurrentThread` `#[tokio::test]`,
-///   `MultiThread` worker, `spawn_blocking`, or a thread holding `Handle::enter()`), delegates via
-///   [`std::thread::scope`] to a clean OS thread with zero thread-local Tokio context so nested
-///   `block_on` / `block_in_place` panics are impossible.
+/// Always dispatches via [`std::thread::scope`] onto a dedicated `s3nomi-oob-bridge` thread with
+/// an [`NATIVE_WORKER_STACK_BYTES`] (`8 MiB`) stack and zero thread-local Tokio context so:
+/// - deep `ant-core`/`saorsa-core` async state machines never run on `1 MiB` FRB/JNI/Win32 stacks,
+/// - nested `block_on` / `block_in_place` panics inside active Tokio runtimes are impossible.
 pub fn run_on_oob_runtime<T, F>(fut: F) -> Result<T, S3nomiError>
 where
     F: Future<Output = Result<T, S3nomiError>> + Send,
     T: Send,
 {
     let rt = oob_tokio_runtime()?;
-    if tokio::runtime::Handle::try_current().is_err() {
-        return rt.block_on(fut);
-    }
     std::thread::scope(|s| {
-        let builder = std::thread::Builder::new().name("s3nomi-oob-bridge".to_string());
+        let builder = std::thread::Builder::new()
+            .name("s3nomi-oob-bridge".to_string())
+            .stack_size(NATIVE_WORKER_STACK_BYTES);
         let handle = builder
             .spawn_scoped(s, move || rt.block_on(fut))
             .map_err(|e| {
@@ -1074,27 +1077,31 @@ where
     })
 }
 
-/// Convenience wrapper driving a `Send` future on the bounded OOB Tokio runtime (safe across plain
-/// OS threads, `CurrentThread` runtimes, `MultiThread` workers, and `Handle::enter()` contexts).
+/// Convenience wrapper driving a `Send` future on the bounded OOB Tokio runtime via a dedicated
+/// [`NATIVE_WORKER_STACK_BYTES`] (`8 MiB`) `s3nomi-oob-bridge` thread (safe across plain OS
+/// threads, `1 MiB` FRB/JNI/Win32 workers, `CurrentThread` runtimes, `MultiThread` workers, and
+/// `Handle::enter()` contexts).
 pub fn block_on_oob<F>(fut: F) -> F::Output
 where
     F: Future + Send,
     F::Output: Send,
 {
-    if tokio::runtime::Handle::try_current().is_err() {
-        if let Ok(rt) = oob_tokio_runtime() {
-            return rt.block_on(fut);
-        }
-    }
     std::thread::scope(|s| {
-        let handle = s.spawn(move || match oob_tokio_runtime() {
-            Ok(rt) => rt.block_on(fut),
-            Err(e) => tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap_or_else(|_| panic!("{e}"))
-                .block_on(fut),
-        });
+        let builder = std::thread::Builder::new()
+            .name("s3nomi-oob-bridge".to_string())
+            .stack_size(NATIVE_WORKER_STACK_BYTES);
+        let handle = builder
+            .spawn_scoped(s, move || match oob_tokio_runtime() {
+                Ok(rt) => rt.block_on(fut),
+                Err(e) => tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap_or_else(|_| panic!("{e}"))
+                    .block_on(fut),
+            })
+            .unwrap_or_else(|e| {
+                panic!("Failed to spawn Out-of-Band Tokio runtime bridge thread: {e}")
+            });
         match handle.join() {
             Ok(out) => out,
             Err(panic_payload) => std::panic::resume_unwind(panic_payload),

@@ -15,6 +15,7 @@ import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/app_persistence.dart';
 import '../utils/apple_storage_bridge.dart';
+import '../utils/diagnostic_logger.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
@@ -817,10 +818,16 @@ class SingleFileTransferService {
     } catch (e, st) {
       debugPrint('File picker upload error: $e\n$st');
       logStderr('File picker upload error: $e\n$st');
-      if (!cancelled &&
-          context.mounted &&
-          host.isSameBucketSession(initialBucket, initialBucketGen)) {
-        _showFilesPickedError(context, e);
+      if (!cancelled) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'file_upload',
+          stackTrace: st,
+        );
+        if (context.mounted &&
+            host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          _showFilesPickedError(context, e);
+        }
       }
     } finally {
       if (hadPickedFiles) {
@@ -1069,7 +1076,7 @@ class SingleFileTransferService {
           AppAccessibility.announce(context, announceMsg);
         }
       }, reason: 'download_object');
-    } catch (e) {
+    } catch (e, st) {
       final errCode = S3nomiErrorFormatter.codeOf(e);
       if (!cancelled &&
           !effectiveRaw &&
@@ -1078,24 +1085,30 @@ class SingleFileTransferService {
           context.mounted &&
           host.isSameBucketSession(initialBucket, initialBucketGen)) {
         promptForceRawRetry = true;
-      } else if (!cancelled &&
-          context.mounted &&
-          host.isSameBucketSession(initialBucket, initialBucketGen)) {
-        final l10n = context.l10n;
-        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              key: AppKeys.snackbarDownloadFailed,
-              content: Text(l10n.downloadFailedSnackbar(cleanErr)),
-              backgroundColor: Colors.red,
-            ),
-          );
-        AppAccessibility.announce(
-          context,
-          l10n.downloadFailedForObjectAnnouncement(key, cleanErr),
+      } else if (!cancelled) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'object_download',
+          stackTrace: st,
         );
+        if (context.mounted &&
+            host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          final l10n = context.l10n;
+          final cleanErr = S3nomiErrorFormatter.format(e, l10n);
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                key: AppKeys.snackbarDownloadFailed,
+                content: Text(l10n.downloadFailedSnackbar(cleanErr)),
+                backgroundColor: Colors.red,
+              ),
+            );
+          AppAccessibility.announce(
+            context,
+            l10n.downloadFailedForObjectAnnouncement(key, cleanErr),
+          );
+        }
       }
     } finally {
       controller.unregisterCancel(cancelDownload);
@@ -1190,7 +1203,12 @@ class SingleFileTransferService {
             ),
           );
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'object_delete',
+        stackTrace: st,
+      );
       if (context.mounted &&
           host.isSameBucketSession(targetBucket, initialBucketGen)) {
         final msg = context.l10n.failedToRemoveObjectError(
@@ -1467,11 +1485,18 @@ class SingleFileTransferService {
             );
         }
       }, reason: 'delete_folder');
-    } catch (e) {
+    } catch (e, st) {
       if (!epochAdvanced && totalRemovedForEpoch > 0) {
         try {
           await _advanceAndPersistVaultEpoch(session, initialBucket);
         } catch (_) {}
+      }
+      if (!cancelled) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'folder_delete',
+          stackTrace: st,
+        );
       }
       if (context.mounted &&
           !cancelled &&

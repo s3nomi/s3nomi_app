@@ -13,6 +13,7 @@ import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/app_persistence.dart';
 import '../utils/apple_storage_bridge.dart';
+import '../utils/diagnostic_logger.dart';
 import '../utils/folder_transfer_workers.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
@@ -1360,8 +1361,13 @@ class FolderUploadCoordinator {
                   ),
           );
         }
-      } catch (e) {
+      } catch (e, st) {
         controller.uploadingFolders.remove(item);
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'folder_create',
+          stackTrace: st,
+        );
         if (context.mounted &&
             host.isSameBucketSession(initialBucket, initialBucketGen)) {
           final msg = context.l10n.failedToSyncFolderMessage(
@@ -1863,6 +1869,11 @@ class FolderUploadCoordinator {
     } catch (e, st) {
       debugPrint('Folder picker upload error: $e\n$st');
       logStderr('Folder picker upload error: $e\n$st');
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'folder_upload',
+        stackTrace: st,
+      );
       if (context.mounted &&
           host.isSameBucketSession(initialBucket, initialBucketGen)) {
         controller.showFolderPickerUploadError(context, e);

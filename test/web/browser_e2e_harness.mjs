@@ -66,12 +66,14 @@ const ALLOWED_CORS_HEADERS_LIST = [
   'x-amz-meta-sync',
   'x-s3nomi-standalone',
   'x-s3nomi-versioning-mode',
+  'amz-sdk-invocation-id',
 ];
 const ALLOWED_CORS_HEADER_SET = new Set(ALLOWED_CORS_HEADERS_LIST);
 const ALLOWED_CORS_ALLOW_HEADERS =
   'Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, ' +
   'If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, ' +
-  'x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, x-s3nomi-versioning-mode';
+  'x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, x-s3nomi-versioning-mode, ' +
+  'amz-sdk-invocation-id';
 
 const STRICT_HARNESS_CSP =
   "default-src 'self'; " +

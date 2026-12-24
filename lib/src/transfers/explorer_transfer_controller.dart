@@ -9,6 +9,7 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/background_transfer_keepalive.dart';
+import '../utils/diagnostic_logger.dart';
 import '../utils/s3nomi_error_formatter.dart';
 
 /// Shared view-state adapter passed once to [SingleFileTransferService],
@@ -463,6 +464,12 @@ class ExplorerTransferController extends ChangeNotifier {
     required int errorCount,
     required Object? lastError,
   }) {
+    if (errorCount > 0 && lastError != null) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        lastError,
+        source: 'folder_upload',
+      );
+    }
     if (!context.mounted) return;
     final l10n = context.l10n;
     final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
@@ -558,6 +565,10 @@ class ExplorerTransferController extends ChangeNotifier {
   }
 
   void showFolderPickerUploadError(BuildContext context, Object error) {
+    AppDiagnosticLogger.instance.recordOperationalError(
+      error,
+      source: 'folder_upload',
+    );
     if (!context.mounted) return;
     final l10n = context.l10n;
     showDismissibleErrorSnackbar(
@@ -633,6 +644,12 @@ class ExplorerTransferController extends ChangeNotifier {
         ),
       );
     } else if (downloadedFiles > 0 && failedFiles > 0) {
+      if (lastError != null) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          lastError,
+          source: 'folder_download',
+        );
+      }
       final err = S3nomiErrorFormatter.format(
         lastError,
         l10n,
@@ -662,6 +679,12 @@ class ExplorerTransferController extends ChangeNotifier {
         ),
       );
     } else if (downloadedFiles == 0 && failedFiles > 0) {
+      if (lastError != null) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          lastError,
+          source: 'folder_download',
+        );
+      }
       final err = S3nomiErrorFormatter.format(
         lastError,
         l10n,
@@ -709,6 +732,10 @@ class ExplorerTransferController extends ChangeNotifier {
   }
 
   void showFolderDownloadErrorFeedback(BuildContext context, Object error) {
+    AppDiagnosticLogger.instance.recordOperationalError(
+      error,
+      source: 'folder_download',
+    );
     if (!context.mounted) return;
     final msg = context.l10n.downloadFolderFailedSnackbar(
       S3nomiErrorFormatter.format(error, context.l10n),

@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 
 import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
+import 'qr_camera_bridge.dart';
+import 's3nomi_error_formatter.dart';
 import 's3nomi_ffi_validators.dart';
 
 /// Local, zero-telemetry diagnostic ring-buffer coordinator backed by Pure-Rust
@@ -16,7 +18,8 @@ import 's3nomi_ffi_validators.dart';
 class AppDiagnosticLogger extends ChangeNotifier {
   static const int maxEntries = 100;
   static const int maxFieldChars = 4096;
-  static const String appVersion = '1.0.1+2';
+  static const int _operationalDedupWindowMs = 500;
+  static const String appVersion = '1.0.2+3';
 
   static AppDiagnosticLogger _instance = AppDiagnosticLogger();
   static AppDiagnosticLogger get instance => _instance;
@@ -37,6 +40,9 @@ class AppDiagnosticLogger extends ChangeNotifier {
   int _nextFallbackId = 1;
   Object? _lastRecordedFlutterException;
   DateTime? _lastRecordedFlutterAt;
+  String? _lastOperationalSource;
+  String? _lastOperationalSummary;
+  DateTime? _lastOperationalAt;
 
   bool get _isRustReady {
     try {
@@ -247,6 +253,69 @@ class AppDiagnosticLogger extends ChangeNotifier {
     return record(source: source, summary: summary, details: stackText);
   }
 
+  /// Records a caught operational error (camera, S3 transfer, delete, share,
+  /// onboarding, updater, etc.) into the local redacted ring buffer.
+  ///
+  /// Benign user cancellations are ignored and back-to-back duplicate
+  /// `(source, summary)` bursts within 500 ms are deduplicated so an error
+  /// caught in both a service and a UI handler is recorded once.
+  DiagnosticLogEntry? recordOperationalError(
+    Object error, {
+    required String source,
+    StackTrace? stackTrace,
+  }) {
+    if (error is QrCameraException &&
+        error.kind == QrCameraFailureKind.cancelled) {
+      return null;
+    }
+    if (S3nomiErrorFormatter.isCancelled(error)) {
+      return null;
+    }
+
+    final rawSummary = error is QrCameraException
+        ? error.message
+        : S3nomiErrorFormatter.cleanMessage(error);
+    final summary = rawSummary.trim().isNotEmpty
+        ? rawSummary.trim()
+        : error.toString();
+
+    final dedupSource = _truncate(
+      redact(source.trim().isEmpty ? 'runtime' : source.trim()).trim(),
+      64,
+    );
+    final dedupSummary = _truncate(redact(summary).trim(), maxFieldChars);
+    final now = DateTime.now();
+    if (_lastOperationalSource == dedupSource &&
+        _lastOperationalSummary == dedupSummary &&
+        _lastOperationalAt != null &&
+        now.difference(_lastOperationalAt!).inMilliseconds <
+            _operationalDedupWindowMs) {
+      return null;
+    }
+    _lastOperationalSource = dedupSource;
+    _lastOperationalSummary = dedupSummary;
+    _lastOperationalAt = now;
+
+    final detailParts = <String>[];
+    final code = S3nomiErrorFormatter.codeOf(error);
+    if (code != null) {
+      detailParts.add('[code=${code.name}]');
+    } else if (error is QrCameraException) {
+      detailParts.add('[kind=${error.kind.name}]');
+    }
+    if (stackTrace != null) {
+      final stackText = stackTrace.toString().trim();
+      if (stackText.isNotEmpty) {
+        detailParts.add(stackText);
+      }
+    }
+    return record(
+      source: source,
+      summary: summary,
+      details: detailParts.join('\n'),
+    );
+  }
+
   /// Records an uncaught asynchronous [PlatformDispatcher.onError] exception.
   DiagnosticLogEntry recordAsyncError(Object error, StackTrace stack) {
     return record(
@@ -283,6 +352,9 @@ class AppDiagnosticLogger extends ChangeNotifier {
     _preInitEntries.clear();
     _lastRecordedFlutterException = null;
     _lastRecordedFlutterAt = null;
+    _lastOperationalSource = null;
+    _lastOperationalSummary = null;
+    _lastOperationalAt = null;
     if (_isRustReady) {
       final activeScope = scope;
       if (activeScope != null && activeScope.isNotEmpty) {

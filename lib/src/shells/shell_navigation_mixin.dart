@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
+import '../utils/diagnostic_logger.dart';
 import '../utils/multipart_housekeeping.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
@@ -347,7 +348,12 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
             }
             return null;
           }
-        } catch (e) {
+        } catch (e, st) {
+          AppDiagnosticLogger.instance.recordOperationalError(
+            e,
+            source: 'bucket_create',
+            stackTrace: st,
+          );
           if (dialogContext.mounted) {
             setErrorMessage(S3nomiErrorFormatter.format(e, dialogContext.l10n));
           }
@@ -466,7 +472,12 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           homeL10n.bucketDeleteGatewayFailedAnnouncement(bucketName),
         );
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'bucket_delete',
+        stackTrace: st,
+      );
       if (mounted && homeContext.mounted) {
         final homeL10n = homeContext.l10n;
         final cleanErr = S3nomiErrorFormatter.format(e, homeL10n);

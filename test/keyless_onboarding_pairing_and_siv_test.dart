@@ -2600,5 +2600,141 @@ void main() {
         expect(File(unusedProfilePath).existsSync(), isFalse);
       },
     );
+
+    test('QR camera bridge returns mutable zeroizable frame and ignores unmodifiable buffer scrub', () async {
+      const width = 4;
+      const height = 4;
+      final sourceView = Uint8List.fromList(
+        List<int>.generate(width * height, (i) => 17 + i),
+      ).asUnmodifiableView();
+
+      // Direct scrub on an unmodifiable view must be a safe no-op.
+      final emptyFrame = QrLumaFrame(luma: Uint8List(0), width: 0, height: 0);
+      emptyFrame.scrub();
+      QrLumaFrame(luma: sourceView, width: width, height: height).scrub();
+      expect(sourceView.first, equals(17));
+
+      QrCameraBridge.debugIsSupportedOverride = true;
+      addTearDown(() {
+        QrCameraBridge.debugIsSupportedOverride = null;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(QrCameraBridge.channel, null);
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            expect(call.method, equals('captureQrLumaFrame'));
+            return <String, Object>{
+              'luma': sourceView,
+              'width': width,
+              'height': height,
+            };
+          });
+
+      final frame = await QrCameraBridge.captureQrLumaFrame();
+      expect(frame, isNotNull);
+      expect(frame!.luma, equals(sourceView));
+      expect(identical(frame.luma, sourceView), isFalse);
+      frame.scrub();
+      expect(frame.luma.every((b) => b == 0), isTrue);
+
+      // Invalid dimensions paired with an unmodifiable view must throw QrCameraException, not UnsupportedError.
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            return <String, Object>{
+              'luma': sourceView,
+              'width': width + 1,
+              'height': height,
+            };
+          });
+      await expectLater(
+        QrCameraBridge.captureQrLumaFrame(),
+        throwsA(
+          isA<QrCameraException>().having(
+            (e) => e.kind,
+            'kind',
+            equals(QrCameraFailureKind.unavailable),
+          ),
+        ),
+      );
+    });
+
+    testWidgets(
+      'KeylessOnboardingCard scans an unmodifiable camera frame on Android without throwing UnsupportedError',
+      (WidgetTester tester) async {
+        final prevPlatform = debugDefaultTargetPlatformOverride;
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        QrCameraBridge.debugIsSupportedOverride = null;
+        addTearDown(() {
+          debugDefaultTargetPlatformOverride = prevPlatform;
+          QrCameraBridge.debugIsSupportedOverride = null;
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(QrCameraBridge.channel, null);
+        });
+
+        final unmodifiableFrameBytes = Uint8List.fromList(
+          List<int>.filled(64, 180),
+        ).asUnmodifiableView();
+        QrLumaFrame? receivedFrame;
+        String? localError;
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+              expect(call.method, equals('captureQrLumaFrame'));
+              return <String, Object>{
+                'luma': unmodifiableFrameBytes,
+                'width': 8,
+                'height': 8,
+              };
+            });
+
+        final sess = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(sess.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: KeylessOnboardingCard(
+                  session: sess,
+                  isBusy: false,
+                  isStartingPairing: false,
+                  isPollingPairing: false,
+                  activePairingInfo: null,
+                  pairingRemainingSeconds: 0,
+                  clipboardScrubbedNoticeVisible: false,
+                  onClipboardScrubbed: () {},
+                  onImportClaimQr: (_) async {},
+                  onImportClaimQrLumaFrame: (frame) async {
+                    receivedFrame = frame;
+                  },
+                  onImportKitPath: (_) async {},
+                  onImportKitBytes: (_) async {},
+                  onUnlockWithBip39: (_) async {},
+                  onStartPairingSession: (_) async {},
+                  onPollPairingNow: () async {},
+                  onCancelPairingSession: () {},
+                  onLocalError: (msg) => localError = msg,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnScanOnboardingQrCamera),
+        );
+        await tester.tap(find.byKey(AppKeys.btnScanOnboardingQrCamera));
+        await tester.pumpAndSettleAsync();
+
+        expect(localError, isNull);
+        expect(receivedFrame, isNotNull);
+        expect(receivedFrame!.luma.every((b) => b == 0), isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

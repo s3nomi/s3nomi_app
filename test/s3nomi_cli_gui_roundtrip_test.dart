@@ -880,6 +880,8 @@ void main() {
     final dummySo = File('${outDir.path}/librust_lib_s3nomi_app.so')
       ..writeAsBytesSync(utf8.encode('ELF-dummy-shared-lib-for-cli-test'));
 
+    final compiledSeq = compiledReleaseAttestationInfo().compiledMonotonicSeq;
+    final nextSeq = compiledSeq + BigInt.one;
     final signJson = _decodeJsonStdout(
       await _runCli(cliBinPath, <String>[
         '--state-dir',
@@ -889,9 +891,9 @@ void main() {
         '--version',
         '0.2.0',
         '--monotonic-seq',
-        '2',
+        nextSeq.toString(),
         '--min-allowed-seq',
-        '1',
+        compiledSeq.toString(),
         '--target',
         'linux-x86_64=${dummyArchive.path}',
         '--web-assets-manifest',
@@ -906,6 +908,8 @@ void main() {
       'cli sign-release',
     );
     expect(signJson['version'], equals('0.2.0'));
+    expect(signJson['monotonic_seq'], equals(nextSeq.toInt()));
+    expect(signJson['min_allowed_seq'], equals(compiledSeq.toInt()));
     expect(signJson['web_asset_count'], equals(2));
 
     final verifyJson = _decodeJsonStdout(
@@ -927,6 +931,8 @@ void main() {
       'cli self-verify --offline',
     );
     expect(verifyJson['manifest_version'], equals('0.2.0'));
+    expect(verifyJson['manifest_monotonic_seq'], equals(nextSeq.toInt()));
+    expect(verifyJson['compiled_monotonic_seq'], equals(compiledSeq.toInt()));
     expect(verifyJson['shared_lib_verified'], isNotNull);
 
     final webServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

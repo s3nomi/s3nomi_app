@@ -6341,3 +6341,94 @@ fn captures_devnet_gateway_header_on_responses_and_endpoint_registry() {
     clear_devnet_gateway_flag_for_endpoint(&endpoint);
     assert!(!client.is_devnet_gateway());
 }
+
+#[test]
+fn live_mutating_sigv4_requests_receive_distinct_signed_invocation_ids() {
+    let client = S3HttpClient::new(
+        "https://s3.s3nomi.example.com".to_string(),
+        "AKIA_REPLAY".to_string(),
+        "SECRET_REPLAY".to_string(),
+    );
+
+    for method in ["DELETE", "PUT", "POST", "PATCH"] {
+        let first = client.sign_request(method, "/bucket/item.bin", "", &[], b"payload", None);
+        let second = client.sign_request(method, "/bucket/item.bin", "", &[], b"payload", None);
+
+        let id1 = first
+            .get("amz-sdk-invocation-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("first mutating request must carry amz-sdk-invocation-id");
+        let id2 = second
+            .get("amz-sdk-invocation-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("second mutating request must carry amz-sdk-invocation-id");
+        assert_eq!(id1.len(), 48);
+        assert_eq!(id2.len(), 48);
+        assert!(id1
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert_ne!(
+            id1, id2,
+            "consecutive {method} requests must receive distinct invocation IDs"
+        );
+
+        let auth1 = first
+            .get(http::header::AUTHORIZATION)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let auth2 = second
+            .get(http::header::AUTHORIZATION)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(auth1.contains("amz-sdk-invocation-id"));
+        assert!(auth2.contains("amz-sdk-invocation-id"));
+        assert_ne!(
+            auth1, auth2,
+            "consecutive {method} requests must produce distinct SigV4 signatures"
+        );
+    }
+}
+
+#[test]
+fn read_only_and_fixed_timestamp_sigv4_requests_omit_injected_invocation_id() {
+    let client = S3HttpClient::new(
+        "https://s3.s3nomi.example.com".to_string(),
+        "AKIA_REPLAY".to_string(),
+        "SECRET_REPLAY".to_string(),
+    );
+    let fixed_dt = UtcDateTime::from_ymd_hms(2026, 6, 15, 12, 0, 0).unwrap();
+
+    for method in ["GET", "HEAD"] {
+        let headers = client.sign_request(method, "/bucket/item.bin", "", &[], &[], None);
+        assert!(
+            headers.get("amz-sdk-invocation-id").is_none(),
+            "{method} request must not inject amz-sdk-invocation-id"
+        );
+    }
+
+    for method in ["PUT", "DELETE", "POST", "PATCH"] {
+        let headers =
+            client.sign_request(method, "/bucket/item.bin", "", &[], b"data", Some(fixed_dt));
+        assert!(
+            headers.get("amz-sdk-invocation-id").is_none(),
+            "deterministic {method} request with explicit timestamp must not inject amz-sdk-invocation-id"
+        );
+    }
+
+    let caller_supplied = client.sign_request(
+        "DELETE",
+        "/bucket/item.bin",
+        "",
+        &[("Amz-Sdk-Invocation-Id", "custom-caller-id-123")],
+        &[],
+        None,
+    );
+    assert_eq!(
+        caller_supplied
+            .get("amz-sdk-invocation-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("custom-caller-id-123")
+    );
+}

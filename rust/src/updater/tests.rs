@@ -175,8 +175,8 @@ fn test_manifest_2of2_signatures_and_tamper_rejection() {
         Some(bin_bytes),
     );
     let unsigned = build_sample_unsigned_manifest(
-        2,
-        1,
+        COMPILED_MONOTONIC_SEQ + 1,
+        COMPILED_MONOTONIC_SEQ,
         1_750_000_000,
         1_750_000_000 + 30 * 86_400,
         current_platform_target_key(),
@@ -254,80 +254,119 @@ fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
     let issued = 1_750_000_000u64;
     let expires = issued + 120 * 86_400;
 
-    // seq = 1 (equal to COMPILED_MONOTONIC_SEQ = 1)
-    let (_, raw_seq1, _) = sign_release_manifest_v1(
-        build_sample_unsigned_manifest(1, 1, issued, expires, TARGET_LINUX_X86_64, entry.clone()),
+    let seq_cur = COMPILED_MONOTONIC_SEQ;
+    let seq_prev = COMPILED_MONOTONIC_SEQ - 1;
+    let seq_mid = COMPILED_MONOTONIC_SEQ + 3;
+    let seq_high = COMPILED_MONOTONIC_SEQ + 4;
+    let min_allowed_revoked = COMPILED_MONOTONIC_SEQ + 2;
+    let min_allowed_mid = COMPILED_MONOTONIC_SEQ + 1;
+
+    // seq == COMPILED_MONOTONIC_SEQ
+    let (_, raw_seq_cur, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            seq_cur,
+            seq_cur,
+            issued,
+            expires,
+            TARGET_LINUX_X86_64,
+            entry.clone(),
+        ),
         &ed_seed,
         &ml_sk,
     )
-    .expect("sign seq1");
-    let passive_seq1 =
-        verify_release_manifest_bytes_with_root(&raw_seq1, &root, 0, issued + 10, false)
-            .expect("passive seq1 is up-to-date");
-    assert!(!passive_seq1.update_available);
+    .expect("sign current seq");
+    let passive_seq_cur =
+        verify_release_manifest_bytes_with_root(&raw_seq_cur, &root, 0, issued + 10, false)
+            .expect("passive current seq is up-to-date");
+    assert!(!passive_seq_cur.update_available);
     assert_eq!(
-        verify_release_manifest_bytes_with_root(&raw_seq1, &root, 0, issued + 10, true)
+        verify_release_manifest_bytes_with_root(&raw_seq_cur, &root, 0, issued + 10, true)
             .unwrap_err()
             .code,
         S3nomiErrorCode::UpdateRollbackRejected
     );
 
-    // seq = 0 (< COMPILED_MONOTONIC_SEQ) rejected even in passive mode.
-    let (_, raw_seq0, _) = sign_release_manifest_v1(
-        build_sample_unsigned_manifest(0, 0, issued, expires, TARGET_LINUX_X86_64, entry.clone()),
+    // seq < COMPILED_MONOTONIC_SEQ rejected even in passive mode.
+    let (_, raw_seq_prev, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            seq_prev,
+            seq_prev,
+            issued,
+            expires,
+            TARGET_LINUX_X86_64,
+            entry.clone(),
+        ),
         &ed_seed,
         &ml_sk,
     )
-    .expect("sign seq0");
+    .expect("sign previous seq");
     assert_eq!(
-        verify_release_manifest_bytes_with_root(&raw_seq0, &root, 0, issued + 10, false)
+        verify_release_manifest_bytes_with_root(&raw_seq_prev, &root, 0, issued + 10, false)
             .unwrap_err()
             .code,
         S3nomiErrorCode::UpdateRollbackRejected
     );
 
-    // seq = 4 (< persisted_max_seen_seq = 5) rejected.
-    let (_, raw_seq4, _) = sign_release_manifest_v1(
-        build_sample_unsigned_manifest(4, 2, issued, expires, TARGET_LINUX_X86_64, entry.clone()),
+    // seq_mid < persisted_max_seen_seq (seq_high) rejected.
+    let (_, raw_seq_mid, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            seq_mid,
+            min_allowed_mid,
+            issued,
+            expires,
+            TARGET_LINUX_X86_64,
+            entry.clone(),
+        ),
         &ed_seed,
         &ml_sk,
     )
-    .expect("sign seq4");
+    .expect("sign mid seq");
     assert_eq!(
-        verify_release_manifest_bytes_with_root(&raw_seq4, &root, 5, issued + 10, false)
+        verify_release_manifest_bytes_with_root(&raw_seq_mid, &root, seq_high, issued + 10, false)
             .unwrap_err()
             .code,
         S3nomiErrorCode::UpdateRollbackRejected
     );
 
-    // seq = 5 (== persisted_max_seen_seq = 5 while COMPILED_MONOTONIC_SEQ = 1):
+    // seq_high == persisted_max_seen_seq (while > COMPILED_MONOTONIC_SEQ):
     // repeating a read-only update check MUST still report `update_available == true` and allow
-    // staging `seq = 5` (no self-poisoning lockout), while flagging `min_allowed_seq = 3` revoked epoch.
-    let (_, raw_seq5, seq5_b3) = sign_release_manifest_v1(
-        build_sample_unsigned_manifest(5, 3, issued, expires, TARGET_LINUX_X86_64, entry.clone()),
+    // staging `seq_high` (no self-poisoning lockout), while flagging revoked epoch.
+    let (_, raw_seq_high, seq_high_b3) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            seq_high,
+            min_allowed_revoked,
+            issued,
+            expires,
+            TARGET_LINUX_X86_64,
+            entry.clone(),
+        ),
         &ed_seed,
         &ml_sk,
     )
-    .expect("sign seq5");
-    let passive_seq5 =
-        verify_release_manifest_bytes_with_root(&raw_seq5, &root, 5, issued + 10, false)
-            .expect("passive seq5");
-    assert!(passive_seq5.update_available);
-    assert!(passive_seq5.current_epoch_revoked);
-    assert_eq!(passive_seq5.stale_manifest_warning, None);
-    assert_eq!(passive_seq5.next_persisted_max_seen_seq, 5);
-    let staged_seq5 =
-        verify_release_manifest_bytes_with_root(&raw_seq5, &root, 5, issued + 10, true)
-            .expect("staging unapplied seq5 after passive check must succeed");
-    assert!(staged_seq5.update_available);
+    .expect("sign high seq");
+    let passive_seq_high =
+        verify_release_manifest_bytes_with_root(&raw_seq_high, &root, seq_high, issued + 10, false)
+            .expect("passive high seq");
+    assert!(passive_seq_high.update_available);
+    assert!(passive_seq_high.current_epoch_revoked);
+    assert_eq!(passive_seq_high.stale_manifest_warning, None);
+    assert_eq!(passive_seq_high.next_persisted_max_seen_seq, seq_high);
+    let staged_seq_high =
+        verify_release_manifest_bytes_with_root(&raw_seq_high, &root, seq_high, issued + 10, true)
+            .expect("staging unapplied high seq after passive check must succeed");
+    assert!(staged_seq_high.update_available);
 
-    // Multi-check transport flow: Check #1 advances persisted floor from 0 -> 5, Check #2 with
-    // persisted floor 5 still reports `update_available == true`, and subsequent rollback to seq=4 fails.
-    let pointer_seq5_bytes =
-        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 5, seq5_b3)
-            .expect("mint seq5 witness");
-    let pointer_seq5 =
-        ant_protocol::pointer::Pointer::from_bytes(&pointer_seq5_bytes).expect("seq5 ptr");
+    // Multi-check transport flow: Check #1 advances persisted floor from 0 -> seq_high, Check #2
+    // with persisted floor seq_high still reports `update_available == true`.
+    let pointer_seq_high_bytes = mint_autonomi_release_pointer_witness(
+        &ml_sk,
+        &root.ml_dsa_65_pubkey,
+        seq_high,
+        seq_high_b3,
+    )
+    .expect("mint high seq witness");
+    let pointer_seq_high =
+        ant_protocol::pointer::Pointer::from_bytes(&pointer_seq_high_bytes).expect("high seq ptr");
     let check1 = check_for_app_updates_with_transport(
         "https://releases.s3nomi.net/latest.json",
         &root,
@@ -335,12 +374,12 @@ fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
         issued + 10,
         false,
         true,
-        |_| Ok(raw_seq5.clone()),
-        |_| UpdateWitnessFetchResult::Pointer(pointer_seq5.clone()),
+        |_| Ok(raw_seq_high.clone()),
+        |_| UpdateWitnessFetchResult::Pointer(pointer_seq_high.clone()),
     )
     .expect("check1");
     assert!(check1.verified.update_available);
-    assert_eq!(check1.verified.next_persisted_max_seen_seq, 5);
+    assert_eq!(check1.verified.next_persisted_max_seen_seq, seq_high);
 
     let check2 = check_for_app_updates_with_transport(
         "https://releases.s3nomi.net/latest.json",
@@ -349,16 +388,16 @@ fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
         issued + 20,
         false,
         true,
-        |_| Ok(raw_seq5.clone()),
-        |_| UpdateWitnessFetchResult::Pointer(pointer_seq5),
+        |_| Ok(raw_seq_high.clone()),
+        |_| UpdateWitnessFetchResult::Pointer(pointer_seq_high),
     )
     .expect("check2");
     assert!(check2.verified.update_available);
-    assert_eq!(check2.verified.next_persisted_max_seen_seq, 5);
+    assert_eq!(check2.verified.next_persisted_max_seen_seq, seq_high);
 
     // Injecting unknown JSON fields into signed manifest or target entry must fail closed (`deny_unknown_fields`).
     let mut manifest_json: serde_json::Value =
-        serde_json::from_slice(&raw_seq5).expect("parse seq5 json");
+        serde_json::from_slice(&raw_seq_high).expect("parse high seq json");
     manifest_json
         .as_object_mut()
         .expect("manifest obj")
@@ -378,7 +417,7 @@ fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
     );
 
     let mut target_unknown_json: serde_json::Value =
-        serde_json::from_slice(&raw_seq5).expect("parse seq5 json");
+        serde_json::from_slice(&raw_seq_high).expect("parse high seq json");
     target_unknown_json["targets"][TARGET_LINUX_X86_64]
         .as_object_mut()
         .expect("target obj")
@@ -397,29 +436,36 @@ fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
         S3nomiErrorCode::UpdateSignatureInvalid
     );
 
-    // seq = 1 (== COMPILED_MONOTONIC_SEQ = 1) passive check reports update_available = false and
+    // seq == COMPILED_MONOTONIC_SEQ passive check reports update_available = false and
     // rejects staging (`require_strictly_newer = true` and `stage_and_extract_verified_update_bytes`).
-    let (_, raw_seq1, _) = sign_release_manifest_v1(
-        build_sample_unsigned_manifest(1, 1, issued, expires, TARGET_LINUX_X86_64, entry),
+    let (_, raw_seq_cur, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            seq_cur,
+            seq_cur,
+            issued,
+            expires,
+            TARGET_LINUX_X86_64,
+            entry,
+        ),
         &ed_seed,
         &ml_sk,
     )
-    .expect("sign seq1");
-    let passive_seq1 =
-        verify_release_manifest_bytes_with_root(&raw_seq1, &root, 0, issued + 10, false)
-            .expect("passive seq1");
-    assert!(!passive_seq1.update_available);
+    .expect("sign current seq");
+    let passive_seq_cur =
+        verify_release_manifest_bytes_with_root(&raw_seq_cur, &root, 0, issued + 10, false)
+            .expect("passive current seq");
+    assert!(!passive_seq_cur.update_available);
     assert_eq!(
-        verify_release_manifest_bytes_with_root(&raw_seq1, &root, 0, issued + 10, true)
+        verify_release_manifest_bytes_with_root(&raw_seq_cur, &root, 0, issued + 10, true)
             .unwrap_err()
             .code,
         S3nomiErrorCode::UpdateRollbackRejected
     );
-    let tmp_stage = unique_test_staging_dir("reject_seq1_stage");
+    let tmp_stage = unique_test_staging_dir("reject_current_seq_stage");
     assert_eq!(
         stage_and_extract_verified_update_bytes(
             &archive,
-            &passive_seq1,
+            &passive_seq_cur,
             TARGET_LINUX_X86_64,
             &tmp_stage,
             None,
@@ -431,17 +477,23 @@ fn test_tuf_anti_rollback_epoch_revocation_and_anti_freeze_guards() {
     let _ = std::fs::remove_dir_all(&tmp_stage);
 
     // Anti-freeze: > 90 days since issued_at triggers exact stale warning even before expires_at.
-    let stale_after_91d =
-        verify_release_manifest_bytes_with_root(&raw_seq5, &root, 0, issued + 91 * 86_400, false)
-            .expect("stale check");
+    let stale_after_91d = verify_release_manifest_bytes_with_root(
+        &raw_seq_high,
+        &root,
+        0,
+        issued + 91 * 86_400,
+        false,
+    )
+    .expect("stale check");
     assert_eq!(
         stale_after_91d.stale_manifest_warning.as_deref(),
         Some(RELEASE_MANIFEST_STALE_WARNING)
     );
 
     // Anti-freeze: past expires_at_unix triggers stale warning.
-    let expired = verify_release_manifest_bytes_with_root(&raw_seq5, &root, 0, expires + 1, false)
-        .expect("expired check");
+    let expired =
+        verify_release_manifest_bytes_with_root(&raw_seq_high, &root, 0, expires + 1, false)
+            .expect("expired check");
     assert_eq!(
         expired.stale_manifest_warning.as_deref(),
         Some(RELEASE_MANIFEST_STALE_WARNING)
@@ -457,10 +509,11 @@ fn test_autonomi_pointer_witness_mint_verify_equivocation_and_dispositions() {
     let archive = build_sample_tar_gz(&[("s3nomi", dummy_bin, 0o755)]);
     let entry = digest_target_entry("s3nomi.tar.gz", &archive, Some("s3nomi"), Some(dummy_bin));
     let issued = 1_750_000_000u64;
+    let witness_seq = COMPILED_MONOTONIC_SEQ + 2;
     let (_, raw_manifest, manifest_b3) = sign_release_manifest_v1(
         build_sample_unsigned_manifest(
-            3,
-            1,
+            witness_seq,
+            COMPILED_MONOTONIC_SEQ,
             issued,
             issued + 30 * 86_400,
             current_platform_target_key(),
@@ -471,35 +524,53 @@ fn test_autonomi_pointer_witness_mint_verify_equivocation_and_dispositions() {
     )
     .expect("sign manifest");
 
-    let witness_bytes =
-        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 3, manifest_b3)
-            .expect("mint pointer witness");
-    verify_autonomi_release_pointer_witness_bytes(&witness_bytes, &root, 3, manifest_b3)
+    let witness_bytes = mint_autonomi_release_pointer_witness(
+        &ml_sk,
+        &root.ml_dsa_65_pubkey,
+        witness_seq,
+        manifest_b3,
+    )
+    .expect("mint pointer witness");
+    verify_autonomi_release_pointer_witness_bytes(&witness_bytes, &root, witness_seq, manifest_b3)
         .expect("valid witness verifies");
 
     // Wrong key fails.
     let wrong_witness = mint_autonomi_release_pointer_witness(
         &other_ml_sk,
         &other_root.ml_dsa_65_pubkey,
-        3,
+        witness_seq,
         manifest_b3,
     )
     .expect("mint other witness");
     assert_eq!(
-        verify_autonomi_release_pointer_witness_bytes(&wrong_witness, &root, 3, manifest_b3)
-            .unwrap_err()
-            .code,
+        verify_autonomi_release_pointer_witness_bytes(
+            &wrong_witness,
+            &root,
+            witness_seq,
+            manifest_b3
+        )
+        .unwrap_err()
+        .code,
         S3nomiErrorCode::UpdateWitnessMismatch
     );
 
     // Witness pointing at newer counter than HTTP manifest -> CDN freeze/rollback attack!
-    let newer_witness =
-        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 4, manifest_b3)
-            .expect("mint seq4 witness");
+    let newer_witness = mint_autonomi_release_pointer_witness(
+        &ml_sk,
+        &root.ml_dsa_65_pubkey,
+        witness_seq + 1,
+        manifest_b3,
+    )
+    .expect("mint newer seq witness");
     assert_eq!(
-        verify_autonomi_release_pointer_witness_bytes(&newer_witness, &root, 3, manifest_b3)
-            .unwrap_err()
-            .code,
+        verify_autonomi_release_pointer_witness_bytes(
+            &newer_witness,
+            &root,
+            witness_seq,
+            manifest_b3
+        )
+        .unwrap_err()
+        .code,
         S3nomiErrorCode::UpdateRollbackRejected
     );
 
@@ -507,12 +578,17 @@ fn test_autonomi_pointer_witness_mint_verify_equivocation_and_dispositions() {
     let mut alt_b3 = manifest_b3;
     alt_b3[0] ^= 0x5A;
     let equivocating_witness =
-        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, 3, alt_b3)
+        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, witness_seq, alt_b3)
             .expect("mint equivocating witness");
     assert_eq!(
-        verify_autonomi_release_pointer_witness_bytes(&equivocating_witness, &root, 3, manifest_b3)
-            .unwrap_err()
-            .code,
+        verify_autonomi_release_pointer_witness_bytes(
+            &equivocating_witness,
+            &root,
+            witness_seq,
+            manifest_b3
+        )
+        .unwrap_err()
+        .code,
         S3nomiErrorCode::UpdateWitnessMismatch
     );
 
@@ -658,8 +734,8 @@ fn test_manifest_url_ssrf_redirect_blocking_and_session_check_for_updates() {
     let entry = digest_target_entry("s3nomi.tar.gz", &archive, Some("s3nomi"), Some(bin));
     let (_, raw_manifest, _) = sign_release_manifest_v1(
         build_sample_unsigned_manifest(
-            2,
-            1,
+            COMPILED_MONOTONIC_SEQ + 1,
+            COMPILED_MONOTONIC_SEQ,
             1_750_000_000,
             1_750_000_000 + 86_400,
             current_platform_target_key(),
@@ -712,8 +788,8 @@ fn test_stage_and_extract_valid_tar_gz_and_zip_and_reject_tampered_payloads() {
     );
     let (_, raw_tar_manifest, _) = sign_release_manifest_v1(
         build_sample_unsigned_manifest(
-            2,
-            1,
+            COMPILED_MONOTONIC_SEQ + 1,
+            COMPILED_MONOTONIC_SEQ,
             1_750_000_000,
             1_750_000_000 + 30 * 86_400,
             TARGET_LINUX_X86_64,
@@ -797,8 +873,8 @@ fn test_stage_and_extract_valid_tar_gz_and_zip_and_reject_tampered_payloads() {
     );
     let (_, raw_zip_manifest, _) = sign_release_manifest_v1(
         build_sample_unsigned_manifest(
-            3,
-            1,
+            COMPILED_MONOTONIC_SEQ + 2,
+            COMPILED_MONOTONIC_SEQ,
             1_750_000_000,
             1_750_000_000 + 30 * 86_400,
             TARGET_WINDOWS_X86_64,
@@ -838,8 +914,8 @@ fn test_stage_and_extract_valid_tar_gz_and_zip_and_reject_tampered_payloads() {
     ));
     let (_, raw_bad_inner, _) = sign_release_manifest_v1(
         build_sample_unsigned_manifest(
-            4,
-            1,
+            COMPILED_MONOTONIC_SEQ + 3,
+            COMPILED_MONOTONIC_SEQ,
             1_750_000_000,
             1_750_000_000 + 30 * 86_400,
             TARGET_LINUX_X86_64,

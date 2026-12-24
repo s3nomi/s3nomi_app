@@ -1,7 +1,7 @@
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use rust_lib_s3nomi_app::updater::{
-    current_platform_target_key, ReleaseAssetDigest, WebAssetSurface,
+    current_platform_target_key, ReleaseAssetDigest, WebAssetSurface, COMPILED_MONOTONIC_SEQ,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -396,6 +396,9 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
         inner_bin.display()
     );
 
+    let next_seq = COMPILED_MONOTONIC_SEQ + 1;
+    let next_seq_str = next_seq.to_string();
+    let min_seq_str = COMPILED_MONOTONIC_SEQ.to_string();
     let sign_out = Command::new(cli_bin())
         .args([
             "--state-dir",
@@ -404,9 +407,9 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
             "--version",
             "0.2.0",
             "--monotonic-seq",
-            "2",
+            &next_seq_str,
             "--min-allowed-seq",
-            "1",
+            &min_seq_str,
             "--target",
             &target_spec,
             "--web-assets-manifest",
@@ -623,7 +626,7 @@ fn test_cli_binary_sign_release_self_verify_update_and_audit_web() {
     let upd_json: serde_json::Value =
         serde_json::from_slice(&upd_ok.stdout).expect("parse update json");
     assert_eq!(upd_json["latest_version"], "0.2.0");
-    assert_eq!(upd_json["latest_monotonic_seq"], 2);
+    assert_eq!(upd_json["latest_monotonic_seq"], next_seq);
     assert!(upd_json["inner_binary_path"].as_str().is_some());
     assert_eq!(
         upd_json["applied_binary_path"].as_str(),

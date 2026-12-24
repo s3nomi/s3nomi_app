@@ -1647,6 +1647,19 @@ fn verify_embedded_root_matches(root: &ReleaseRootPubkey) -> Result<(), S3nomiEr
     )))
 }
 
+fn normalize_release_version(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+    {
+        if rest.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) {
+            return rest;
+        }
+    }
+    trimmed
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_sign_release(
     args: &GlobalArgs,
@@ -1734,7 +1747,7 @@ pub fn cmd_sign_release(
     }
 
     let version_str = version
-        .map(str::trim)
+        .map(normalize_release_version)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| S3nomiError::update_signature_invalid("--version is required"))?;
     let seq = monotonic_seq
@@ -2568,5 +2581,16 @@ mod release_target_inference_tests {
             err.message
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalizes_single_leading_v_prefix_before_ascii_digit_in_release_version() {
+        assert_eq!(normalize_release_version("v1.0.2"), "1.0.2");
+        assert_eq!(normalize_release_version(" V1.0.2 "), "1.0.2");
+        assert_eq!(normalize_release_version("1.0.2"), "1.0.2");
+        assert_eq!(normalize_release_version("vv1.0.2"), "vv1.0.2");
+        assert_eq!(normalize_release_version("vNext"), "vNext");
+        assert_eq!(normalize_release_version("v"), "v");
+        assert_eq!(normalize_release_version("  "), "");
     }
 }

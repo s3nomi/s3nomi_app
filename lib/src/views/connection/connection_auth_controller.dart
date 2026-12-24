@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/app_persistence.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/multipart_housekeeping.dart';
 import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
@@ -1345,7 +1346,12 @@ class ConnectionAuthController extends ChangeNotifier {
         announce: announce,
         onConnected: onConnected,
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'onboarding_unlock',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final l10n = resolveL10n();
         _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
@@ -1746,7 +1752,12 @@ class ConnectionAuthController extends ChangeNotifier {
         onConnected: onConnected,
         onOfflineRecoveryMounted: onOfflineRecoveryMounted,
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'pairing_start',
+        stackTrace: st,
+      );
       if (!_isDisposed &&
           isMounted() &&
           _sessionEpoch == opEpoch &&
@@ -1887,9 +1898,8 @@ class ConnectionAuthController extends ChangeNotifier {
           announce(progressBanner);
         }
       }
-    } catch (e) {
+    } catch (e, st) {
       if (_isDisposed ||
-          !isMounted() ||
           _sessionEpoch != opEpoch ||
           _pairingSessionEpoch != pairingEpoch) {
         return;
@@ -1911,20 +1921,34 @@ class ConnectionAuthController extends ChangeNotifier {
         return;
       }
       if (S3nomiErrorFormatter.codeOf(e) == S3nomiErrorCode.missingVaultKey) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'pairing_poll',
+          stackTrace: st,
+        );
         // Keep the active pairing handle alive (preserving the stashed rotation kit in
         // zeroizing Rust memory) and pause periodic polling until the user unlocks (`44.6`).
         _pairingTimer?.cancel();
         _pairingTimer = null;
-        final l10n = resolveL10n();
-        _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+        if (isMounted()) {
+          final l10n = resolveL10n();
+          _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+        }
         return;
       }
       if (S3nomiErrorFormatter.isPairingSlotExpired(e) ||
           S3nomiErrorFormatter.isPairingSasMismatch(e)) {
         _cancelActivePairingInternal(notify: false);
       }
-      final l10n = resolveL10n();
-      _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'pairing_poll',
+        stackTrace: st,
+      );
+      if (isMounted()) {
+        final l10n = resolveL10n();
+        _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
+      }
     } finally {
       _isPollingPairing = false;
       if (!_isDisposed && _sessionEpoch == opEpoch && _isConnecting) {
@@ -1983,7 +2007,12 @@ class ConnectionAuthController extends ChangeNotifier {
           announce: announce,
           onConnected: onConnected,
         );
-      } catch (e) {
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'profile_reseal_connect',
+          stackTrace: st,
+        );
         if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
           final currentL10n = resolveL10n();
           _setValidationFailure(
@@ -2042,7 +2071,12 @@ class ConnectionAuthController extends ChangeNotifier {
         announce: announce,
         onConnected: onConnected,
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'vault_bip39_unlock',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
       }
@@ -2127,7 +2161,12 @@ class ConnectionAuthController extends ChangeNotifier {
         onConnected: onConnected,
         onOfflineRecoveryMounted: onOfflineRecoveryMounted,
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_unlock',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final l10n = resolveL10n();
         _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
@@ -2228,7 +2267,12 @@ class ConnectionAuthController extends ChangeNotifier {
         }
       }
       return outcome;
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_stage',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         _setValidationFailure(
           S3nomiErrorFormatter.format(e, resolveL10n()),
@@ -2387,7 +2431,12 @@ class ConnectionAuthController extends ChangeNotifier {
       notifyListeners();
       announce(msg);
       return true;
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'stolen_device_rotate',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         _setValidationFailure(
           S3nomiErrorFormatter.format(e, resolveL10n()),
@@ -2510,7 +2559,12 @@ class ConnectionAuthController extends ChangeNotifier {
         announce,
       );
       return false;
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'recovery_kit_connect',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final l10n = resolveL10n();
         _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
@@ -2570,7 +2624,12 @@ class ConnectionAuthController extends ChangeNotifier {
         persistUnlockPosture: false,
       );
       return status.isConnected;
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'profile_initial_seal_connect',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final currentL10n = resolveL10n();
         _setValidationFailure(
@@ -2621,7 +2680,12 @@ class ConnectionAuthController extends ChangeNotifier {
         persistUnlockPosture: false,
       );
       return status.isConnected;
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'profile_skip_seal_connect',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final currentL10n = resolveL10n();
         _setValidationFailure(
@@ -2710,7 +2774,12 @@ class ConnectionAuthController extends ChangeNotifier {
       notifyListeners();
       announce(l10n.saveSealedLocalProfileButton);
       return true;
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'profile_seal',
+        stackTrace: st,
+      );
       if (!_isDisposed && isMounted() && _sessionEpoch == opEpoch) {
         final currentL10n = resolveL10n();
         _setValidationFailure(
@@ -2811,7 +2880,12 @@ class ConnectionAuthController extends ChangeNotifier {
         announce: announce,
         onConnected: onConnected,
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'profile_unlock',
+        stackTrace: st,
+      );
       if (S3nomiErrorFormatter.isProfileSecurityEpochDowngrade(e)) {
         _securityEpochDowngradeDetected = true;
         await persistence.setSecurityEpochDowngradeDetected(true);
@@ -3084,7 +3158,12 @@ class ConnectionAuthController extends ChangeNotifier {
         notifyListeners();
         announce(errMsg);
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'connection_connect',
+        stackTrace: st,
+      );
       final bool isLapsed =
           S3nomiErrorFormatter.codeOf(e) ==
               S3nomiErrorCode.subscriptionLapsedNaturalExpiry ||
@@ -3259,7 +3338,12 @@ class ConnectionAuthController extends ChangeNotifier {
         ),
       );
       shouldChainVerify = true;
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'local_server_start',
+        stackTrace: st,
+      );
       if (!targetSession.isDisposed && _sessionEpoch == opEpoch) {
         final tracked = targetSession.getSpawnedServer();
         if (tracked != null && !isLocalS3NomiRunning(port: tracked.port)) {

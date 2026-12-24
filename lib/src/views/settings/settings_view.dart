@@ -12,6 +12,7 @@ import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
@@ -590,7 +591,12 @@ class _SettingsViewState extends State<SettingsView> {
           _localizedVersioningLabel(l10n, updated),
         ),
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'bucket_versioning',
+        stackTrace: st,
+      );
       if (!mounted || !isStillValidContext()) return;
       final formatted = S3nomiErrorFormatter.format(e, context.l10n);
       AppAccessibility.announce(context, formatted);
@@ -812,7 +818,12 @@ class _SettingsViewState extends State<SettingsView> {
       ScaffoldMessenger.maybeOf(context)
         ?..removeCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(msg)));
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'manifest_export',
+        stackTrace: st,
+      );
       if (!mounted || _sessionEpoch != opEpoch) return;
       final formatted = S3nomiErrorFormatter.format(e, context.l10n);
       AppAccessibility.announce(context, formatted);
@@ -853,7 +864,12 @@ class _SettingsViewState extends State<SettingsView> {
       ScaffoldMessenger.maybeOf(context)
         ?..removeCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(msg)));
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'custom_oob_seeds',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final formatted = S3nomiErrorFormatter.format(e, context.l10n);
       AppAccessibility.announce(context, formatted);
@@ -911,7 +927,12 @@ class _SettingsViewState extends State<SettingsView> {
           ? l10n.updateAvailableTitle(report.latestVersion)
           : l10n.updateUpToDateTitle(report.compiledVersion);
       AppAccessibility.announce(context, announcement);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'update_check',
+        stackTrace: st,
+      );
       if (!mounted ||
           _sessionEpoch != opEpoch ||
           !identical(widget.session, targetSession)) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -10,8 +11,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/transfers/explorer_transfer_controller.dart';
+import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/utils/diagnostic_logger.dart';
+import 'package:s3nomi_app/src/utils/qr_camera_bridge.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
+import 'package:s3nomi_app/src/views/connection/keyless_onboarding_card.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 
 import 'support/async_pump.dart';
@@ -324,6 +330,253 @@ void main() {
             findsOneWidget,
           );
         }
+      },
+    );
+
+    test('AppDiagnosticLogger suppresses user cancellations and deduplicates rapid duplicate operational errors', () {
+      final logger = AppDiagnosticLogger.instance;
+      logger.clear();
+
+      expect(
+        logger.recordOperationalError(
+          const QrCameraException(
+            QrCameraFailureKind.cancelled,
+            'User cancelled camera',
+          ),
+          source: 'qr_camera',
+        ),
+        isNull,
+      );
+      expect(
+        logger.recordOperationalError(
+          const TransferCancelledException('Transfer cancelled by user'),
+          source: 'file_upload',
+        ),
+        isNull,
+      );
+      expect(
+        logger.recordOperationalError(
+          const S3nomiError(
+            code: S3nomiErrorCode.cancelled,
+            message: 'Cancelled',
+          ),
+          source: 'object_delete',
+        ),
+        isNull,
+      );
+      expect(logger.count, equals(0));
+
+      final first = logger.recordOperationalError(
+        const S3nomiError(
+          code: S3nomiErrorCode.authFailed,
+          message: 'DeleteObject 403 AccessDenied accessKey=AKIAIOSFODNN7EXAMPLE secretKey=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        ),
+        source: 'object_delete',
+      );
+      final duplicate = logger.recordOperationalError(
+        const S3nomiError(
+          code: S3nomiErrorCode.authFailed,
+          message: 'DeleteObject 403 AccessDenied accessKey=AKIAIOSFODNN7EXAMPLE secretKey=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        ),
+        source: 'object_delete',
+      );
+      expect(first, isNotNull);
+      expect(duplicate, isNull);
+      expect(logger.count, equals(1));
+      expect(first!.summary, isNot(contains('AKIAIOSFODNN7EXAMPLE')));
+      expect(first.summary, isNot(contains('wJalrXUtnFEMI')));
+      expect(first.details, contains('[code=authFailed]'));
+    });
+
+    testWidgets(
+      'Caught QR camera failure and S3 deleteObject 403 AccessDenied are recorded with secrets redacted and displayed in SettingsView Diagnostics',
+      (WidgetTester tester) async {
+        final logger = AppDiagnosticLogger.instance;
+        logger.clear();
+
+        // 1. Trigger a caught QR camera permissionDenied failure in KeylessOnboardingCard.
+        QrCameraBridge.debugIsSupportedOverride = true;
+        addTearDown(() {
+          QrCameraBridge.debugIsSupportedOverride = null;
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(QrCameraBridge.channel, null);
+        });
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+              throw PlatformException(
+                code: 'camera_permission_denied',
+                message: 'Camera denied for key=AKIA9988776655DENIED',
+              );
+            });
+
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'diag-ops-bucket'),
+        );
+        addTearDown(session.dispose);
+
+        await tester.binding.setSurfaceSize(const Size(1024, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: KeylessOnboardingCard(
+                  session: session,
+                  isBusy: false,
+                  isStartingPairing: false,
+                  isPollingPairing: false,
+                  activePairingInfo: null,
+                  pairingRemainingSeconds: 0,
+                  clipboardScrubbedNoticeVisible: false,
+                  onClipboardScrubbed: () {},
+                  onImportClaimQr: (_) async {},
+                  onImportClaimQrLumaFrame: (_) async {},
+                  onImportKitPath: (_) async {},
+                  onImportKitBytes: (_) async {},
+                  onUnlockWithBip39: (_) async {},
+                  onStartPairingSession: (_) async {},
+                  onPollPairingNow: () async {},
+                  onCancelPairingSession: () {},
+                  onLocalError: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnScanOnboardingQrCamera),
+        );
+        await tester.tap(find.byKey(AppKeys.btnScanOnboardingQrCamera));
+        await tester.pumpAndSettleAsync();
+
+        // 2. Trigger a caught S3 deleteObject 403 AccessDenied error via SingleFileTransferService
+        //    using MockS3Server + S3MockFaultRule.
+        final denyConfig = mockServer.config(
+          bucket: 'diag-ops-bucket',
+          accessKey: 'AKIA9988776655DELETE',
+          secretKey: 'wJalrXUtnFEMI/K7MDENG/secret',
+          passphrase: 'DiagTestPassphrase!99',
+          reset: false,
+        );
+        mockServer.addFaultRule(
+          S3MockFaultRule(
+            method: 'DELETE',
+            pathPrefix: '/diag-ops-bucket/',
+            statusCode: HttpStatus.forbidden,
+            s3ErrorCode: 'AccessDenied',
+            s3ErrorMessage:
+                'Delete forbidden for accessKey=AKIA9988776655DELETE',
+          ),
+        );
+        addTearDown(mockServer.clearFaultRules);
+        final denySession = S3NomiSession(config: denyConfig);
+        addTearDown(denySession.dispose);
+        await tester.runAsync(() async {
+          final status = await denySession.verifyAndConnect();
+          expect(status.isConnected, isTrue);
+          mockServer.seedObject(
+            denySession,
+            ObjectMetadata(
+              key: 'secret-report.txt',
+              sizeBytes: BigInt.from(12),
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(12),
+              dataMap: 'spooled',
+              lastModifiedEpochMs: 1700000000000,
+            ),
+            bucket: 'diag-ops-bucket',
+          );
+        });
+
+        final host = ExplorerTransferHost(
+          getSession: () => denySession,
+          getBucketSwitchGeneration: () => 0,
+          getCurrentPrefix: () => '',
+          setCurrentPrefixRaw: (_) {},
+          getSubfolders: () => const <String>[],
+          getFastMode: () => false,
+          getSyncInProgress: () => false,
+          getMaxWorkers: () => 1,
+          isMounted: () => true,
+          isSameBucketSession: (b, g) => b == 'diag-ops-bucket' && g == 0,
+          refreshLocalState: () {},
+          loadStateFromRust: ({bool syncGateway = false}) async {},
+          syncRemotePrefixIntoSession: (_, _) async {},
+        );
+        final controller = ExplorerTransferController();
+        addTearDown(controller.dispose);
+        final transferService = SingleFileTransferService(
+          host: host,
+          controller: controller,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  key: const Key('trigger_delete_403'),
+                  onPressed: () {
+                    unawaited(
+                      transferService.deleteObject(
+                        ctx,
+                        'secret-report.txt',
+                        bucket: 'diag-ops-bucket',
+                      ),
+                    );
+                  },
+                  child: const Text('Delete'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('trigger_delete_403')));
+        await tester.runAsync(() async {
+          for (var i = 0; i < 40 && logger.count < 2; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        });
+        await tester.pumpAndSettleAsync();
+
+        final entries = logger.listEntries();
+        expect(entries.length, equals(2));
+        expect(entries.any((e) => e.source == 'qr_camera'), isTrue);
+        expect(entries.any((e) => e.source == 'object_delete'), isTrue);
+        for (final entry in entries) {
+          expect(entry.summary, isNot(contains('AKIA9988776655DENIED')));
+          expect(entry.summary, isNot(contains('AKIA9988776655DELETE')));
+        }
+
+        // 3. Open SettingsView -> Diagnostics and confirm both entries render.
+        final theme = ThemeColors.buildMaterialTheme(
+          getPresetDetails(preset: AppColorPreset.oceanBlue),
+          Brightness.light,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(body: SettingsView(session: session)),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.settingsCategoryDiagnostics));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(AppKeys.cardDiagnosticLogs), findsOneWidget);
+        expect(find.text('2 recorded events'), findsOneWidget);
+        expect(find.textContaining('qr_camera'), findsWidgets);
+        expect(find.textContaining('object_delete'), findsWidgets);
+        expect(find.textContaining('AKIA9988776655DENIED'), findsNothing);
       },
     );
   });

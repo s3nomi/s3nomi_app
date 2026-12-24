@@ -15,6 +15,7 @@ import '../../transfers/single_file_transfer_service.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
@@ -496,7 +497,12 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
           _isSessionUnlockedOnlineForReview()) {
         _closeSheet();
       }
-    } on QrCameraException catch (e) {
+    } on QrCameraException catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_qr_camera',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final l10n = context.l10n;
       final msg = switch (e.kind) {
@@ -509,7 +515,12 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
         setState(() => _localRecoveryError = msg);
         widget.controller.reportPostureError(msg, _announce);
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_qr_camera',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final msg = S3nomiErrorFormatter.format(e, context.l10n);
       setState(() => _localRecoveryError = msg);
@@ -560,7 +571,12 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
           break;
         }
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_share_file',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final msg = S3nomiErrorFormatter.format(e, context.l10n);
       setState(() => _localRecoveryError = msg);
@@ -641,7 +657,12 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
         _helperPickedShareBytes = picked.bytes;
         _helperPickedFileName = picked.fileName;
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_helper_pick',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final msg = S3nomiErrorFormatter.format(e, context.l10n);
       setState(() => _helperErrorMessage = msg);
@@ -716,7 +737,12 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
         _helperErrorMessage = null;
       });
       _announce(successMsg);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_helper_send',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final errMsg = S3nomiErrorFormatter.format(e, context.l10n);
       setState(() {
