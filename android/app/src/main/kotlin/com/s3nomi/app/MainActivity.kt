@@ -15,21 +15,21 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     companion object { private const val CHANNEL = "com.s3nomi.app/storage" }
     private val safHandler = SafStorageHandler(this)
+    private val apkInstaller = ApkUpdateInstaller(this)
     private val transferKeepalive = TransferKeepaliveBridge(this)
     private val deepLinkHandler = DeepLinkHandler()
     private var storageChannel: MethodChannel? = null
     private var qrCameraChannel: MethodChannel? = null
     private var installedExpirationNotifier: (() -> Unit)? = null
-    private lateinit var qrCameraHandler: QrCameraHandler
+    private val qrCameraHandler: QrCameraHandler
 
-    private val createDocumentLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-            safHandler.completeCreateDocumentPicker(res.resultCode, res.data?.data)
-        }
-    private val openDocumentTreeLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-            safHandler.completeOpenDocumentTreePicker(res.resultCode, res.data?.data)
-        }
+    private val createDocumentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        safHandler.completeCreateDocumentPicker(res.resultCode, res.data?.data)
+    }
+    private val openDocumentTreeLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        safHandler.completeOpenDocumentTreePicker(res.resultCode, res.data?.data)
+    }
+    private val manageUnknownSourcesLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { apkInstaller.completeManageUnknownAppSources() }
     private val cameraPermLauncher: ActivityResultLauncher<String> =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { qrCameraHandler.onPermissionResult(it) }
     private val qrPreviewLauncher = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { qrCameraHandler.onBitmapResult(it) }
@@ -45,6 +45,7 @@ class MainActivity : FlutterFragmentActivity() {
         qrCameraChannel = MethodChannel(messenger, QrCameraHandler.CHANNEL).also { it.setMethodCallHandler(qrCameraHandler::handleMethodCall) }
         deepLinkHandler.attach(messenger, intent)
         TransferForegroundService.expirationNotifier = { dispatchBackgroundTransferExpiring() }.also { installedExpirationNotifier = it }
+        apkInstaller.attachChannel(storageChannel)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -72,6 +73,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        apkInstaller.cleanupOnEngineDetach()
         storageChannel?.setMethodCallHandler(null); storageChannel = null
         qrCameraChannel?.setMethodCallHandler(null); qrCameraChannel = null
         deepLinkHandler.detach()
@@ -84,6 +86,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        apkInstaller.close()
         storageChannel?.setMethodCallHandler(null); storageChannel = null
         qrCameraChannel?.setMethodCallHandler(null); qrCameraChannel = null
         deepLinkHandler.detach()
@@ -116,7 +119,7 @@ class MainActivity : FlutterFragmentActivity() {
             "openDocumentReadStream" -> safHandler.openDocumentReadStream(call, result)
             "readDocumentStreamChunk" -> safHandler.readDocumentStreamChunk(call, result)
             "closeDocumentReadStream" -> safHandler.closeDocumentReadStream(call, result)
-            else -> result.notImplemented()
+            else -> if (!apkInstaller.handleMethodCall(call, result, manageUnknownSourcesLauncher::launch)) result.notImplemented()
         }
     }
 

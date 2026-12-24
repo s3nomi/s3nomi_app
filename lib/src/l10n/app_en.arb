@@ -4452,5 +4452,39 @@
   "initialProfileSealSkipButton": "Continue Without Saving (RAM-Only)",
   "@initialProfileSealSkipButton": {
     "description": "Secondary opt-out button letting users skip saving .s3nomi-profile.v3 and continue in ephemeral RAM-only mode."
+  },
+  "installVerifiedApkUpdateButton": "Download & Install Verified APK",
+  "@installVerifiedApkUpdateButton": {
+    "description": "Primary action button inside the Android Software Updates card that downloads, verifies, and launches the staged APK update."
+  },
+  "installingVerifiedApkUpdateButton": "Verifying & Staging APK…",
+  "@installingVerifiedApkUpdateButton": {
+    "description": "In-progress button label shown while downloading, verifying 2-of-2 signatures, and staging the Android APK update."
+  },
+  "apkUpdatePermissionRequiredNotice": "Enable \"Install unknown apps\" for s3nomi in Android Settings to install verified updates in place.",
+  "@apkUpdatePermissionRequiredNotice": {
+    "description": "Guidance banner displayed when Android package installation permission is not yet granted for in-place verified APK updates."
+  },
+  "apkUpdatePromptLaunchedNotice": "Verified update {version} staged. Confirm the Android system prompt to finish updating.",
+  "@apkUpdatePromptLaunchedNotice": {
+    "description": "Status notice displayed after a verified Android APK update is staged and handed off to the system package installer prompt.",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "apkUpdateInstallCancelledNotice": "Android update installation was cancelled.",
+  "@apkUpdateInstallCancelledNotice": {
+    "description": "Status notice displayed when the user cancels the Android system package update confirmation dialog."
+  },
+  "apkUpdateInstallFailedBanner": "Android update installer failed: {details}",
+  "@apkUpdateInstallFailedBanner": {
+    "description": "Error banner displayed when staging or installing an Android APK update fails, including redacted diagnostic details.",
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
   }
 }

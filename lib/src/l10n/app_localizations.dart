@@ -4914,6 +4914,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Continue Without Saving (RAM-Only)'**
   String get initialProfileSealSkipButton;
+
+  /// Primary action button inside the Android Software Updates card that downloads, verifies, and launches the staged APK update.
+  ///
+  /// In en, this message translates to:
+  /// **'Download & Install Verified APK'**
+  String get installVerifiedApkUpdateButton;
+
+  /// In-progress button label shown while downloading, verifying 2-of-2 signatures, and staging the Android APK update.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying & Staging APK…'**
+  String get installingVerifiedApkUpdateButton;
+
+  /// Guidance banner displayed when Android package installation permission is not yet granted for in-place verified APK updates.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable \"Install unknown apps\" for s3nomi in Android Settings to install verified updates in place.'**
+  String get apkUpdatePermissionRequiredNotice;
+
+  /// Status notice displayed after a verified Android APK update is staged and handed off to the system package installer prompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified update {version} staged. Confirm the Android system prompt to finish updating.'**
+  String apkUpdatePromptLaunchedNotice(String version);
+
+  /// Status notice displayed when the user cancels the Android system package update confirmation dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Android update installation was cancelled.'**
+  String get apkUpdateInstallCancelledNotice;
+
+  /// Error banner displayed when staging or installing an Android APK update fails, including redacted diagnostic details.
+  ///
+  /// In en, this message translates to:
+  /// **'Android update installer failed: {details}'**
+  String apkUpdateInstallFailedBanner(String details);
 }
 
 class _AppLocalizationsDelegate

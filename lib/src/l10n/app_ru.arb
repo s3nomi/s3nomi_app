@@ -788,5 +788,11 @@
   "initialProfileSealPromptTitle": "Сохраните зашифрованный локальный профиль перед продолжением",
   "initialProfileSealPromptDescription": "Задайте локальную парольную фразу, чтобы запечатать импортированные учётные данные в .s3nomi-profile.v3 на этом устройстве и не потерять их при закрытии s3nomi.",
   "initialProfileSealConfirmButton": "Запечатать профиль и продолжить",
-  "initialProfileSealSkipButton": "Продолжить без сохранения (только ОЗУ)"
+  "initialProfileSealSkipButton": "Продолжить без сохранения (только ОЗУ)",
+  "installVerifiedApkUpdateButton": "Скачать и установить проверенный APK",
+  "installingVerifiedApkUpdateButton": "Проверка и подготовка APK…",
+  "apkUpdatePermissionRequiredNotice": "Включите «Установка неизвестных приложений» для s3nomi в настройках Android, чтобы устанавливать проверенные обновления.",
+  "apkUpdatePromptLaunchedNotice": "Проверенное обновление {version} подготовлено. Подтвердите системный запрос Android для завершения обновления.",
+  "apkUpdateInstallCancelledNotice": "Установка обновления Android была отменена.",
+  "apkUpdateInstallFailedBanner": "Сбой установщика обновлений Android: {details}"
 }

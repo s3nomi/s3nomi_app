@@ -3123,4 +3123,29 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get initialProfileSealSkipButton =>
       'المتابعة دون حفظ (في الذاكرة فقط)';
+
+  @override
+  String get installVerifiedApkUpdateButton =>
+      'تنزيل وتثبيت APK المُتحقَّق منه';
+
+  @override
+  String get installingVerifiedApkUpdateButton =>
+      'جارٍ التحقّق من APK وتجهيزه…';
+
+  @override
+  String get apkUpdatePermissionRequiredNotice =>
+      'فعِّل خيار \"تثبيت التطبيقات غير المعروفة\" لتطبيق s3nomi في إعدادات Android لتثبيت التحديثات المُتحقَّق منها مباشرةً.';
+
+  @override
+  String apkUpdatePromptLaunchedNotice(String version) {
+    return 'تم تجهيز التحديث المُتحقَّق منه $version. أكِّد نافذة نظام Android لإكمال التحديث.';
+  }
+
+  @override
+  String get apkUpdateInstallCancelledNotice => 'تم إلغاء تثبيت تحديث Android.';
+
+  @override
+  String apkUpdateInstallFailedBanner(String details) {
+    return 'فشل مثبّت تحديثات Android: $details';
+  }
 }

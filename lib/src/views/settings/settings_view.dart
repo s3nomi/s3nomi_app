@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, visibleForTesting;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
@@ -44,6 +45,13 @@ class SettingsView extends StatefulWidget {
   static Future<UpdateCheckReport> Function(S3NomiSession session)?
   debugCheckForUpdatesOverride;
 
+  @visibleForTesting
+  static Future<StagedApkUpdateReport> Function(
+    S3NomiSession session,
+    String stagingDir,
+  )?
+  debugDownloadAndStageApkOverride;
+
   const SettingsView({
     super.key,
     required this.session,
@@ -84,9 +92,32 @@ class _SettingsViewState extends State<SettingsView> {
   UpdateCheckReport? _updateCheckReport;
   String? _updateCheckError;
   bool _isCheckingForUpdates = false;
+  bool _isInstallingApkUpdate = false;
+  String? _apkUpdateStatusMessage;
+  bool _apkUpdateStatusIsError = false;
+  VoidCallback? _unsubscribeApkInstallStatus;
   FocusNode? _previousFocusNode;
   late SettingsCategory _selectedCategory;
   final ScrollController _bodyScrollController = ScrollController();
+
+  static final RegExp _androidPrivatePathPattern = RegExp(
+    r"""/(?:data/(?:user(?:/\d+)?|user_de(?:/\d+)?|data)|storage/emulated/\d+)/[^\s"')\]]+""",
+  );
+
+  static String _redactApkInstallerDiagnostic(String? raw) {
+    final input = (raw ?? '').trim();
+    if (input.isEmpty) return 'unknown';
+    var cleaned = AppDiagnosticLogger.instance.redact(input);
+    cleaned = cleaned
+        .replaceAll(_androidPrivatePathPattern, '<app-private-path>')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return 'unknown';
+    if (cleaned.length > 240) {
+      cleaned = '${cleaned.substring(0, 240).trimRight()}…';
+    }
+    return cleaned;
+  }
 
   @override
   void initState() {
@@ -94,9 +125,51 @@ class _SettingsViewState extends State<SettingsView> {
     _selectedCategory = widget.initialCategory;
     _previousFocusNode =
         widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
+    _unsubscribeApkInstallStatus =
+        AndroidSafBridge.registerApkInstallStatusListener(
+          _handleApkInstallStatusEvent,
+        );
     _syncFromSession();
     unawaited(_loadShareableUploadPreference());
     unawaited(_refreshGatewayTelemetry());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _unsubscribeApkInstallStatus =
+        AndroidSafBridge.registerApkInstallStatusListener(
+          _handleApkInstallStatusEvent,
+        );
+  }
+
+  void _handleApkInstallStatusEvent(ApkInstallStatusEvent event) {
+    if (!mounted || widget.session.isDisposed) return;
+    final l10n = context.l10n;
+    final String message;
+    final bool isError;
+    switch (event.status) {
+      case 'cancelled':
+        message = l10n.apkUpdateInstallCancelledNotice;
+        isError = false;
+      case 'failed':
+        message = l10n.apkUpdateInstallFailedBanner(
+          _redactApkInstallerDiagnostic(event.message),
+        );
+        isError = true;
+      case 'installed':
+        message = l10n.apkUpdatePromptLaunchedNotice(
+          _updateCheckReport?.latestVersion ?? '',
+        );
+        isError = false;
+      default:
+        return;
+    }
+    setState(() {
+      _apkUpdateStatusMessage = message;
+      _apkUpdateStatusIsError = isError;
+    });
+    AppAccessibility.announce(context, message);
   }
 
   Future<void> _loadShareableUploadPreference() async {
@@ -160,6 +233,9 @@ class _SettingsViewState extends State<SettingsView> {
     _updateCheckReport = null;
     _updateCheckError = null;
     _isCheckingForUpdates = false;
+    _isInstallingApkUpdate = false;
+    _apkUpdateStatusMessage = null;
+    _apkUpdateStatusIsError = false;
     if (isRustFfiReady) {
       try {
         _releaseAttestationInfo = compiledReleaseAttestationInfo();
@@ -326,6 +402,8 @@ class _SettingsViewState extends State<SettingsView> {
 
   @override
   void dispose() {
+    _unsubscribeApkInstallStatus?.call();
+    _unsubscribeApkInstallStatus = null;
     _customOobSeedsController.dispose();
     _bodyScrollController.dispose();
     final returnNode = widget.returnFocusNode;
@@ -891,11 +969,17 @@ class _SettingsViewState extends State<SettingsView> {
 
   Future<void> _handleCheckForUpdates() async {
     final targetSession = widget.session;
-    if (_isCheckingForUpdates || targetSession.isDisposed) return;
+    if (_isCheckingForUpdates ||
+        _isInstallingApkUpdate ||
+        targetSession.isDisposed) {
+      return;
+    }
     final opEpoch = _sessionEpoch;
     setState(() {
       _isCheckingForUpdates = true;
       _updateCheckError = null;
+      _apkUpdateStatusMessage = null;
+      _apkUpdateStatusIsError = false;
     });
     try {
       final overrideFn = SettingsView.debugCheckForUpdatesOverride;
@@ -948,6 +1032,162 @@ class _SettingsViewState extends State<SettingsView> {
       if (mounted && _sessionEpoch == opEpoch) {
         setState(() {
           _isCheckingForUpdates = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _handleInstallVerifiedApkUpdate() async {
+    final targetSession = widget.session;
+    if (_isInstallingApkUpdate ||
+        _isCheckingForUpdates ||
+        targetSession.isDisposed) {
+      return;
+    }
+    final opEpoch = _sessionEpoch;
+    setState(() {
+      _isInstallingApkUpdate = true;
+      _apkUpdateStatusMessage = null;
+      _apkUpdateStatusIsError = false;
+    });
+
+    int? keepaliveToken;
+    try {
+      var canInstall = await AndroidSafBridge.canRequestPackageInstalls();
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+      if (!canInstall) {
+        canInstall = await AndroidSafBridge.openManageUnknownAppSources();
+        if (!mounted ||
+            _sessionEpoch != opEpoch ||
+            !identical(widget.session, targetSession) ||
+            targetSession.isDisposed) {
+          return;
+        }
+      }
+      if (!canInstall) {
+        final notice = context.l10n.apkUpdatePermissionRequiredNotice;
+        setState(() {
+          _apkUpdateStatusMessage = notice;
+          _apkUpdateStatusIsError = false;
+        });
+        AppAccessibility.announce(context, notice);
+        return;
+      }
+
+      final stagingDir = await AndroidSafBridge.getApkUpdateStagingDir();
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+      if (stagingDir == null || stagingDir.trim().isEmpty) {
+        throw PlatformException(
+          code: 'staging_dir_unavailable',
+          message: 'Android APK update staging directory is unavailable.',
+        );
+      }
+
+      keepaliveToken = await AndroidSafBridge.beginBackgroundTransfer(
+        reason: 's3nomi-apk-update',
+      );
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+
+      final overrideFn = SettingsView.debugDownloadAndStageApkOverride;
+      final StagedApkUpdateReport staged;
+      if (overrideFn != null) {
+        staged = await overrideFn(targetSession, stagingDir.trim());
+      } else {
+        staged = await targetSession.downloadAndStageAndroidApkUpdate(
+          stagingRoot: stagingDir.trim(),
+        );
+      }
+      await AppPersistenceService.instance.persistUpdaterMaxSeenSeq(
+        seqOverride: staged.monotonicSeq,
+      );
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+
+      await AndroidSafBridge.installVerifiedStagedApk(
+        apkPath: staged.stagedApkPath,
+        expectedSize: staged.apkSize.toInt(),
+        expectedSha256Hex: staged.apkSha256Hex,
+      );
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+
+      final notice = context.l10n.apkUpdatePromptLaunchedNotice(staged.version);
+      setState(() {
+        _apkUpdateStatusMessage = notice;
+        _apkUpdateStatusIsError = false;
+      });
+      AppAccessibility.announce(context, notice);
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'apk_update_install',
+        stackTrace: st,
+      );
+      if (!mounted ||
+          _sessionEpoch != opEpoch ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+      final l10n = context.l10n;
+      final String formatted;
+      if (e is PlatformException) {
+        final rawMsg = e.message?.trim() ?? '';
+        final combined = rawMsg.isEmpty
+            ? e.code
+            : (rawMsg.contains(e.code) ? rawMsg : '${e.code}: $rawMsg');
+        formatted = l10n.apkUpdateInstallFailedBanner(
+          _redactApkInstallerDiagnostic(combined),
+        );
+      } else if (S3nomiErrorFormatter.codeOf(e) != null) {
+        formatted = S3nomiErrorFormatter.format(
+          e,
+          l10n,
+        ).replaceAll(_androidPrivatePathPattern, '<app-private-path>');
+      } else {
+        formatted = l10n.apkUpdateInstallFailedBanner(
+          _redactApkInstallerDiagnostic(S3nomiErrorFormatter.cleanMessage(e)),
+        );
+      }
+      setState(() {
+        _apkUpdateStatusMessage = formatted;
+        _apkUpdateStatusIsError = true;
+      });
+      AppAccessibility.announce(context, formatted);
+    } finally {
+      final tokenToRelease = keepaliveToken;
+      keepaliveToken = null;
+      if (tokenToRelease != null) {
+        await AndroidSafBridge.endBackgroundTransfer(tokenToRelease);
+      }
+      if (mounted &&
+          _sessionEpoch == opEpoch &&
+          identical(widget.session, targetSession)) {
+        setState(() {
+          _isInstallingApkUpdate = false;
         });
       }
     }
@@ -1158,6 +1398,11 @@ class _SettingsViewState extends State<SettingsView> {
       updateCheckError: _updateCheckError,
       isCheckingForUpdates: _isCheckingForUpdates,
       onCheckForUpdates: () => unawaited(_handleCheckForUpdates()),
+      onInstallVerifiedApkUpdate: () =>
+          unawaited(_handleInstallVerifiedApkUpdate()),
+      isInstallingApkUpdate: _isInstallingApkUpdate,
+      apkUpdateStatusMessage: _apkUpdateStatusMessage,
+      apkUpdateStatusIsError: _apkUpdateStatusIsError,
       categoryFilter: categoryFilter,
     );
   }

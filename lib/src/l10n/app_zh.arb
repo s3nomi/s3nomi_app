@@ -788,5 +788,11 @@
   "initialProfileSealPromptTitle": "继续前保存加密本地配置文件",
   "initialProfileSealPromptDescription": "设置本地解锁口令，将导入的凭据封装到此设备上的 .s3nomi-profile.v3 中，防止关闭 s3nomi 后凭据丢失。",
   "initialProfileSealConfirmButton": "封装本地配置文件并继续",
-  "initialProfileSealSkipButton": "不保存并继续（仅内存）"
+  "initialProfileSealSkipButton": "不保存并继续（仅内存）",
+  "installVerifiedApkUpdateButton": "下载并安装已验证 APK",
+  "installingVerifiedApkUpdateButton": "正在验证并暂存 APK…",
+  "apkUpdatePermissionRequiredNotice": "请在 Android 设置中为 s3nomi 开启“安装未知应用”，以便就地安装已验证的更新。",
+  "apkUpdatePromptLaunchedNotice": "已验证更新 {version} 已就绪，请在 Android 系统提示中确认以完成更新。",
+  "apkUpdateInstallCancelledNotice": "Android 更新安装已取消。",
+  "apkUpdateInstallFailedBanner": "Android 更新安装程序失败：{details}"
 }

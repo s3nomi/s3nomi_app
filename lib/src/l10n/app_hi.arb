@@ -788,5 +788,11 @@
   "initialProfileSealPromptTitle": "आगे बढ़ने से पहले एन्क्रिप्टेड स्थानीय प्रोफ़ाइल सहेजें",
   "initialProfileSealPromptDescription": "अपने आयात किए गए क्रेडेंशियल को इस डिवाइस पर .s3nomi-profile.v3 में सील करने के लिए एक स्थानीय अनलॉक पासफ़्रेज़ सेट करें ताकि s3nomi बंद करने पर वे मिट न जाएँ।",
   "initialProfileSealConfirmButton": "स्थानीय प्रोफ़ाइल सील करें और आगे बढ़ें",
-  "initialProfileSealSkipButton": "बिना सहेजे जारी रखें (केवल RAM)"
+  "initialProfileSealSkipButton": "बिना सहेजे जारी रखें (केवल RAM)",
+  "installVerifiedApkUpdateButton": "सत्यापित APK डाउनलोड और इंस्टॉल करें",
+  "installingVerifiedApkUpdateButton": "APK सत्यापित और तैयार किया जा रहा है…",
+  "apkUpdatePermissionRequiredNotice": "सत्यापित अपडेट सीधे इंस्टॉल करने के लिए Android सेटिंग्स में s3nomi के लिए \"अज्ञात ऐप्स इंस्टॉल करें\" सक्षम करें।",
+  "apkUpdatePromptLaunchedNotice": "सत्यापित अपडेट {version} तैयार है। अपडेट पूरा करने के लिए Android सिस्टम प्रॉम्प्ट की पुष्टि करें।",
+  "apkUpdateInstallCancelledNotice": "Android अपडेट इंस्टॉलेशन रद्द कर दिया गया।",
+  "apkUpdateInstallFailedBanner": "Android अपडेट इंस्टॉलर विफल रहा: {details}"
 }

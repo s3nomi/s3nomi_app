@@ -788,5 +788,11 @@
   "initialProfileSealPromptTitle": "احفظ الملف المحلي المشفّر قبل المتابعة",
   "initialProfileSealPromptDescription": "عيّن عبارة فتح محلية لختم بيانات الاعتماد المستوردة في .s3nomi-profile.v3 على هذا الجهاز حتى لا تُمحى عند إغلاق s3nomi.",
   "initialProfileSealConfirmButton": "ختم الملف المحلي والمتابعة",
-  "initialProfileSealSkipButton": "المتابعة دون حفظ (في الذاكرة فقط)"
+  "initialProfileSealSkipButton": "المتابعة دون حفظ (في الذاكرة فقط)",
+  "installVerifiedApkUpdateButton": "تنزيل وتثبيت APK المُتحقَّق منه",
+  "installingVerifiedApkUpdateButton": "جارٍ التحقّق من APK وتجهيزه…",
+  "apkUpdatePermissionRequiredNotice": "فعِّل خيار \"تثبيت التطبيقات غير المعروفة\" لتطبيق s3nomi في إعدادات Android لتثبيت التحديثات المُتحقَّق منها مباشرةً.",
+  "apkUpdatePromptLaunchedNotice": "تم تجهيز التحديث المُتحقَّق منه {version}. أكِّد نافذة نظام Android لإكمال التحديث.",
+  "apkUpdateInstallCancelledNotice": "تم إلغاء تثبيت تحديث Android.",
+  "apkUpdateInstallFailedBanner": "فشل مثبّت تحديثات Android: {details}"
 }

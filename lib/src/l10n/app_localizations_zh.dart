@@ -2949,4 +2949,27 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get initialProfileSealSkipButton => '不保存并继续（仅内存）';
+
+  @override
+  String get installVerifiedApkUpdateButton => '下载并安装已验证 APK';
+
+  @override
+  String get installingVerifiedApkUpdateButton => '正在验证并暂存 APK…';
+
+  @override
+  String get apkUpdatePermissionRequiredNotice =>
+      '请在 Android 设置中为 s3nomi 开启“安装未知应用”，以便就地安装已验证的更新。';
+
+  @override
+  String apkUpdatePromptLaunchedNotice(String version) {
+    return '已验证更新 $version 已就绪，请在 Android 系统提示中确认以完成更新。';
+  }
+
+  @override
+  String get apkUpdateInstallCancelledNotice => 'Android 更新安装已取消。';
+
+  @override
+  String apkUpdateInstallFailedBanner(String details) {
+    return 'Android 更新安装程序失败：$details';
+  }
 }

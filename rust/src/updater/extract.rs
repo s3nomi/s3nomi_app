@@ -48,7 +48,7 @@ pub const MAX_ARCHIVE_PATH_COMPONENTS: usize = 32;
 /// Maximum extra decompressed bytes permitted for tar headers/padding beyond `MAX_UPDATE_EXTRACTED_BYTES`.
 const MAX_TAR_STREAM_OVERHEAD_BYTES: u64 = 4 * 1024 * 1024;
 
-const IO_COPY_CHUNK_BYTES: usize = 64 * 1024;
+pub(super) const IO_COPY_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Supported pure-Rust update archive and standalone binary formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,17 +75,17 @@ pub struct StagedUpdateBundle {
     pub inner_binary_blake3_hex: Option<String>,
 }
 
-struct DirCleanupGuard {
+pub(super) struct DirCleanupGuard {
     dir: PathBuf,
     armed: bool,
 }
 
 impl DirCleanupGuard {
-    fn new(dir: PathBuf) -> Self {
+    pub(super) fn new(dir: PathBuf) -> Self {
         Self { dir, armed: true }
     }
 
-    fn disarm(&mut self) {
+    pub(super) fn disarm(&mut self) {
         self.armed = false;
     }
 }
@@ -511,7 +511,7 @@ fn verify_private_dir_ownership_and_perms(
 /// Flushes `AtomicPartFile` via `sync_all()` and obtains a read-only `File` handle bound strictly
 /// to the SAME verified inode (`(dev, ino)` on Unix via `/proc/self/fd`, or 128-bit `FileIdInfo`
 /// with exclusive `share_mode(0)` reopen on Windows after closing the write handle).
-fn sync_and_open_verified_read_same_inode(
+pub(super) fn sync_and_open_verified_read_same_inode(
     part: &mut AtomicPartFile,
     max_bytes: u64,
 ) -> Result<std::fs::File, S3nomiError> {
@@ -648,7 +648,7 @@ fn sync_and_open_verified_read_same_inode(
     }
 }
 
-fn verify_archive_fd_digests(
+pub(super) fn verify_archive_fd_digests(
     file: &mut std::fs::File,
     target: &ReleaseTargetEntry,
 ) -> Result<(), S3nomiError> {

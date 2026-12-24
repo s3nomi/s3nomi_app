@@ -1,10 +1,11 @@
 use super::*;
 use crate::api::client::config::{
     compiled_release_attestation_info, export_persisted_updater_max_seq,
-    restore_persisted_updater_max_seq, ConnectionConfig, UpdateWitnessDisposition,
+    restore_persisted_updater_max_seq, ConnectionConfig, StagedApkUpdateReport,
+    UpdateWitnessDisposition,
 };
 use crate::api::client::session::S3nomiSession;
-use crate::errors::S3nomiErrorCode;
+use crate::errors::{S3nomiError, S3nomiErrorCode};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes};
@@ -1286,6 +1287,917 @@ fn rejects_dmg_and_apk_installer_artifacts_from_desktop_self_extraction() {
                 .code,
             S3nomiErrorCode::UpdateArchiveTampered,
             "expected desktop extractor format rejection for {filename}"
+        );
+    }
+}
+
+fn build_sample_apk_bytes(extra_dex_payload: &[u8]) -> Vec<u8> {
+    build_sample_zip(&[
+        (
+            "AndroidManifest.xml",
+            b"\x03\x00\x08\x00mock-binary-android-manifest-com.s3nomi.app",
+            0o644,
+        ),
+        ("classes.dex", extra_dex_payload, 0o644),
+    ])
+}
+
+#[test]
+fn resolves_universal_android_apk_across_all_android_abi_targets_and_rejects_abi_mismatch() {
+    let apk_bytes = build_sample_apk_bytes(b"dex\n035\0universal");
+    let legacy_arm64_universal = digest_target_entry(
+        "s3nomi-app-1.0.4-android-universal.apk",
+        &apk_bytes,
+        None,
+        None,
+    );
+    let mut legacy_targets = BTreeMap::new();
+    legacy_targets.insert(
+        TARGET_ANDROID_ARM64.to_string(),
+        legacy_arm64_universal.clone(),
+    );
+
+    for android_abi in [
+        TARGET_ANDROID_ARM64,
+        TARGET_ANDROID_ARMV7,
+        TARGET_ANDROID_X86_64,
+        "android-x86",
+        "android-other",
+    ] {
+        let (resolved_key, resolved_entry) =
+            resolve_manifest_target_for_key(&legacy_targets, android_abi)
+                .expect("universal APK under android-arm64 must resolve for all Android ABIs");
+        assert_eq!(resolved_key, TARGET_ANDROID_ARM64);
+        assert_eq!(resolved_entry, &legacy_arm64_universal);
+    }
+    assert!(resolve_manifest_target_for_key(&legacy_targets, "linux-aarch64").is_none());
+    assert!(resolve_manifest_target_for_key(&legacy_targets, "ios-arm64").is_none());
+
+    // Prefer android-universal over android-arm64 fallback, and prefer exact ABI key first.
+    let explicit_universal = digest_target_entry(
+        "S3NOMI-APP-1.0.4-ANDROID-UNIVERSAL.APK",
+        &apk_bytes,
+        None,
+        None,
+    );
+    let explicit_armv7 =
+        digest_target_entry("s3nomi-app-1.0.4-android-armv7.apk", &apk_bytes, None, None);
+    let mut layered_targets = legacy_targets.clone();
+    layered_targets.insert(
+        TARGET_ANDROID_UNIVERSAL.to_string(),
+        explicit_universal.clone(),
+    );
+    layered_targets.insert(TARGET_ANDROID_ARMV7.to_string(), explicit_armv7.clone());
+
+    let (armv7_key, armv7_entry) =
+        resolve_manifest_target_for_key(&layered_targets, TARGET_ANDROID_ARMV7)
+            .expect("exact android-armv7 match");
+    assert_eq!(armv7_key, TARGET_ANDROID_ARMV7);
+    assert_eq!(armv7_entry, &explicit_armv7);
+
+    let (x86_key, x86_entry) =
+        resolve_manifest_target_for_key(&layered_targets, TARGET_ANDROID_X86_64)
+            .expect("fallback to android-universal");
+    assert_eq!(x86_key, TARGET_ANDROID_UNIVERSAL);
+    assert_eq!(x86_entry, &explicit_universal);
+
+    // An arm64-only APK (not ending in -android-universal.apk) must NOT match armv7 or x86_64.
+    let arm64_only =
+        digest_target_entry("s3nomi-app-1.0.4-android-arm64.apk", &apk_bytes, None, None);
+    let mut arm64_only_targets = BTreeMap::new();
+    arm64_only_targets.insert(TARGET_ANDROID_ARM64.to_string(), arm64_only);
+    assert!(resolve_manifest_target_for_key(&arm64_only_targets, TARGET_ANDROID_ARM64).is_some());
+    assert!(resolve_manifest_target_for_key(&arm64_only_targets, TARGET_ANDROID_ARMV7).is_none());
+    assert!(resolve_manifest_target_for_key(&arm64_only_targets, TARGET_ANDROID_X86_64).is_none());
+
+    // Wire check: check_for_app_updates_for_target_with_transport returns the device's own
+    // target_key alongside the resolved universal target_entry.
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let issued = 1_750_000_000u64;
+    let unsigned = build_sample_unsigned_manifest(
+        COMPILED_MONOTONIC_SEQ + 1,
+        COMPILED_MONOTONIC_SEQ,
+        issued,
+        issued + 30 * 86_400,
+        TARGET_ANDROID_ARM64,
+        legacy_arm64_universal.clone(),
+    );
+    let (_, raw_manifest, _) =
+        sign_release_manifest_v1(unsigned, &ed_seed, &ml_sk).expect("sign universal apk manifest");
+
+    for device_target in [
+        TARGET_ANDROID_ARMV7,
+        TARGET_ANDROID_X86_64,
+        "android-x86",
+        "android-other",
+    ] {
+        let outcome = check_for_app_updates_for_target_with_transport(
+            "https://releases.s3nomi.net/latest.json",
+            device_target,
+            &root,
+            0,
+            issued + 30,
+            true,
+            false,
+            |_| Ok(raw_manifest.clone()),
+            |_| unreachable!("privacy proxy skips witness"),
+        )
+        .expect("update check succeeds for Android ABI");
+        assert_eq!(outcome.target_key, device_target);
+        assert_eq!(outcome.target_entry.as_ref(), Some(&legacy_arm64_universal));
+    }
+}
+
+#[test]
+fn stages_verified_apk_with_owner_only_permissions_and_sweeps_stale_bundles_skipping_symlinks() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let staging_root = unique_test_staging_dir("apk_stage_and_sweep");
+
+    let apk_v1 = build_sample_apk_bytes(b"dex\n035\0apk-v1");
+    let entry_v1 = digest_target_entry(
+        "s3nomi-app-1.0.4-android-universal.apk",
+        &apk_v1,
+        None,
+        None,
+    );
+    let (_, raw_v1, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            COMPILED_MONOTONIC_SEQ + 1,
+            COMPILED_MONOTONIC_SEQ,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_ANDROID_ARM64,
+            entry_v1.clone(),
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign v1");
+    let verified_v1 =
+        verify_release_manifest_bytes_with_root(&raw_v1, &root, 0, 1_750_000_100, true)
+            .expect("verify v1");
+
+    let staged_v1 =
+        stage_verified_apk_update_bytes(&apk_v1, &verified_v1, TARGET_ANDROID_ARMV7, &staging_root)
+            .expect("stage verified universal APK for armv7");
+    assert_eq!(staged_v1.target_key, TARGET_ANDROID_ARMV7);
+    assert_eq!(staged_v1.filename, "s3nomi-app-1.0.4-android-universal.apk");
+    assert_eq!(staged_v1.apk_size, apk_v1.len() as u64);
+    assert_eq!(staged_v1.apk_sha256_hex, entry_v1.sha256);
+    assert_eq!(staged_v1.apk_blake3_hex, entry_v1.blake3);
+    assert!(staged_v1
+        .staging_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.starts_with("apk_seq_")));
+    assert_eq!(
+        std::fs::read(&staged_v1.apk_path).expect("read staged v1 apk"),
+        apk_v1
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let bundle_mode = std::fs::symlink_metadata(&staged_v1.staging_dir)
+            .expect("stat bundle dir")
+            .mode()
+            & 0o777;
+        assert_eq!(bundle_mode, 0o700);
+        let apk_mode = std::fs::symlink_metadata(&staged_v1.apk_path)
+            .expect("stat staged apk")
+            .mode()
+            & 0o777;
+        assert_eq!(apk_mode, 0o600, "staged APK must remain 0600, never 0755");
+    }
+
+    // Plant a non-APK desktop bundle directory and (on Unix) a symlink named apk_seq_0_trap
+    // pointing to an external directory so sweep must preserve both while removing staged_v1.
+    let desktop_bundle_dir = staging_root.join("seq_99_desktop_preserve");
+    std::fs::create_dir_all(&desktop_bundle_dir).expect("create desktop dir");
+    std::fs::write(desktop_bundle_dir.join("marker.txt"), b"preserve").expect("write marker");
+
+    let external_victim_dir = unique_test_staging_dir("apk_sweep_symlink_target");
+    std::fs::create_dir_all(&external_victim_dir).expect("create external victim dir");
+    let victim_file = external_victim_dir.join("must_survive.txt");
+    std::fs::write(&victim_file, b"untouched").expect("write victim file");
+    #[cfg(unix)]
+    {
+        let symlink_trap = staging_root.join("apk_seq_0_symlink_trap");
+        std::os::unix::fs::symlink(&external_victim_dir, &symlink_trap).expect("create symlink");
+    }
+
+    let apk_v2 = build_sample_apk_bytes(b"dex\n035\0apk-v2-newer");
+    let entry_v2 = digest_target_entry(
+        "s3nomi-app-1.0.5-android-universal.apk",
+        &apk_v2,
+        None,
+        None,
+    );
+    let (_, raw_v2, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            COMPILED_MONOTONIC_SEQ + 2,
+            COMPILED_MONOTONIC_SEQ,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_ANDROID_ARM64,
+            entry_v2,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign v2");
+    let verified_v2 =
+        verify_release_manifest_bytes_with_root(&raw_v2, &root, 0, 1_750_000_100, true)
+            .expect("verify v2");
+
+    let staged_v2 = stage_verified_apk_update_bytes(
+        &apk_v2,
+        &verified_v2,
+        TARGET_ANDROID_X86_64,
+        &staging_root,
+    )
+    .expect("stage verified universal APK v2");
+    assert!(
+        !staged_v1.staging_dir.exists(),
+        "stale apk_seq_* dir must be swept"
+    );
+    assert!(staged_v2.apk_path.exists(), "newly staged APK must exist");
+    assert!(
+        desktop_bundle_dir.join("marker.txt").exists(),
+        "non-apk seq_* dir must remain untouched"
+    );
+    assert_eq!(
+        std::fs::read(&victim_file).expect("victim file must survive symlink trap"),
+        b"untouched"
+    );
+
+    let _ = std::fs::remove_dir_all(&staging_root);
+    let _ = std::fs::remove_dir_all(&external_victim_dir);
+}
+
+#[test]
+fn rejects_apk_staging_on_rollback_digest_tamper_non_zip_missing_manifest_or_cancellation() {
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let staging_root = unique_test_staging_dir("apk_tamper_and_cancel");
+    let valid_apk = build_sample_apk_bytes(b"dex\n035\0authentic");
+    let valid_entry = digest_target_entry(
+        "s3nomi-app-1.0.4-android-universal.apk",
+        &valid_apk,
+        None,
+        None,
+    );
+
+    // 1. Rollback: monotonic_seq == COMPILED_MONOTONIC_SEQ must be rejected.
+    let (_, raw_same_seq, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            COMPILED_MONOTONIC_SEQ,
+            COMPILED_MONOTONIC_SEQ,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_ANDROID_ARM64,
+            valid_entry.clone(),
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign same seq");
+    let passive_same_seq =
+        verify_release_manifest_bytes_with_root(&raw_same_seq, &root, 0, 1_750_000_100, false)
+            .expect("passive verify");
+    assert_eq!(
+        stage_verified_apk_update_bytes(
+            &valid_apk,
+            &passive_same_seq,
+            TARGET_ANDROID_ARM64,
+            &staging_root,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateRollbackRejected
+    );
+
+    // Signed newer manifest for tamper / missing-target / cancel checks.
+    let (_, raw_newer, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            COMPILED_MONOTONIC_SEQ + 1,
+            COMPILED_MONOTONIC_SEQ,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_ANDROID_ARM64,
+            valid_entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign newer");
+    let verified_newer =
+        verify_release_manifest_bytes_with_root(&raw_newer, &root, 0, 1_750_000_100, true)
+            .expect("verify newer");
+
+    // 2. Missing target fails with NotFound.
+    assert_eq!(
+        stage_verified_apk_update_bytes(&valid_apk, &verified_newer, "ios-arm64", &staging_root)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::NotFound
+    );
+
+    // 3. Corrupted byte, truncated stream, and oversized stream fail with UpdateArchiveTampered
+    // and leave zero orphan apk_seq_* directories behind.
+    let mut flipped = valid_apk.clone();
+    flipped[10] ^= 0x55;
+    let mut oversized = valid_apk.clone();
+    oversized.push(0xAA);
+    for bad_payload in [
+        flipped.as_slice(),
+        &valid_apk[..valid_apk.len() - 1],
+        oversized.as_slice(),
+    ] {
+        assert_eq!(
+            stage_verified_apk_update_bytes(
+                bad_payload,
+                &verified_newer,
+                TARGET_ANDROID_ARM64,
+                &staging_root,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateArchiveTampered
+        );
+    }
+    assert_eq!(sweep_stale_staged_apk_bundles(&staging_root), 0);
+
+    // 4. Cancellation flag aborts staging with Cancelled and cleans up temporary directory.
+    let cancel_flag = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(
+        stage_verified_apk_update_from_reader(
+            std::io::Cursor::new(&valid_apk),
+            &verified_newer,
+            TARGET_ANDROID_ARM64,
+            &staging_root,
+            Some(&cancel_flag),
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::Cancelled
+    );
+    assert_eq!(sweep_stale_staged_apk_bundles(&staging_root), 0);
+
+    // 5. Valid digest over non-ZIP bytes signed as .apk must fail closed.
+    let raw_non_zip = b"not-a-zip-archive-even-if-signed";
+    let non_zip_entry = digest_target_entry(
+        "s3nomi-app-1.0.5-android-universal.apk",
+        raw_non_zip,
+        None,
+        None,
+    );
+    let (_, raw_non_zip_manifest, _) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            COMPILED_MONOTONIC_SEQ + 2,
+            COMPILED_MONOTONIC_SEQ,
+            1_750_000_000,
+            1_750_000_000 + 30 * 86_400,
+            TARGET_ANDROID_ARM64,
+            non_zip_entry,
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign non-zip");
+    let verified_non_zip = verify_release_manifest_bytes_with_root(
+        &raw_non_zip_manifest,
+        &root,
+        0,
+        1_750_000_100,
+        true,
+    )
+    .expect("verify non-zip manifest");
+    assert_eq!(
+        stage_verified_apk_update_bytes(
+            raw_non_zip,
+            &verified_non_zip,
+            TARGET_ANDROID_ARM64,
+            &staging_root,
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // 6. Valid ZIP archive missing AndroidManifest.xml (or having AndroidManifest.xml/ as a dir)
+    // must fail closed with UpdateArchiveTampered.
+    let zip_without_manifest = build_sample_zip(&[("classes.dex", b"dex\n035\0only", 0o644)]);
+    let mut dir_manifest_buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut dir_manifest_buf);
+        zw.add_directory("AndroidManifest.xml/", SimpleFileOptions::default())
+            .expect("add dir");
+        zw.start_file("classes.dex", SimpleFileOptions::default())
+            .expect("start classes.dex");
+        zw.write_all(b"dex\n035\0dir-spoof").expect("write dex");
+        zw.finish().expect("finish zip");
+    }
+    let zip_with_dir_manifest = dir_manifest_buf.into_inner();
+
+    for (idx, bad_zip) in [zip_without_manifest, zip_with_dir_manifest]
+        .into_iter()
+        .enumerate()
+    {
+        let bad_zip_entry = digest_target_entry(
+            "s3nomi-app-1.0.6-android-universal.apk",
+            &bad_zip,
+            None,
+            None,
+        );
+        let (_, raw_bad_zip_manifest, _) = sign_release_manifest_v1(
+            build_sample_unsigned_manifest(
+                COMPILED_MONOTONIC_SEQ + 3 + (idx as u64),
+                COMPILED_MONOTONIC_SEQ,
+                1_750_000_000,
+                1_750_000_000 + 30 * 86_400,
+                TARGET_ANDROID_ARM64,
+                bad_zip_entry,
+            ),
+            &ed_seed,
+            &ml_sk,
+        )
+        .expect("sign bad zip manifest");
+        let verified_bad_zip = verify_release_manifest_bytes_with_root(
+            &raw_bad_zip_manifest,
+            &root,
+            0,
+            1_750_000_100,
+            true,
+        )
+        .expect("verify bad zip manifest");
+        assert_eq!(
+            stage_verified_apk_update_bytes(
+                &bad_zip,
+                &verified_bad_zip,
+                TARGET_ANDROID_ARM64,
+                &staging_root,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateArchiveTampered
+        );
+    }
+
+    // 7. Non-.apk filename or multi-component filename on Android target fails closed.
+    for bad_fname in [
+        "s3nomi-app-1.0.4-android-universal.zip",
+        "nested/s3nomi-app-1.0.4-android-universal.apk",
+    ] {
+        let mut mutated = verified_newer.clone();
+        mutated
+            .manifest
+            .targets
+            .get_mut(TARGET_ANDROID_ARM64)
+            .expect("target")
+            .filename = bad_fname.to_string();
+        assert_eq!(
+            stage_verified_apk_update_bytes(
+                &valid_apk,
+                &mutated,
+                TARGET_ANDROID_ARM64,
+                &staging_root,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateArchiveTampered
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&staging_root);
+}
+
+#[test]
+fn validates_apk_download_url_origin_binding_and_blocks_ssrf_and_cross_origin_filenames() {
+    assert_eq!(
+        resolve_release_artifact_download_url(
+            "https://releases.s3nomi.net/latest.json",
+            "s3nomi-app-1.0.4-android-universal.apk",
+        )
+        .expect("root manifest URL join"),
+        "https://releases.s3nomi.net/s3nomi-app-1.0.4-android-universal.apk"
+    );
+    assert_eq!(
+        resolve_release_artifact_download_url(
+            "https://releases.s3nomi.net/v1/stable/release-manifest.v1.json",
+            "s3nomi-app-1.0.4-android-universal.apk",
+        )
+        .expect("nested manifest URL join"),
+        "https://releases.s3nomi.net/v1/stable/s3nomi-app-1.0.4-android-universal.apk"
+    );
+    assert_eq!(
+        resolve_release_artifact_download_url(
+            "http://127.0.0.1:18080/releases/latest.json",
+            "s3nomi-app-1.0.4-android-universal.apk",
+        )
+        .expect("loopback manifest URL join"),
+        "http://127.0.0.1:18080/releases/s3nomi-app-1.0.4-android-universal.apk"
+    );
+
+    // Unsafe manifest URLs fail closed before joining.
+    assert_eq!(
+        resolve_release_artifact_download_url(
+            "http://releases.s3nomi.net/latest.json",
+            "s3nomi-app-1.0.4-android-universal.apk",
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::InsecureEndpoint
+    );
+    assert_eq!(
+        resolve_release_artifact_download_url(
+            "http://169.254.169.254/latest.json",
+            "s3nomi-app-1.0.4-android-universal.apk",
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::InvalidEndpoint
+    );
+
+    // Unsafe, non-.apk, traversal, protocol-relative, cross-origin, or query/fragment filenames fail closed.
+    for bad_filename in [
+        "",
+        ".",
+        "..",
+        "../s3nomi-app-1.0.4-android-universal.apk",
+        "sub/s3nomi-app-1.0.4-android-universal.apk",
+        "//evil.example.com/s3nomi.apk",
+        "https://evil.example.com/s3nomi.apk",
+        "s3nomi-app-1.0.4-linux-x86_64.AppImage",
+        "s3nomi-app-1.0.4.apk?redirect=https://evil.example.com",
+        "s3nomi-app-1.0.4.apk#frag",
+        "s3nomi%2f..%2fevil.apk",
+        "s3nomi app.apk",
+    ] {
+        assert_eq!(
+            resolve_release_artifact_download_url(
+                "https://releases.s3nomi.net/latest.json",
+                bad_filename,
+            )
+            .unwrap_err()
+            .code,
+            S3nomiErrorCode::UpdateArchiveTampered,
+            "expected filename hygiene rejection for '{bad_filename}'"
+        );
+    }
+}
+
+#[test]
+fn downloads_and_stages_verified_apk_with_witness_and_enforces_rollback_witness_and_http_guards() {
+    let _lock = PERSISTED_SEQ_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    reset_persisted_updater_max_seq_for_test(0);
+
+    let (root, ed_seed, ml_sk) = generate_test_root_keys();
+    let staging_root = unique_test_staging_dir("apk_download_pipeline");
+    let apk_bytes = build_sample_apk_bytes(b"dex\n035\0authenticated-http-stream");
+    let apk_filename = "s3nomi-app-1.0.4-android-universal.apk";
+    let apk_entry = digest_target_entry(apk_filename, &apk_bytes, None, None);
+
+    let seq = COMPILED_MONOTONIC_SEQ + 2;
+    let issued = 1_750_000_000u64;
+    let (_, raw_manifest, manifest_b3) = sign_release_manifest_v1(
+        build_sample_unsigned_manifest(
+            seq,
+            COMPILED_MONOTONIC_SEQ,
+            issued,
+            issued + 30 * 86_400,
+            TARGET_ANDROID_ARM64,
+            apk_entry.clone(),
+        ),
+        &ed_seed,
+        &ml_sk,
+    )
+    .expect("sign manifest");
+    let valid_witness_bytes =
+        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, seq, manifest_b3)
+            .expect("mint witness");
+    let valid_pointer =
+        ant_protocol::pointer::Pointer::from_bytes(&valid_witness_bytes).expect("parse pointer");
+
+    // 1. Happy path over real loopback HTTP .apk streaming + 2-of-2 manifest + P2P witness.
+    let apk_listener = TcpListener::bind("127.0.0.1:0").expect("bind apk server");
+    let apk_port = apk_listener.local_addr().expect("addr").port();
+    let served_apk = apk_bytes.clone();
+    let apk_server_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = apk_listener.accept() {
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let req_text = String::from_utf8_lossy(&req_buf);
+            assert!(
+                req_text.starts_with("GET /releases/s3nomi-app-1.0.4-android-universal.apk "),
+                "unexpected request path: {req_text}"
+            );
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                served_apk.len()
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(&served_apk);
+        }
+    });
+
+    let manifest_url = format!("http://127.0.0.1:{apk_port}/releases/latest.json");
+    let outcome = download_and_stage_verified_android_apk_update_with_transport(
+        &manifest_url,
+        TARGET_ANDROID_ARMV7,
+        &staging_root,
+        &root,
+        COMPILED_MONOTONIC_SEQ + 1,
+        issued + 60,
+        false,
+        true,
+        None,
+        |_| Ok(raw_manifest.clone()),
+        |_| UpdateWitnessFetchResult::Pointer(valid_pointer.clone()),
+        |artifact_url, target| open_verified_apk_http_stream(artifact_url, target, None),
+    )
+    .expect("authenticated APK download + witness + staging must succeed");
+    let _ = apk_server_thread.join();
+
+    assert_eq!(outcome.witness_disposition, WitnessDisposition::VerifiedP2p);
+    assert_eq!(
+        std::fs::read(&outcome.staged.apk_path).expect("read staged apk"),
+        apk_bytes
+    );
+    let report: StagedApkUpdateReport = outcome.into();
+    assert_eq!(report.monotonic_seq, seq);
+    assert_eq!(report.target_key, TARGET_ANDROID_ARMV7);
+    assert_eq!(report.filename, apk_filename);
+    assert_eq!(report.apk_size, apk_bytes.len() as u64);
+    assert_eq!(report.apk_sha256_hex, apk_entry.sha256);
+    assert_eq!(report.apk_blake3_hex, apk_entry.blake3);
+    assert_eq!(
+        report.witness_disposition,
+        UpdateWitnessDisposition::VerifiedP2p
+    );
+
+    // 2. Rollback against persisted_max_seen_seq fails closed BEFORE opening APK stream.
+    let rollback_err = download_and_stage_verified_android_apk_update_with_transport(
+        &manifest_url,
+        TARGET_ANDROID_ARMV7,
+        &staging_root,
+        &root,
+        seq + 1,
+        issued + 60,
+        false,
+        false,
+        None,
+        |_| Ok(raw_manifest.clone()),
+        |_| unreachable!("manifest rollback must fail before witness fetch"),
+        |_, _| -> Result<std::io::Cursor<Vec<u8>>, S3nomiError> {
+            unreachable!("manifest rollback must fail before APK stream")
+        },
+    )
+    .unwrap_err();
+    assert_eq!(rollback_err.code, S3nomiErrorCode::UpdateRollbackRejected);
+
+    // 3. P2P witness advertising higher monotonic_seq (freeze/rollback) or mismatched BLAKE3
+    // (CDN equivocation) fails closed before opening APK stream.
+    let newer_witness_bytes =
+        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, seq + 1, manifest_b3)
+            .expect("mint newer witness");
+    let newer_pointer =
+        ant_protocol::pointer::Pointer::from_bytes(&newer_witness_bytes).expect("parse");
+    assert_eq!(
+        download_and_stage_verified_android_apk_update_with_transport(
+            &manifest_url,
+            TARGET_ANDROID_ARMV7,
+            &staging_root,
+            &root,
+            0,
+            issued + 60,
+            false,
+            false,
+            None,
+            |_| Ok(raw_manifest.clone()),
+            |_| UpdateWitnessFetchResult::Pointer(newer_pointer),
+            |_, _| -> Result<std::io::Cursor<Vec<u8>>, S3nomiError> {
+                unreachable!("P2P rollback must fail before APK download")
+            },
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateRollbackRejected
+    );
+
+    let equiv_witness_bytes =
+        mint_autonomi_release_pointer_witness(&ml_sk, &root.ml_dsa_65_pubkey, seq, [0xEE; 32])
+            .expect("mint equivocating witness");
+    let equiv_pointer =
+        ant_protocol::pointer::Pointer::from_bytes(&equiv_witness_bytes).expect("parse");
+    assert_eq!(
+        download_and_stage_verified_android_apk_update_with_transport(
+            &manifest_url,
+            TARGET_ANDROID_ARMV7,
+            &staging_root,
+            &root,
+            0,
+            issued + 60,
+            false,
+            false,
+            None,
+            |_| Ok(raw_manifest.clone()),
+            |_| UpdateWitnessFetchResult::Pointer(equiv_pointer),
+            |_, _| -> Result<std::io::Cursor<Vec<u8>>, S3nomiError> {
+                unreachable!("witness equivocation must fail before APK download")
+            },
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateWitnessMismatch
+    );
+
+    // 4. HTTP 302 redirect, HTTP 503 error (with diagnostic redaction), and mismatched
+    // Content-Length on the .apk GET must each fail closed.
+    let apk_redirect_listener = TcpListener::bind("127.0.0.1:0").expect("bind 302");
+    let apk_redirect_port = apk_redirect_listener.local_addr().expect("addr").port();
+    let t_302 = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = apk_redirect_listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/pwn.apk\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    assert_eq!(
+        download_and_stage_verified_android_apk_update_with_transport(
+            &format!("http://127.0.0.1:{apk_redirect_port}/latest.json"),
+            TARGET_ANDROID_ARM64,
+            &staging_root,
+            &root,
+            0,
+            issued + 60,
+            true,
+            false,
+            None,
+            |_| Ok(raw_manifest.clone()),
+            |_| unreachable!(),
+            |artifact_url, target| open_verified_apk_http_stream(artifact_url, target, None),
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::InvalidEndpoint
+    );
+    let _ = t_302.join();
+
+    let apk_503_listener = TcpListener::bind("127.0.0.1:0").expect("bind 503");
+    let apk_503_port = apk_503_listener.local_addr().expect("addr").port();
+    let t_503 = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = apk_503_listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = "mirror unavailable Authorization: Bearer super-secret-mirror-token";
+            let resp = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    let err_503 = download_and_stage_verified_android_apk_update_with_transport(
+        &format!("http://127.0.0.1:{apk_503_port}/latest.json"),
+        TARGET_ANDROID_ARM64,
+        &staging_root,
+        &root,
+        0,
+        issued + 60,
+        true,
+        false,
+        None,
+        |_| Ok(raw_manifest.clone()),
+        |_| unreachable!(),
+        |artifact_url, target| open_verified_apk_http_stream(artifact_url, target, None),
+    )
+    .unwrap_err();
+    let _ = t_503.join();
+    assert_eq!(err_503.code, S3nomiErrorCode::StreamInterrupted);
+    assert!(
+        !err_503.message.contains("super-secret-mirror-token"),
+        "diagnostic redaction failed: {}",
+        err_503.message
+    );
+
+    let apk_bad_len_listener = TcpListener::bind("127.0.0.1:0").expect("bind bad len");
+    let apk_bad_len_port = apk_bad_len_listener.local_addr().expect("addr").port();
+    let t_bad_len = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = apk_bad_len_listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPK\x03\x04",
+            );
+        }
+    });
+    assert_eq!(
+        download_and_stage_verified_android_apk_update_with_transport(
+            &format!("http://127.0.0.1:{apk_bad_len_port}/latest.json"),
+            TARGET_ANDROID_ARM64,
+            &staging_root,
+            &root,
+            0,
+            issued + 60,
+            true,
+            false,
+            None,
+            |_| Ok(raw_manifest.clone()),
+            |_| unreachable!(),
+            |artifact_url, target| open_verified_apk_http_stream(artifact_url, target, None),
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+    let _ = t_bad_len.join();
+
+    // 5. Thin FRB S3nomiSession::download_and_stage_android_apk_update facade guards.
+    let session = S3nomiSession::new(ConnectionConfig::default_config());
+    assert_eq!(
+        session
+            .download_and_stage_android_apk_update("   ".to_string(), None)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::FilesystemSecurity
+    );
+
+    let session_manifest_listener = TcpListener::bind("127.0.0.1:0").expect("bind session mock");
+    let session_manifest_port = session_manifest_listener.local_addr().expect("addr").port();
+    let t_session = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = session_manifest_listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                raw_manifest.len()
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(&raw_manifest);
+        }
+    });
+    assert_eq!(
+        session
+            .download_and_stage_android_apk_update(
+                staging_root.to_string_lossy().to_string(),
+                Some(format!(
+                    "http://127.0.0.1:{session_manifest_port}/latest.json"
+                )),
+            )
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateSignatureInvalid
+    );
+    let _ = t_session.join();
+
+    reset_persisted_updater_max_seq_for_test(0);
+    let _ = std::fs::remove_dir_all(&staging_root);
+}
+
+#[test]
+fn evaluates_store_build_env_flag_with_case_insensitive_falsy_parity() {
+    for falsy in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("\t\n"),
+        Some("0"),
+        Some(" 0 "),
+        Some("false"),
+        Some("False"),
+        Some("FALSE"),
+        Some(" false "),
+        Some("no"),
+        Some("No"),
+        Some("NO"),
+        Some("off"),
+        Some("Off"),
+        Some("OFF"),
+    ] {
+        assert!(
+            !is_store_build_env_value(falsy),
+            "expected falsy S3NOMI_STORE_BUILD={falsy:?} to return false"
+        );
+    }
+
+    for truthy in [
+        Some("1"),
+        Some(" 1 "),
+        Some("true"),
+        Some("True"),
+        Some("TRUE"),
+        Some("yes"),
+        Some("on"),
+        Some("play"),
+        Some("google-play"),
+    ] {
+        assert!(
+            is_store_build_env_value(truthy),
+            "expected truthy S3NOMI_STORE_BUILD={truthy:?} to return true"
         );
     }
 }

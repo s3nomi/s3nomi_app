@@ -427,6 +427,38 @@ impl From<crate::updater::UpdateCheckOutcome> for UpdateCheckReport {
     }
 }
 
+/// Verified staged Android `.apk` package summary returned by
+/// `S3nomiSession::download_and_stage_android_apk_update`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StagedApkUpdateReport {
+    pub version: String,
+    pub monotonic_seq: u64,
+    pub target_key: String,
+    pub filename: String,
+    pub staged_apk_path: String,
+    pub apk_size: u64,
+    pub apk_sha256_hex: String,
+    pub apk_blake3_hex: String,
+    pub witness_disposition: UpdateWitnessDisposition,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<crate::updater::DownloadedAndroidApkOutcome> for StagedApkUpdateReport {
+    fn from(outcome: crate::updater::DownloadedAndroidApkOutcome) -> Self {
+        Self {
+            version: outcome.staged.version,
+            monotonic_seq: outcome.staged.monotonic_seq,
+            target_key: outcome.staged.target_key,
+            filename: outcome.staged.filename,
+            staged_apk_path: outcome.staged.apk_path.to_string_lossy().to_string(),
+            apk_size: outcome.staged.apk_size,
+            apk_sha256_hex: outcome.staged.apk_sha256_hex,
+            apk_blake3_hex: outcome.staged.apk_blake3_hex,
+            witness_disposition: outcome.witness_disposition.into(),
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 static WASM_PERSISTED_UPDATER_MAX_SEQ: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
@@ -437,8 +469,8 @@ pub fn compiled_release_attestation_info() -> ReleaseAttestationInfo {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let root = crate::updater::RELEASE_ROOT_PUBKEY;
-        let updater_supported =
-            !cfg!(target_os = "ios") && option_env!("S3NOMI_STORE_BUILD").is_none();
+        let updater_supported = !cfg!(target_os = "ios")
+            && !crate::updater::is_store_build_env_value(option_env!("S3NOMI_STORE_BUILD"));
         ReleaseAttestationInfo {
             updater_supported,
             compiled_version: crate::updater::COMPILED_APP_VERSION.to_string(),

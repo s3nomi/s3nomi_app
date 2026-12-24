@@ -661,6 +661,12 @@ abstract final class AppKeys {
     'banner_update_manifest_stale_warning',
   );
   static const Key bannerUpdateCheckError = Key('banner_update_check_error');
+  static const Key btnInstallVerifiedApkUpdate = Key(
+    'btn_install_verified_apk_update',
+  );
+  static const Key bannerApkUpdateInstallStatus = Key(
+    'banner_apk_update_install_status',
+  );
 
   // 3-Way Keyless Onboarding, SLOT4-SAS4-PIN4 Pairing & Path SIV (`33.2`)
   static const Key cardKeylessOnboarding = Key('card_keyless_onboarding');

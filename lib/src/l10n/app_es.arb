@@ -788,5 +788,11 @@
   "initialProfileSealPromptTitle": "Guardar perfil local cifrado antes de continuar",
   "initialProfileSealPromptDescription": "Define una frase de desbloqueo local para sellar tus credenciales importadas en .s3nomi-profile.v3 en este dispositivo y evitar que se borren al cerrar s3nomi.",
   "initialProfileSealConfirmButton": "Sellar perfil local y continuar",
-  "initialProfileSealSkipButton": "Continuar sin guardar (solo RAM)"
+  "initialProfileSealSkipButton": "Continuar sin guardar (solo RAM)",
+  "installVerifiedApkUpdateButton": "Descargar e instalar APK verificado",
+  "installingVerifiedApkUpdateButton": "Verificando y preparando APK…",
+  "apkUpdatePermissionRequiredNotice": "Activa \"Instalar aplicaciones desconocidas\" para s3nomi en Ajustes de Android para instalar actualizaciones verificadas directamente.",
+  "apkUpdatePromptLaunchedNotice": "Actualización verificada {version} preparada. Confirma el aviso del sistema Android para finalizar la actualización.",
+  "apkUpdateInstallCancelledNotice": "Se canceló la instalación de la actualización en Android.",
+  "apkUpdateInstallFailedBanner": "Error del instalador de actualizaciones de Android: {details}"
 }

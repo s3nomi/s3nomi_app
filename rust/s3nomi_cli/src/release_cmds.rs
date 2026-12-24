@@ -1499,13 +1499,26 @@ fn infer_target_key_from_archive_name(name: &str) -> Option<&'static str> {
         }
     } else if lower.contains("android") {
         if is_apk || is_archive {
-            Some("android-arm64")
+            if lower.contains("armv7") || lower.contains("armeabi-v7a") {
+                Some("android-armv7")
+            } else if lower.contains("x86_64") {
+                Some("android-x86_64")
+            } else {
+                Some("android-arm64")
+            }
         } else {
             None
         }
     } else {
         None
     }
+}
+
+fn is_universal_android_apk_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("s3nomi-app-")
+        && lower.ends_with("-android-universal.apk")
+        && lower.len() > "s3nomi-app--android-universal.apk".len()
 }
 
 fn collect_targets_from_artifacts_dir(
@@ -1528,7 +1541,7 @@ fn collect_targets_from_artifacts_dir(
         };
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             continue;
-        }
+        };
         let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -1537,6 +1550,7 @@ fn collect_targets_from_artifacts_dir(
     paths.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut targets: BTreeMap<String, ReleaseTargetEntry> = BTreeMap::new();
+    let mut universal_android_entry: Option<ReleaseTargetEntry> = None;
     for (fname, path) in paths {
         if let Some(tkey) = infer_target_key_from_archive_name(&fname) {
             if let Some(existing) = targets.get(tkey) {
@@ -1545,21 +1559,60 @@ fn collect_targets_from_artifacts_dir(
                     existing.filename, fname
                 )));
             }
+            let is_universal_apk = is_universal_android_apk_filename(&fname);
+            if is_universal_apk {
+                if let Some(ref prev_uni) = universal_android_entry {
+                    return Err(S3nomiError::update_signature_invalid(format!(
+                        "Duplicate universal Android APK artifacts: '{}' and '{}'",
+                        prev_uni.filename, fname
+                    )));
+                }
+            }
             let (size, sha256, b3) = hash_verified_file(&path, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
-            targets.insert(
-                tkey.to_string(),
-                ReleaseTargetEntry {
-                    filename: fname,
-                    sha256,
-                    blake3: hex::encode(b3),
-                    size,
-                    inner_binary_rel_path: None,
-                    inner_binary_blake3: None,
-                },
-            );
+            let entry = ReleaseTargetEntry {
+                filename: fname,
+                sha256,
+                blake3: hex::encode(b3),
+                size,
+                inner_binary_rel_path: None,
+                inner_binary_blake3: None,
+            };
+            if is_universal_apk {
+                universal_android_entry = Some(entry.clone());
+            }
+            targets.insert(tkey.to_string(), entry);
+        }
+    }
+    if let Some(uni_entry) = universal_android_entry {
+        for abi_key in ["android-armv7", "android-x86_64"] {
+            targets
+                .entry(abi_key.to_string())
+                .or_insert_with(|| uni_entry.clone());
         }
     }
     Ok(targets)
+}
+
+fn build_deduplicated_sha256sums_body(
+    manifest_bytes: &[u8],
+    targets: &BTreeMap<String, ReleaseTargetEntry>,
+    extra_sha_filenames: &[(String, String)],
+) -> String {
+    let mut seen_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    let manifest_sha = hex::encode(Sha256::digest(manifest_bytes));
+    seen_pairs.insert((manifest_sha, "release-manifest.v1.json".to_string()));
+    for entry in targets.values() {
+        seen_pairs.insert((entry.sha256.clone(), entry.filename.clone()));
+    }
+    for (sha, filename) in extra_sha_filenames {
+        seen_pairs.insert((sha.clone(), filename.clone()));
+    }
+    let mut sums_lines: Vec<String> = seen_pairs
+        .into_iter()
+        .map(|(sha, filename)| format!("{sha}  {filename}"))
+        .collect();
+    sums_lines.sort();
+    format!("{}\n", sums_lines.join("\n"))
 }
 
 fn parse_target_spec(spec: &str) -> Result<(String, ReleaseTargetEntry, PathBuf), S3nomiError> {
@@ -1820,17 +1873,8 @@ pub fn cmd_sign_release(
     write_atomic_file_with_mode(&verified_out_dir, &latest_path, &manifest_bytes, 0o644)?;
     write_atomic_file_with_mode(&verified_out_dir, &witness_path, &witness_bytes, 0o644)?;
 
-    let mut sums_lines: Vec<String> = Vec::new();
-    let manifest_sha = hex::encode(Sha256::digest(&manifest_bytes));
-    sums_lines.push(format!("{manifest_sha}  release-manifest.v1.json"));
-    let mut seen_filenames = BTreeSet::new();
-    for entry in signed.targets.values() {
-        if seen_filenames.insert(entry.filename.clone()) {
-            sums_lines.push(format!("{}  {}", entry.sha256, entry.filename));
-        }
-    }
-
     let mut shared_lib_sig_paths: Vec<String> = Vec::new();
+    let mut shared_lib_sha_entries: Vec<(String, String)> = Vec::new();
     let mut seen_shared_lib_names: BTreeSet<String> = BTreeSet::new();
     for lib_path in shared_libs {
         let lib_name = lib_path
@@ -1857,12 +1901,15 @@ pub fn cmd_sign_release(
         })?;
         let sig_path = verified_out_dir.join(format!("{lib_name}.sig"));
         write_atomic_file_with_mode(&verified_out_dir, &sig_path, &sig_json, 0o644)?;
-        sums_lines.push(format!("{lib_sha}  {lib_name}"));
+        shared_lib_sha_entries.push((lib_sha, lib_name.to_string()));
         shared_lib_sig_paths.push(scrub(&sig_path.display().to_string()));
     }
 
-    sums_lines.sort();
-    let sums_body = format!("{}\n", sums_lines.join("\n"));
+    let sums_body = build_deduplicated_sha256sums_body(
+        &manifest_bytes,
+        &signed.targets,
+        &shared_lib_sha_entries,
+    );
     write_atomic_file_with_mode(
         &verified_out_dir,
         &sha256sums_path,
@@ -2592,5 +2639,99 @@ mod release_target_inference_tests {
         assert_eq!(normalize_release_version("vNext"), "vNext");
         assert_eq!(normalize_release_version("v"), "v");
         assert_eq!(normalize_release_version("  "), "");
+    }
+
+    #[test]
+    fn populates_all_three_android_abi_targets_and_deduplicates_sha256sums_for_universal_apk() {
+        let dir = unique_temp_dir("universal_apk_multi_abi");
+        let apk_filename = "s3nomi-app-1.0.4-android-universal.apk";
+        std::fs::write(dir.join(apk_filename), b"universal-apk-payload").expect("write apk");
+        std::fs::write(
+            dir.join("s3nomi-app-1.0.4-linux-x86_64.AppImage"),
+            b"linux-appimage-payload",
+        )
+        .expect("write appimage");
+
+        let targets = collect_targets_from_artifacts_dir(&dir).expect("collect targets");
+        let arm64 = targets.get("android-arm64").expect("android-arm64 entry");
+        let armv7 = targets.get("android-armv7").expect("android-armv7 entry");
+        let x86_64 = targets.get("android-x86_64").expect("android-x86_64 entry");
+        assert_eq!(arm64.filename, apk_filename);
+        assert_eq!(arm64, armv7);
+        assert_eq!(arm64, x86_64);
+
+        let sums = build_deduplicated_sha256sums_body(
+            b"{\"schema\":\"s3nomi-release-v1\"}",
+            &targets,
+            &[],
+        );
+        let apk_occurrences = sums
+            .lines()
+            .filter(|line| line.ends_with(apk_filename))
+            .count();
+        assert_eq!(
+            apk_occurrences, 1,
+            "universal APK must appear exactly once in SHA256SUMS, got:\n{sums}"
+        );
+        assert_eq!(sums.lines().count(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserves_explicit_abi_specific_android_apks_and_rejects_duplicate_universal_apks() {
+        // Explicit ABI-specific APKs sorting both before ('armv7') and after ('x86_64')
+        // 'universal' must keep their own entries without colliding with the universal fallback.
+        let dir = unique_temp_dir("explicit_abi_override");
+        std::fs::write(
+            dir.join("s3nomi-app-1.0.4-android-universal.apk"),
+            b"universal-apk-bytes",
+        )
+        .expect("write universal");
+        std::fs::write(
+            dir.join("s3nomi-app-1.0.4-android-x86_64.apk"),
+            b"x86_64-specific-apk-bytes",
+        )
+        .expect("write x86_64 apk");
+
+        let targets = collect_targets_from_artifacts_dir(&dir).expect("collect with override");
+        assert_eq!(
+            targets["android-arm64"].filename,
+            "s3nomi-app-1.0.4-android-universal.apk"
+        );
+        assert_eq!(
+            targets["android-armv7"].filename,
+            "s3nomi-app-1.0.4-android-universal.apk"
+        );
+        assert_eq!(
+            targets["android-x86_64"].filename,
+            "s3nomi-app-1.0.4-android-x86_64.apk"
+        );
+        assert_ne!(
+            targets["android-arm64"].blake3,
+            targets["android-x86_64"].blake3
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Duplicate universal APKs must still fail closed.
+        let dup_dir = unique_temp_dir("dup_universal_apks");
+        std::fs::write(
+            dup_dir.join("s3nomi-app-1.0.4-android-universal.apk"),
+            b"universal-v1",
+        )
+        .expect("write universal 1");
+        std::fs::write(
+            dup_dir.join("s3nomi-app-1.0.5-android-universal.apk"),
+            b"universal-v2",
+        )
+        .expect("write universal 2");
+        let err = collect_targets_from_artifacts_dir(&dup_dir)
+            .expect_err("duplicate universal APKs must fail closed");
+        assert!(
+            err.message.contains("Duplicate"),
+            "unexpected duplicate universal APK error: {}",
+            err.message
+        );
+        let _ = std::fs::remove_dir_all(&dup_dir);
     }
 }

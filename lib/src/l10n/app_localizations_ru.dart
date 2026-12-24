@@ -3166,4 +3166,29 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get initialProfileSealSkipButton =>
       'Продолжить без сохранения (только ОЗУ)';
+
+  @override
+  String get installVerifiedApkUpdateButton =>
+      'Скачать и установить проверенный APK';
+
+  @override
+  String get installingVerifiedApkUpdateButton => 'Проверка и подготовка APK…';
+
+  @override
+  String get apkUpdatePermissionRequiredNotice =>
+      'Включите «Установка неизвестных приложений» для s3nomi в настройках Android, чтобы устанавливать проверенные обновления.';
+
+  @override
+  String apkUpdatePromptLaunchedNotice(String version) {
+    return 'Проверенное обновление $version подготовлено. Подтвердите системный запрос Android для завершения обновления.';
+  }
+
+  @override
+  String get apkUpdateInstallCancelledNotice =>
+      'Установка обновления Android была отменена.';
+
+  @override
+  String apkUpdateInstallFailedBanner(String details) {
+    return 'Сбой установщика обновлений Android: $details';
+  }
 }

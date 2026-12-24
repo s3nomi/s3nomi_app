@@ -311,6 +311,15 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Returns the session's 256-bit vault encryption key derived once in Rust and cached.
   U8Array32 deriveVaultKey();
 
+  /// Re-fetches and verifies the 2-of-2 (`Ed25519 + FIPS 204 ML-DSA-65`) signed release
+  /// manifest, cross-verifies the Autonomi `ML-DSA-65` `Pointer` witness over QUIC unless
+  /// `privacy_proxy_read` is enabled, and downloads + stages the verified `0600` Android `.apk`
+  /// inside `staging_root` with zero path re-open TOCTOU.
+  Future<StagedApkUpdateReport> downloadAndStageAndroidApkUpdate({
+    required String stagingRoot,
+    String? manifestUrlOverride,
+  });
+
   Future<String> downloadObjectToDownloadsFolder({
     required String key,
     String? bucket,

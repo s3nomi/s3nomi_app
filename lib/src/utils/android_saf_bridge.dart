@@ -67,6 +67,27 @@ class AndroidSafConflictCheck {
   });
 }
 
+class ApkInstallLaunchOutcome {
+  final String status;
+  final int? sessionId;
+
+  const ApkInstallLaunchOutcome({required this.status, this.sessionId});
+}
+
+class ApkInstallStatusEvent {
+  final String status;
+  final int? sessionId;
+  final String? message;
+
+  const ApkInstallStatusEvent({
+    required this.status,
+    this.sessionId,
+    this.message,
+  });
+}
+
+typedef ApkInstallStatusListener = void Function(ApkInstallStatusEvent event);
+
 /// Native Android Storage Access Framework (SAF) & app-scoped storage bridge
 /// communicating with `com.s3nomi.app.MainActivity`.
 abstract final class AndroidSafBridge {
@@ -74,19 +95,27 @@ abstract final class AndroidSafBridge {
 
   static final Set<VoidCallback> _backgroundExpirationListeners =
       <VoidCallback>{};
+  static final Set<ApkInstallStatusListener> _apkInstallStatusListeners =
+      <ApkInstallStatusListener>{};
+  static bool _hasActiveChannelBinding = false;
 
   static bool get isAndroidPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   /// Idempotently (re-)binds the incoming method-call handler whenever at
-  /// least one expiration listener is active. There is deliberately NO
-  /// one-way "registered" latch: after an engine detach/reattach cycle the
-  /// platform-side handler binding is gone, so a latch would permanently
-  /// prevent `onBackgroundTransferExpiring` delivery (`32.11`).
+  /// least one expiration or APK install status listener is active. There is
+  /// deliberately NO one-way "registered" latch skipping re-binding: after an
+  /// engine detach/reattach cycle the platform-side handler binding is gone, so
+  /// a latch would permanently prevent incoming callback delivery (`32.11`).
   static void _syncIncomingMethodCallHandler() {
-    if (_backgroundExpirationListeners.isEmpty) {
-      channel.setMethodCallHandler(null);
-    } else {
+    if (_backgroundExpirationListeners.isEmpty &&
+        _apkInstallStatusListeners.isEmpty) {
+      if (isAndroidPlatform || _hasActiveChannelBinding) {
+        _hasActiveChannelBinding = false;
+        channel.setMethodCallHandler(null);
+      }
+    } else if (isAndroidPlatform) {
+      _hasActiveChannelBinding = true;
       channel.setMethodCallHandler(_handleIncomingMethodCall);
     }
   }
@@ -103,6 +132,35 @@ abstract final class AndroidSafBridge {
         }
       }
       return true;
+    }
+    if (call.method == 'onApkUpdateInstallStatus') {
+      final rawArgs = call.arguments;
+      if (rawArgs is Map) {
+        final status = (rawArgs['status'] as String?)?.trim() ?? '';
+        if (status.isNotEmpty) {
+          final sessionId = (rawArgs['sessionId'] as num?)?.toInt();
+          final rawMessage = rawArgs['message'] as String?;
+          final message = (rawMessage != null && rawMessage.trim().isNotEmpty)
+              ? rawMessage.trim()
+              : null;
+          final event = ApkInstallStatusEvent(
+            status: status,
+            sessionId: sessionId,
+            message: message,
+          );
+          for (final listener in List<ApkInstallStatusListener>.from(
+            _apkInstallStatusListeners,
+          )) {
+            try {
+              listener(event);
+            } catch (e) {
+              debugPrint('AndroidSafBridge APK install listener error: $e');
+            }
+          }
+          return true;
+        }
+      }
+      return false;
     }
     return null;
   }
@@ -126,9 +184,107 @@ abstract final class AndroidSafBridge {
 
   static void unregisterBackgroundExpirationListener(VoidCallback listener) {
     _backgroundExpirationListeners.remove(listener);
-    if (isAndroidPlatform && _backgroundExpirationListeners.isEmpty) {
-      channel.setMethodCallHandler(null);
+    _syncIncomingMethodCallHandler();
+  }
+
+  /// Registers a callback invoked when Android dispatches post-prompt
+  /// `onApkUpdateInstallStatus` events (`installed`, `cancelled`, `failed`)
+  /// from `ApkUpdateInstaller`. Coexists cleanly with
+  /// `onBackgroundTransferExpiring` on the shared `com.s3nomi.app/storage`
+  /// MethodChannel without clobbering either listener set.
+  static VoidCallback registerApkInstallStatusListener(
+    ApkInstallStatusListener listener,
+  ) {
+    _apkInstallStatusListeners.add(listener);
+    if (isAndroidPlatform) {
+      _syncIncomingMethodCallHandler();
     }
+    return () => unregisterApkInstallStatusListener(listener);
+  }
+
+  static void unregisterApkInstallStatusListener(
+    ApkInstallStatusListener listener,
+  ) {
+    _apkInstallStatusListeners.remove(listener);
+    _syncIncomingMethodCallHandler();
+  }
+
+  /// Returns Android's app-private `noBackupFilesDir/s3nomi_apk_updates`
+  /// directory created with `0700` permissions for verified APK staging.
+  static Future<String?> getApkUpdateStagingDir() async {
+    if (!isAndroidPlatform) return null;
+    try {
+      final dir = await channel.invokeMethod<String>('getApkUpdateStagingDir');
+      final trimmed = dir?.trim();
+      return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// Returns `true` when Android `PackageManager.canRequestPackageInstalls()`
+  /// allows this app to launch in-place sideloaded APK update sessions.
+  static Future<bool> canRequestPackageInstalls() async {
+    if (!isAndroidPlatform) return false;
+    try {
+      return await channel.invokeMethod<bool>('canRequestPackageInstalls') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Opens Android's app-scoped `ACTION_MANAGE_UNKNOWN_APP_SOURCES` settings
+  /// screen and resolves with the updated `canRequestPackageInstalls()` state.
+  static Future<bool> openManageUnknownAppSources() async {
+    if (!isAndroidPlatform) return false;
+    try {
+      return await channel.invokeMethod<bool>('openManageUnknownAppSources') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Streams a staged `.apk` verified against [expectedSize] and
+  /// [expectedSha256Hex] into an Android `PackageInstaller.Session` and
+  /// launches the system confirmation prompt. Lets `PlatformException`
+  /// propagate so UI callers can format and redact diagnostic details cleanly.
+  static Future<ApkInstallLaunchOutcome> installVerifiedStagedApk({
+    required String apkPath,
+    required int expectedSize,
+    required String expectedSha256Hex,
+  }) async {
+    if (!isAndroidPlatform) {
+      throw PlatformException(
+        code: 'unsupported_platform',
+        message: 'Android APK installer is only available on Android.',
+      );
+    }
+    final res = await channel.invokeMapMethod<Object?, Object?>(
+      'installVerifiedStagedApk',
+      <String, Object?>{
+        'apkPath': apkPath,
+        'expectedSize': expectedSize,
+        'expectedSha256Hex': expectedSha256Hex,
+      },
+    );
+    if (res == null) {
+      throw PlatformException(
+        code: 'install_failed',
+        message: 'Android APK installer returned an empty response.',
+      );
+    }
+    final status = (res['status'] as String?)?.trim() ?? '';
+    final sessionId = (res['sessionId'] as num?)?.toInt();
+    return ApkInstallLaunchOutcome(
+      status: status.isEmpty ? 'prompt_launched' : status,
+      sessionId: sessionId,
+    );
   }
 
   /// Queries Android's app-scoped writable Downloads directory at startup and registers

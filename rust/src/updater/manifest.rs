@@ -40,11 +40,29 @@ pub const RELEASE_MANIFEST_STALE_WARNING: &str =
 pub const TARGET_LINUX_X86_64: &str = "linux-x86_64";
 pub const TARGET_MACOS_UNIVERSAL: &str = "macos-universal";
 pub const TARGET_WINDOWS_X86_64: &str = "windows-x86_64";
+pub const TARGET_ANDROID_UNIVERSAL: &str = "android-universal";
 pub const TARGET_ANDROID_ARM64: &str = "android-arm64";
+pub const TARGET_ANDROID_ARMV7: &str = "android-armv7";
+pub const TARGET_ANDROID_X86_64: &str = "android-x86_64";
 pub const TARGET_CLI_LINUX_X86_64: &str = "s3nomi-cli-linux-x86_64";
 pub const TARGET_CLI_MACOS_UNIVERSAL: &str = "s3nomi-cli-macos-universal";
 pub const TARGET_CLI_WINDOWS_X86_64: &str = "s3nomi-cli-windows-x86_64";
 pub const TARGET_WEB_VAULT_WASM: &str = "web-vault-wasm";
+
+/// Evaluates `option_env!("S3NOMI_STORE_BUILD")`, returning `false` for `None` and trimmed ASCII
+/// case-insensitive `"" | "0" | "false" | "no" | "off"`, and `true` for any other non-empty value.
+pub(crate) fn is_store_build_env_value(raw: Option<&str>) -> bool {
+    let Some(val) = raw else {
+        return false;
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return false;
+    }
+    !(trimmed.eq_ignore_ascii_case("false")
+        || trimmed.eq_ignore_ascii_case("no")
+        || trimmed.eq_ignore_ascii_case("off"))
+}
 
 /// Returns the canonical release manifest target key for the current host OS/architecture.
 pub fn current_platform_target_key() -> &'static str {
@@ -105,11 +123,11 @@ pub fn current_platform_target_key() -> &'static str {
     }
     #[cfg(all(target_os = "android", target_arch = "x86_64"))]
     {
-        "android-x86_64"
+        TARGET_ANDROID_X86_64
     }
     #[cfg(all(target_os = "android", target_arch = "arm"))]
     {
-        "android-armv7"
+        TARGET_ANDROID_ARMV7
     }
     #[cfg(all(target_os = "android", target_arch = "x86"))]
     {
@@ -166,6 +184,51 @@ pub struct ReleaseTargetEntry {
     pub inner_binary_rel_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inner_binary_blake3: Option<String>,
+}
+
+/// Returns the canonical Android APK target key for the active host CPU architecture.
+pub fn current_android_apk_target_key() -> &'static str {
+    let host_key = current_platform_target_key();
+    if host_key.starts_with("android-") {
+        host_key
+    } else if cfg!(target_arch = "aarch64") {
+        TARGET_ANDROID_ARM64
+    } else if cfg!(target_arch = "x86_64") {
+        TARGET_ANDROID_X86_64
+    } else if cfg!(target_arch = "arm") {
+        TARGET_ANDROID_ARMV7
+    } else if cfg!(target_arch = "x86") {
+        "android-x86"
+    } else {
+        TARGET_ANDROID_UNIVERSAL
+    }
+}
+
+/// Resolves `target_key` in `targets`, returning an exact match first; otherwise, when
+/// `target_key` starts with `"android-"`, checks `"android-universal"` and then `"android-arm64"`
+/// and returns that fallback `(resolved_key, entry)` strictly when `entry.filename` ends
+/// (case-insensitively) with `"-android-universal.apk"`.
+pub fn resolve_manifest_target_for_key<'a>(
+    targets: &'a BTreeMap<String, ReleaseTargetEntry>,
+    target_key: &str,
+) -> Option<(String, &'a ReleaseTargetEntry)> {
+    if let Some((k, entry)) = targets.get_key_value(target_key) {
+        return Some((k.clone(), entry));
+    }
+    if target_key.starts_with("android-") {
+        for fallback_key in [TARGET_ANDROID_UNIVERSAL, TARGET_ANDROID_ARM64] {
+            if let Some((k, entry)) = targets.get_key_value(fallback_key) {
+                if entry
+                    .filename
+                    .to_ascii_lowercase()
+                    .ends_with("-android-universal.apk")
+                {
+                    return Some((k.clone(), entry));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Deployment surface ownership tag for dual-surface `s3nomi-cli audit-web` (`43.4`).

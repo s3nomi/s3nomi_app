@@ -3193,4 +3193,30 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get initialProfileSealSkipButton => 'Continuar sin guardar (solo RAM)';
+
+  @override
+  String get installVerifiedApkUpdateButton =>
+      'Descargar e instalar APK verificado';
+
+  @override
+  String get installingVerifiedApkUpdateButton =>
+      'Verificando y preparando APK…';
+
+  @override
+  String get apkUpdatePermissionRequiredNotice =>
+      'Activa \"Instalar aplicaciones desconocidas\" para s3nomi en Ajustes de Android para instalar actualizaciones verificadas directamente.';
+
+  @override
+  String apkUpdatePromptLaunchedNotice(String version) {
+    return 'Actualización verificada $version preparada. Confirma el aviso del sistema Android para finalizar la actualización.';
+  }
+
+  @override
+  String get apkUpdateInstallCancelledNotice =>
+      'Se canceló la instalación de la actualización en Android.';
+
+  @override
+  String apkUpdateInstallFailedBanner(String details) {
+    return 'Error del instalador de actualizaciones de Android: $details';
+  }
 }

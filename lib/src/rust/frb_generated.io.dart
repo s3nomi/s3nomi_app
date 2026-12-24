@@ -539,6 +539,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SignedAbortRequest dco_decode_signed_abort_request(dynamic raw);
 
   @protected
+  StagedApkUpdateReport dco_decode_staged_apk_update_report(dynamic raw);
+
+  @protected
   StartedPairingCodeInfo dco_decode_started_pairing_code_info(dynamic raw);
 
   @protected
@@ -1134,6 +1137,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SignedAbortRequest sse_decode_signed_abort_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StagedApkUpdateReport sse_decode_staged_apk_update_report(
     SseDeserializer deserializer,
   );
 
@@ -1874,6 +1882,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_signed_abort_request(
     SignedAbortRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_staged_apk_update_report(
+    StagedApkUpdateReport self,
     SseSerializer serializer,
   );
 

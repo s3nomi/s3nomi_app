@@ -14,8 +14,11 @@ use crate::s3_client::{
     select_shared_client_with_strict_pq_for_endpoint, S3HttpClient, DEFAULT_CONTROL_PLANE_TIMEOUT,
 };
 use crate::s3_utils::ensure_endpoint_secure_transport;
+use crate::updater::apk::{stage_verified_apk_update_from_reader, StagedAndroidApkUpdate};
+use crate::updater::extract::normalize_archive_relative_path;
 use crate::updater::manifest::{
-    canonical_release_manifest_preimage, current_platform_target_key, decode_fixed_lower_hex,
+    canonical_release_manifest_preimage, current_android_apk_target_key,
+    current_platform_target_key, decode_fixed_lower_hex, resolve_manifest_target_for_key,
     validate_unsigned_release_manifest, verify_2of2_preimage, ReleaseManifestV1, ReleaseRootPubkey,
     ReleaseTargetEntry, COMPILED_MONOTONIC_SEQ, ED25519_SIG_LEN, MAX_RELEASE_MANIFEST_JSON_BYTES,
     ML_DSA_65_PRIVKEY_LEN, ML_DSA_65_PUBKEY_LEN, ML_DSA_65_SIG_LEN, RELEASE_MANIFEST_SCHEMA_V1,
@@ -27,6 +30,7 @@ use ant_protocol::XorName;
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use fips204::ml_dsa_65;
 use fips204::traits::{SerDes, Signer};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -36,6 +40,9 @@ static PERSISTED_UPDATER_MAX_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Default bounded timeout for live Autonomi QUIC `Pointer` witness lookups (`10s`).
 pub const DEFAULT_WITNESS_QUIC_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default bounded transfer timeout for streaming Android `.apk` downloads (`300s`).
+pub const DEFAULT_APK_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Exports the highest verified release `monotonic_seq` observed by this device (`39.2`).
 pub fn export_persisted_updater_max_seq() -> u64 {
@@ -571,6 +578,37 @@ where
     FM: FnOnce(&str) -> Result<Vec<u8>, S3nomiError>,
     FW: FnOnce([u8; 32]) -> UpdateWitnessFetchResult,
 {
+    check_for_app_updates_for_target_with_transport(
+        manifest_url,
+        current_platform_target_key(),
+        root_pubkey,
+        persisted_max_seen_seq,
+        now_unix,
+        privacy_proxy_read,
+        require_p2p_witness,
+        fetch_manifest,
+        fetch_witness,
+    )
+}
+
+/// Checks for application updates for an explicit `platform_target_key` with injectable manifest
+/// and witness transports.
+#[allow(clippy::too_many_arguments)]
+pub fn check_for_app_updates_for_target_with_transport<FM, FW>(
+    manifest_url: &str,
+    platform_target_key: &str,
+    root_pubkey: &ReleaseRootPubkey,
+    persisted_max_seen_seq: u64,
+    now_unix: u64,
+    privacy_proxy_read: bool,
+    require_p2p_witness: bool,
+    fetch_manifest: FM,
+    fetch_witness: FW,
+) -> Result<UpdateCheckOutcome, S3nomiError>
+where
+    FM: FnOnce(&str) -> Result<Vec<u8>, S3nomiError>,
+    FW: FnOnce([u8; 32]) -> UpdateWitnessFetchResult,
+{
     let (parsed_url, _origin) = validate_manifest_fetch_url(manifest_url)?;
     let raw_manifest = fetch_manifest(parsed_url.as_str())?;
     let verified = verify_release_manifest_bytes_with_root(
@@ -581,13 +619,43 @@ where
         false,
     )?;
 
-    let witness_disposition = if privacy_proxy_read {
+    let witness_disposition = verify_manifest_witness_with_transport(
+        &verified,
+        root_pubkey,
+        privacy_proxy_read,
+        require_p2p_witness,
+        fetch_witness,
+    )?;
+
+    let target_key = platform_target_key.to_string();
+    let target_entry = resolve_manifest_target_for_key(&verified.manifest.targets, &target_key)
+        .map(|(_, entry)| entry.clone());
+
+    Ok(UpdateCheckOutcome {
+        verified,
+        witness_disposition,
+        target_key,
+        target_entry,
+    })
+}
+
+fn verify_manifest_witness_with_transport<FW>(
+    verified: &VerifiedReleaseManifest,
+    root_pubkey: &ReleaseRootPubkey,
+    privacy_proxy_read: bool,
+    require_p2p_witness: bool,
+    fetch_witness: FW,
+) -> Result<WitnessDisposition, S3nomiError>
+where
+    FW: FnOnce([u8; 32]) -> UpdateWitnessFetchResult,
+{
+    if privacy_proxy_read {
         if require_p2p_witness {
             return Err(S3nomiError::out_of_band_udp_blocked(
                 "Privacy Proxy Read is active; cannot perform required direct Autonomi P2P pointer witness check",
             ));
         }
-        WitnessDisposition::SkippedPrivacyProxy
+        Ok(WitnessDisposition::SkippedPrivacyProxy)
     } else {
         let pointer_addr = root_pubkey.autonomi_pointer_address_bytes();
         match fetch_witness(pointer_addr) {
@@ -598,7 +666,7 @@ where
                     verified.manifest.monotonic_seq,
                     verified.manifest_blake3,
                 )?;
-                WitnessDisposition::VerifiedP2p
+                Ok(WitnessDisposition::VerifiedP2p)
             }
             UpdateWitnessFetchResult::UnverifiedNoUdp => {
                 if require_p2p_witness {
@@ -606,21 +674,264 @@ where
                         "Autonomi P2P witness could not be reached over UDP QUIC",
                     ));
                 }
-                WitnessDisposition::UnverifiedNoUdp
+                Ok(WitnessDisposition::UnverifiedNoUdp)
             }
-            UpdateWitnessFetchResult::Fatal(err) => return Err(err),
+            UpdateWitnessFetchResult::Fatal(err) => Err(err),
+        }
+    }
+}
+
+/// Complete verified outcome returned by [`download_and_stage_verified_android_apk_update`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadedAndroidApkOutcome {
+    pub verified: VerifiedReleaseManifest,
+    pub witness_disposition: WitnessDisposition,
+    pub staged: StagedAndroidApkUpdate,
+}
+
+/// Resolves and validates a sibling Android `.apk` download URL relative to `manifest_url`,
+/// enforcing single-component `.apk` filename hygiene, HTTPS-or-loopback SSRF rules, no URL
+/// credentials/fragments/queries, and identical `scheme://host:port` origin with `manifest_url`.
+pub fn resolve_release_artifact_download_url(
+    manifest_url: &str,
+    filename: &str,
+) -> Result<String, S3nomiError> {
+    let (parsed_manifest_url, manifest_origin) = validate_manifest_fetch_url(manifest_url)?;
+
+    if filename.is_empty()
+        || filename.contains(['#', '?', '%'])
+        || filename.chars().any(char::is_whitespace)
+    {
+        return Err(S3nomiError::update_archive_tampered(
+            "Release artifact filename contains unsafe URL characters",
+        ));
+    }
+    if !filename.to_ascii_lowercase().ends_with(".apk") {
+        return Err(S3nomiError::update_archive_tampered(format!(
+            "Android APK download target filename '{filename}' must end with '.apk'"
+        )));
+    }
+    let norm = normalize_archive_relative_path(filename, false)?.ok_or_else(|| {
+        S3nomiError::update_archive_tampered("Android APK download target filename cannot be '.'")
+    })?;
+    if norm.components().count() != 1 {
+        return Err(S3nomiError::update_archive_tampered(format!(
+            "Android APK download target filename '{filename}' must be a single path component"
+        )));
+    }
+
+    let joined = parsed_manifest_url.join(filename).map_err(|e| {
+        S3nomiError::invalid_endpoint(format!(
+            "Failed resolving Android APK download URL from manifest URL: {e}"
+        ))
+    })?;
+    let (validated_artifact_url, artifact_origin) = validate_manifest_fetch_url(joined.as_str())?;
+    if validated_artifact_url.query().is_some() {
+        return Err(S3nomiError::invalid_endpoint(
+            "Resolved Android APK download URL cannot contain a query string",
+        ));
+    }
+    let same_origin_tuple = (
+        validated_artifact_url.scheme(),
+        validated_artifact_url.host_str(),
+        validated_artifact_url.port_or_known_default(),
+    ) == (
+        parsed_manifest_url.scheme(),
+        parsed_manifest_url.host_str(),
+        parsed_manifest_url.port_or_known_default(),
+    );
+    if artifact_origin != manifest_origin || !same_origin_tuple {
+        return Err(S3nomiError::invalid_endpoint(
+            "Security error: Android APK download URL origin does not match release manifest origin",
+        ));
+    }
+    Ok(validated_artifact_url.to_string())
+}
+
+pub(crate) fn open_verified_apk_http_stream(
+    artifact_url: &str,
+    target_entry: &ReleaseTargetEntry,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<reqwest::blocking::Response, S3nomiError> {
+    if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+        return Err(S3nomiError::cancelled());
+    }
+    let (validated_url, _origin) = validate_manifest_fetch_url(artifact_url)?;
+    let url_str = validated_url.as_str();
+    let (client, is_strict_pq) = select_shared_client_with_strict_pq_for_endpoint(url_str)?;
+
+    let resp = match client
+        .get(url_str)
+        .timeout(DEFAULT_APK_DOWNLOAD_TIMEOUT)
+        .send()
+    {
+        Ok(r) => r,
+        Err(err) => {
+            if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+                return Err(S3nomiError::cancelled());
+            }
+            if let Some(sec_err) = extract_transport_security_error_for_endpoint(&err, is_strict_pq)
+            {
+                return Err(sec_err);
+            }
+            let msg = redact_diagnostic_text(format!("Android APK download GET failed: {err}"));
+            return Err(S3nomiError::stream_interrupted(msg));
         }
     };
 
-    let target_key = current_platform_target_key().to_string();
-    let target_entry = verified.manifest.targets.get(&target_key).cloned();
+    let status = resp.status();
+    let code_u16 = status.as_u16();
+    if (300..400).contains(&code_u16) {
+        drop(resp);
+        return Err(S3nomiError::invalid_endpoint(
+            "Security error: HTTP redirect on Android APK download is forbidden",
+        ));
+    }
+    if !status.is_success() {
+        let err_text = read_bounded_error_text(resp, MAX_RELEASE_MANIFEST_JSON_BYTES);
+        let redacted = redact_diagnostic_text(err_text);
+        return Err(S3nomiError::stream_interrupted(format!(
+            "Android APK download GET returned HTTP {code_u16}: {redacted}"
+        )));
+    }
+    if let Some(declared_len) = resp.content_length() {
+        if declared_len != target_entry.size {
+            drop(resp);
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Android APK HTTP Content-Length ({declared_len} bytes) does not match signed manifest size ({} bytes)",
+                target_entry.size
+            )));
+        }
+    }
+    Ok(resp)
+}
 
-    Ok(UpdateCheckOutcome {
+/// Downloads, cross-witnesses, and stages an Android `.apk` update with injectable manifest,
+/// witness, and `.apk` byte-stream transports (for deterministic unit testing of rollback,
+/// witness equivocation, redirect, and archive tamper paths).
+#[allow(clippy::too_many_arguments)]
+pub fn download_and_stage_verified_android_apk_update_with_transport<FM, FW, FA, R>(
+    manifest_url: &str,
+    target_key: &str,
+    staging_root: &Path,
+    root_pubkey: &ReleaseRootPubkey,
+    persisted_max_seen_seq: u64,
+    now_unix: u64,
+    privacy_proxy_read: bool,
+    require_p2p_witness: bool,
+    cancel_flag: Option<&AtomicBool>,
+    fetch_manifest: FM,
+    fetch_witness: FW,
+    open_apk_stream: FA,
+) -> Result<DownloadedAndroidApkOutcome, S3nomiError>
+where
+    FM: FnOnce(&str) -> Result<Vec<u8>, S3nomiError>,
+    FW: FnOnce([u8; 32]) -> UpdateWitnessFetchResult,
+    FA: FnOnce(&str, &ReleaseTargetEntry) -> Result<R, S3nomiError>,
+    R: std::io::Read,
+{
+    if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+        return Err(S3nomiError::cancelled());
+    }
+    let (parsed_url, _origin) = validate_manifest_fetch_url(manifest_url)?;
+    let raw_manifest = fetch_manifest(parsed_url.as_str())?;
+    let verified = verify_release_manifest_bytes_with_root(
+        &raw_manifest,
+        root_pubkey,
+        persisted_max_seen_seq,
+        now_unix,
+        true,
+    )?;
+
+    let witness_disposition = verify_manifest_witness_with_transport(
+        &verified,
+        root_pubkey,
+        privacy_proxy_read,
+        require_p2p_witness,
+        fetch_witness,
+    )?;
+
+    let (_resolved_key, target_entry) =
+        resolve_manifest_target_for_key(&verified.manifest.targets, target_key).ok_or_else(
+            || {
+                S3nomiError::not_found(format!(
+                    "Signed release manifest does not contain Android APK target '{target_key}'"
+                ))
+            },
+        )?;
+    let artifact_url =
+        resolve_release_artifact_download_url(parsed_url.as_str(), &target_entry.filename)?;
+    let apk_reader = open_apk_stream(&artifact_url, target_entry)?;
+
+    let staged = stage_verified_apk_update_from_reader(
+        apk_reader,
+        &verified,
+        target_key,
+        staging_root,
+        cancel_flag,
+    )?;
+
+    Ok(DownloadedAndroidApkOutcome {
         verified,
         witness_disposition,
-        target_key,
-        target_entry,
+        staged,
     })
+}
+
+/// Re-fetches and verifies the 2-of-2 (`Ed25519 + FIPS 204 ML-DSA-65`) signed release manifest
+/// requiring a strictly newer `monotonic_seq`, cross-verifies the live Autonomi `Pointer` witness
+/// over QUIC (unless `privacy_proxy_read` is enabled), streams the origin-bound `.apk` over the
+/// redirect-blocked (`Policy::none()`) HTTPS client (`300s` transfer timeout) directly into
+/// [`stage_verified_apk_update_from_reader`], and monotonically advances the persisted
+/// `monotonic_seq` anti-rollback floor on success.
+pub fn download_and_stage_verified_android_apk_update(
+    manifest_url_override: Option<&str>,
+    staging_root: &Path,
+    custom_oob_seeds: &[String],
+    privacy_proxy_read: bool,
+    require_p2p_witness: bool,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<DownloadedAndroidApkOutcome, S3nomiError> {
+    let manifest_url = manifest_url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(s3nomi_loader_verify::DEFAULT_RELEASE_MANIFEST_URL);
+
+    let (_parsed_url, origin) = validate_manifest_fetch_url(manifest_url)?;
+    let bootstrap_source =
+        OobBootstrapSource::from_endpoint_and_custom_seeds(Some(&origin), custom_oob_seeds)?;
+    let now_unix = (crate::utc_time::now_unix_millis().max(0) as u64) / 1_000;
+    let persisted_seq = export_persisted_updater_max_seq();
+    let target_key = current_android_apk_target_key();
+
+    let outcome = download_and_stage_verified_android_apk_update_with_transport(
+        manifest_url,
+        target_key,
+        staging_root,
+        &RELEASE_ROOT_PUBKEY,
+        persisted_seq,
+        now_unix,
+        privacy_proxy_read,
+        require_p2p_witness,
+        cancel_flag,
+        |url| {
+            fetch_release_manifest_bytes_from_url(url, DEFAULT_CONTROL_PLANE_TIMEOUT, cancel_flag)
+        },
+        |addr| {
+            fetch_live_autonomi_pointer_witness(
+                addr,
+                bootstrap_source,
+                DEFAULT_WITNESS_QUIC_TIMEOUT,
+                require_p2p_witness,
+            )
+        },
+        |artifact_url, target_entry| {
+            open_verified_apk_http_stream(artifact_url, target_entry, cancel_flag)
+        },
+    )?;
+
+    restore_persisted_updater_max_seq(outcome.verified.next_persisted_max_seen_seq);
+    Ok(outcome)
 }
 
 /// Checks for application updates from `manifest_url_override` (defaulting to

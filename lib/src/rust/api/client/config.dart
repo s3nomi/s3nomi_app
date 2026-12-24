@@ -713,6 +713,62 @@ class ReleaseAttestationInfo {
           persistedMaxSeenSeq == other.persistedMaxSeenSeq;
 }
 
+/// Verified staged Android `.apk` package summary returned by
+/// `S3nomiSession::download_and_stage_android_apk_update`.
+class StagedApkUpdateReport {
+  final String version;
+  final BigInt monotonicSeq;
+  final String targetKey;
+  final String filename;
+  final String stagedApkPath;
+  final BigInt apkSize;
+  final String apkSha256Hex;
+  final String apkBlake3Hex;
+  final UpdateWitnessDisposition witnessDisposition;
+
+  const StagedApkUpdateReport({
+    required this.version,
+    required this.monotonicSeq,
+    required this.targetKey,
+    required this.filename,
+    required this.stagedApkPath,
+    required this.apkSize,
+    required this.apkSha256Hex,
+    required this.apkBlake3Hex,
+    required this.witnessDisposition,
+  });
+
+  static Future<StagedApkUpdateReport> default_() =>
+      RustLib.instance.api.crateApiClientConfigStagedApkUpdateReportDefault();
+
+  @override
+  int get hashCode =>
+      version.hashCode ^
+      monotonicSeq.hashCode ^
+      targetKey.hashCode ^
+      filename.hashCode ^
+      stagedApkPath.hashCode ^
+      apkSize.hashCode ^
+      apkSha256Hex.hashCode ^
+      apkBlake3Hex.hashCode ^
+      witnessDisposition.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StagedApkUpdateReport &&
+          runtimeType == other.runtimeType &&
+          version == other.version &&
+          monotonicSeq == other.monotonicSeq &&
+          targetKey == other.targetKey &&
+          filename == other.filename &&
+          stagedApkPath == other.stagedApkPath &&
+          apkSize == other.apkSize &&
+          apkSha256Hex == other.apkSha256Hex &&
+          apkBlake3Hex == other.apkBlake3Hex &&
+          witnessDisposition == other.witnessDisposition;
+}
+
 /// Non-secret pairing slot summary returned by `S3nomiSession::start_pairing_code_session` (`33.2.2`).
 class StartedPairingCodeInfo {
   final String formattedCode;

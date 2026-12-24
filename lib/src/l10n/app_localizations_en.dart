@@ -3127,4 +3127,29 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get initialProfileSealSkipButton =>
       'Continue Without Saving (RAM-Only)';
+
+  @override
+  String get installVerifiedApkUpdateButton =>
+      'Download & Install Verified APK';
+
+  @override
+  String get installingVerifiedApkUpdateButton => 'Verifying & Staging APK…';
+
+  @override
+  String get apkUpdatePermissionRequiredNotice =>
+      'Enable \"Install unknown apps\" for s3nomi in Android Settings to install verified updates in place.';
+
+  @override
+  String apkUpdatePromptLaunchedNotice(String version) {
+    return 'Verified update $version staged. Confirm the Android system prompt to finish updating.';
+  }
+
+  @override
+  String get apkUpdateInstallCancelledNotice =>
+      'Android update installation was cancelled.';
+
+  @override
+  String apkUpdateInstallFailedBanner(String details) {
+    return 'Android update installer failed: $details';
+  }
 }

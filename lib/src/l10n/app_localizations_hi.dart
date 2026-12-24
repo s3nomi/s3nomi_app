@@ -3150,4 +3150,30 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get initialProfileSealSkipButton => 'बिना सहेजे जारी रखें (केवल RAM)';
+
+  @override
+  String get installVerifiedApkUpdateButton =>
+      'सत्यापित APK डाउनलोड और इंस्टॉल करें';
+
+  @override
+  String get installingVerifiedApkUpdateButton =>
+      'APK सत्यापित और तैयार किया जा रहा है…';
+
+  @override
+  String get apkUpdatePermissionRequiredNotice =>
+      'सत्यापित अपडेट सीधे इंस्टॉल करने के लिए Android सेटिंग्स में s3nomi के लिए \"अज्ञात ऐप्स इंस्टॉल करें\" सक्षम करें।';
+
+  @override
+  String apkUpdatePromptLaunchedNotice(String version) {
+    return 'सत्यापित अपडेट $version तैयार है। अपडेट पूरा करने के लिए Android सिस्टम प्रॉम्प्ट की पुष्टि करें।';
+  }
+
+  @override
+  String get apkUpdateInstallCancelledNotice =>
+      'Android अपडेट इंस्टॉलेशन रद्द कर दिया गया।';
+
+  @override
+  String apkUpdateInstallFailedBanner(String details) {
+    return 'Android अपडेट इंस्टॉलर विफल रहा: $details';
+  }
 }

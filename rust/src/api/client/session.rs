@@ -4,7 +4,8 @@ use super::config::{
     BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig,
     ExportedRecoveryKitBundle, GuardianQuorumProgress, HeldGuardianShareInfo,
     MintedGuardianSetSummary, ObjectPathEncryptionMode, PairingConsumeOutcome,
-    StartedPairingCodeInfo, UnlockedProfileSummary, UpdateCheckReport, VaultUnlockPosture,
+    StagedApkUpdateReport, StartedPairingCodeInfo, UnlockedProfileSummary, UpdateCheckReport,
+    VaultUnlockPosture,
 };
 use super::local_server::{
     get_platform_downloads_dir, shutdown_and_cleanup_local_server, stop_local_s3nomi_gateway,
@@ -3245,6 +3246,11 @@ impl S3nomiSession {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if !crate::api::client::config::compiled_release_attestation_info().updater_supported {
+                return Err(S3nomiError::internal(
+                    "Native self-updater is disabled in store or unsupported platform builds",
+                ));
+            }
             let privacy_proxy_read = self.read_ui_prefs().privacy_proxy_read();
             let (custom_seeds, cancel_flag) = {
                 let inner = self.read_inner();
@@ -3275,6 +3281,79 @@ impl S3nomiSession {
                     },
                     Err(_) => crate::updater::check_for_app_updates(
                         manifest_url_ref,
+                        custom_seeds_ref,
+                        privacy_proxy_read,
+                        false,
+                        Some(cancel_flag_ref),
+                    ),
+                }
+            })?;
+            Ok(outcome.into())
+        }
+    }
+
+    /// Re-fetches and verifies the 2-of-2 (`Ed25519 + FIPS 204 ML-DSA-65`) signed release
+    /// manifest, cross-verifies the Autonomi `ML-DSA-65` `Pointer` witness over QUIC unless
+    /// `privacy_proxy_read` is enabled, and downloads + stages the verified `0600` Android `.apk`
+    /// inside `staging_root` with zero path re-open TOCTOU.
+    pub fn download_and_stage_android_apk_update(
+        &self,
+        staging_root: String,
+        manifest_url_override: Option<String>,
+    ) -> Result<StagedApkUpdateReport, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (staging_root, manifest_url_override);
+            Err(S3nomiError::internal(
+                "Native Android APK self-updater is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !crate::api::client::config::compiled_release_attestation_info().updater_supported {
+                return Err(S3nomiError::internal(
+                    "Direct Android APK self-updater is disabled in store or unsupported platform builds",
+                ));
+            }
+            let trimmed_root = staging_root.trim();
+            if trimmed_root.is_empty() {
+                return Err(S3nomiError::filesystem_security(
+                    "Android APK updater staging directory path cannot be empty",
+                ));
+            }
+            let privacy_proxy_read = self.read_ui_prefs().privacy_proxy_read();
+            let (custom_seeds, cancel_flag) = {
+                let inner = self.read_inner();
+                (
+                    inner.oob_state.custom_bootstrap_seeds().to_vec(),
+                    inner.vault_auth.clone_http_client().cancel_flag.clone(),
+                )
+            };
+            let staging_root_path = std::path::Path::new(trimmed_root);
+            let manifest_url_ref = manifest_url_override.as_deref();
+            let custom_seeds_ref = custom_seeds.as_slice();
+            let cancel_flag_ref = cancel_flag.as_ref();
+            let outcome = std::thread::scope(|s| {
+                match std::thread::Builder::new()
+                    .name("s3nomi-apk-updater".to_string())
+                    .stack_size(crate::oob_read::client_pool::NATIVE_WORKER_STACK_BYTES)
+                    .spawn_scoped(s, || {
+                        crate::updater::download_and_stage_verified_android_apk_update(
+                            manifest_url_ref,
+                            staging_root_path,
+                            custom_seeds_ref,
+                            privacy_proxy_read,
+                            false,
+                            Some(cancel_flag_ref),
+                        )
+                    }) {
+                    Ok(handle) => match handle.join() {
+                        Ok(res) => res,
+                        Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+                    },
+                    Err(_) => crate::updater::download_and_stage_verified_android_apk_update(
+                        manifest_url_ref,
+                        staging_root_path,
                         custom_seeds_ref,
                         privacy_proxy_read,
                         false,

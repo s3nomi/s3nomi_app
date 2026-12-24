@@ -396,6 +396,7 @@ jobs:
       - name: Configure Android release signing (secrets or non-debug V2/V3 alpha keystore)
         if: matrix.target == 'apk'
         env:
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -413,6 +414,10 @@ jobs:
             echo "S3NOMI_REQUIRE_RELEASE_KEYSTORE=1" >> "${GITHUB_ENV}"
             echo "Using configured Android release signing keystore from GitHub Secrets."
           else
+            if [[ "${GITHUB_REF_NAME_FULL:-}" == refs/tags/v* ]]; then
+              echo "ERROR: Official v* release tags require persistent ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_PASSWORD secrets so sideloaded APK self-updates preserve V2/V3 signing certificate continuity." >&2
+              exit 1
+            fi
             KEYSTORE_PATH="${RUNNER_TEMP}/s3nomi-alpha-release.jks"
             ALPHA_PASS="$(openssl rand -hex 24)"
             echo "::add-mask::${ALPHA_PASS}"

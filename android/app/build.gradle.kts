@@ -53,11 +53,22 @@ val hasReleaseKeystore = suppliedSigningFields.size == 4 && resolvedReleaseStore
 val requireReleaseKeystore =
     (System.getenv("S3NOMI_REQUIRE_RELEASE_KEYSTORE")?.trim() in listOf("1", "true", "TRUE")) ||
         (findProperty("requireReleaseKeystore")?.toString()?.trim() in listOf("1", "true", "TRUE"))
+val falsyStoreTokens = setOf("", "0", "false", "no", "off")
+val isStoreBuild = (System.getenv("S3NOMI_STORE_BUILD")?.trim()?.lowercase(java.util.Locale.ROOT)?.let { it !in falsyStoreTokens } == true) ||
+    (findProperty("s3nomiStoreBuild")?.toString()?.trim()?.lowercase(java.util.Locale.ROOT)?.let { it !in falsyStoreTokens } == true)
 
 android {
     namespace = "com.s3nomi.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
+
+    sourceSets {
+        if (!isStoreBuild) {
+            getByName("release").manifest.srcFile("src/sideloadRelease/AndroidManifest.xml")
+            getByName("debug").manifest.srcFile("src/sideloadDebugProfile/AndroidManifest.xml")
+            getByName("profile").manifest.srcFile("src/sideloadDebugProfile/AndroidManifest.xml")
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

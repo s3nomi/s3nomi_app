@@ -1,6 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
@@ -51,6 +52,11 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   final String? updateCheckError;
   final bool isCheckingForUpdates;
   final VoidCallback? onCheckForUpdates;
+  final VoidCallback? onInstallVerifiedApkUpdate;
+  final bool isInstallingApkUpdate;
+  final String? apkUpdateStatusMessage;
+  final bool apkUpdateStatusIsError;
+  final TargetPlatform? targetPlatformOverride;
   final ObjectPathEncryptionMode objectPathEncryptionMode;
   final ValueChanged<ObjectPathEncryptionMode>?
   onObjectPathEncryptionModeChanged;
@@ -91,6 +97,11 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     this.updateCheckError,
     this.isCheckingForUpdates = false,
     this.onCheckForUpdates,
+    this.onInstallVerifiedApkUpdate,
+    this.isInstallingApkUpdate = false,
+    this.apkUpdateStatusMessage,
+    this.apkUpdateStatusIsError = false,
+    this.targetPlatformOverride,
     this.objectPathEncryptionMode = ObjectPathEncryptionMode.encryptedSiv,
     this.onObjectPathEncryptionModeChanged,
     this.visualVaultFingerprint,
@@ -309,7 +320,9 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     final fg = isDark ? const Color(0xFFBAE6FD) : const Color(0xFF0C4A6E);
     final border = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1);
     final effectiveOnPressed =
-        (!isCheckingForUpdates && onCheckForUpdates != null)
+        (!isCheckingForUpdates &&
+            !isInstallingApkUpdate &&
+            onCheckForUpdates != null)
         ? onCheckForUpdates
         : null;
     final useFluent =
@@ -408,6 +421,148 @@ class SettingsVaultSecuritySection extends StatelessWidget {
         ),
         onPressed: effectiveOnPressed,
         child: inner,
+      );
+    }
+
+    return Semantics(
+      button: true,
+      enabled: effectiveOnPressed != null,
+      attributedLabel: AppAccessibility.attributed(context, label),
+      child: control,
+    );
+  }
+
+  Widget _buildInstallVerifiedApkUpdateButton({
+    required BuildContext context,
+    required AppLocalizations l10n,
+    required AdaptiveShellStyle style,
+    required ThemeData theme,
+    required bool isDark,
+  }) {
+    final label = isInstallingApkUpdate
+        ? l10n.installingVerifiedApkUpdateButton
+        : l10n.installVerifiedApkUpdateButton;
+    final bg = isDark ? const Color(0xFF0B192C) : const Color(0xFFE0F2FE);
+    final fg = isDark ? const Color(0xFFBAE6FD) : const Color(0xFF0C4A6E);
+    final border = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1);
+    final effectiveOnPressed =
+        (!isInstallingApkUpdate &&
+            !isCheckingForUpdates &&
+            onInstallVerifiedApkUpdate != null)
+        ? onInstallVerifiedApkUpdate
+        : null;
+    final useFluent =
+        style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
+
+    final Widget inner = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (isInstallingApkUpdate)
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              valueColor: AlwaysStoppedAnimation<Color>(fg),
+            ),
+          )
+        else
+          Icon(
+            style.isCupertino
+                ? cupertino.CupertinoIcons.arrow_down_circle
+                : (useFluent
+                      ? fluent.FluentIcons.download
+                      : Icons.system_update_alt_outlined),
+            size: 18,
+            color: fg,
+          ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            label,
+            softWrap: true,
+            style: TextStyle(
+              fontFamily: style.fontFamily,
+              color: fg,
+              fontWeight: FontWeight.bold,
+              fontSize: theme.textTheme.bodyMedium?.fontSize ?? 14,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final Widget control;
+    if (style.isCupertino) {
+      control = ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border, width: 1.5),
+          ),
+          child: cupertino.CupertinoButton(
+            key: AppKeys.btnInstallVerifiedApkUpdate,
+            minimumSize: const Size(160, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            onPressed: effectiveOnPressed,
+            child: inner,
+          ),
+        ),
+      );
+    } else if (useFluent) {
+      control = SizedBox(
+        width: double.infinity,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 160, minHeight: 48),
+          child: fluent.Button(
+            key: AppKeys.btnInstallVerifiedApkUpdate,
+            style: fluent.ButtonStyle(
+              backgroundColor: fluent.WidgetStateProperty.all(bg),
+              foregroundColor: fluent.WidgetStateProperty.all(fg),
+              padding: fluent.WidgetStateProperty.all(
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              ),
+              shape: fluent.WidgetStateProperty.all(
+                RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  side: BorderSide(color: border, width: 1.5),
+                ),
+              ),
+            ),
+            onPressed: effectiveOnPressed,
+            child: inner,
+          ),
+        ),
+      );
+    } else {
+      control = SizedBox(
+        width: double.infinity,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: OutlinedButton(
+            key: AppKeys.btnInstallVerifiedApkUpdate,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(160, 48),
+              backgroundColor: bg,
+              foregroundColor: fg,
+              disabledBackgroundColor: bg,
+              disabledForegroundColor: fg,
+              side: BorderSide(color: border, width: 1.5),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: effectiveOnPressed,
+            child: inner,
+          ),
+        ),
       );
     }
 
@@ -632,6 +787,40 @@ class SettingsVaultSecuritySection extends StatelessWidget {
                   fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
                 ),
               ),
+            ],
+            if (!(isWebPlatform ?? kIsWeb) &&
+                (targetPlatformOverride ?? defaultTargetPlatform) ==
+                    TargetPlatform.android &&
+                report.updateAvailable &&
+                (report.targetBlake3Hex?.trim().isNotEmpty ?? false) &&
+                (report.targetFilename?.trim().toLowerCase().endsWith('.apk') ??
+                    false) &&
+                onInstallVerifiedApkUpdate != null) ...[
+              const SizedBox(height: 12),
+              _buildInstallVerifiedApkUpdateButton(
+                context: context,
+                l10n: l10n,
+                style: style,
+                theme: theme,
+                isDark: isDark,
+              ),
+              if (apkUpdateStatusMessage != null &&
+                  apkUpdateStatusMessage!.trim().isNotEmpty) ...[
+                const SizedBox(height: 10),
+                _buildStatusNoticeBox(
+                  context: context,
+                  boxKey: AppKeys.bannerApkUpdateInstallStatus,
+                  icon: apkUpdateStatusIsError
+                      ? Icons.error_outline
+                      : Icons.system_update_alt_outlined,
+                  message: apkUpdateStatusMessage!,
+                  bg: apkUpdateStatusIsError ? errorBg : infoBg,
+                  fg: apkUpdateStatusIsError ? errorFg : infoFg,
+                  border: apkUpdateStatusIsError ? errorBorder : infoBorder,
+                  style: style,
+                  theme: theme,
+                ),
+              ],
             ],
           ],
         ),
