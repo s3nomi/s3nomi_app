@@ -30,12 +30,149 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <string>
+#include <strings.h>
 #include <vector>
 
 namespace {
+
+constexpr std::size_t kMaxDeepLinkBytes = 4096;
+
+void VolatileZero(void* ptr, std::size_t len) {
+  if (ptr == nullptr || len == 0) {
+    return;
+  }
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 25))
+  ::explicit_bzero(ptr, len);
+#endif
+  volatile unsigned char* p = static_cast<volatile unsigned char*>(ptr);
+  for (std::size_t i = 0; i < len; ++i) {
+    p[i] = 0;
+  }
+}
+
+void ScrubString(std::string* s) {
+  if (s == nullptr) {
+    return;
+  }
+  if (!s->empty()) {
+    VolatileZero(&(*s)[0], s->size());
+  }
+  s->clear();
+}
+
+bool IsS3nomiScheme(const char* s, std::size_t len) {
+  static constexpr char kScheme[] = "s3nomi://";
+  static constexpr std::size_t kSchemeLen = 9;
+  if (s == nullptr || len < kSchemeLen) {
+    return false;
+  }
+  for (std::size_t i = 0; i < kSchemeLen; ++i) {
+    if (std::tolower(static_cast<unsigned char>(s[i])) !=
+        static_cast<unsigned char>(kScheme[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValidDeepLinkUri(const std::string& uri) {
+  if (uri.empty() || uri.size() > kMaxDeepLinkBytes) {
+    return false;
+  }
+  if (!IsS3nomiScheme(uri.data(), uri.size())) {
+    return false;
+  }
+  for (unsigned char ch : uri) {
+    if (ch < 0x20 || ch == 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void ExtractAndScrubDeepLinkArgs(int argc, char* argv[], std::string* out_uri) {
+  if (argv == nullptr) {
+    return;
+  }
+  for (int i = 1; i < argc; ++i) {
+    if (argv[i] == nullptr) {
+      continue;
+    }
+    const std::size_t len = std::strlen(argv[i]);
+    if (!IsS3nomiScheme(argv[i], len)) {
+      continue;
+    }
+    if (out_uri != nullptr && out_uri->empty() && len <= kMaxDeepLinkBytes) {
+      std::string candidate(argv[i], len);
+      if (IsValidDeepLinkUri(candidate)) {
+        *out_uri = candidate;
+      }
+      ScrubString(&candidate);
+    }
+    VolatileZero(argv[i], len);
+  }
+}
+
+bool CreateDeepLinkHandoffPipe(const std::string& uri, int* out_read_fd) {
+  if (out_read_fd == nullptr) {
+    return false;
+  }
+  *out_read_fd = -1;
+  if (uri.empty() || !IsValidDeepLinkUri(uri)) {
+    return false;
+  }
+  int fds[2] = {-1, -1};
+  if (::pipe2(fds, O_CLOEXEC) != 0) {
+    return false;
+  }
+  std::size_t written = 0;
+  while (written < uri.size()) {
+    const ssize_t n = ::write(fds[1], uri.data() + written, uri.size() - written);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      (void)::close(fds[0]);
+      (void)::close(fds[1]);
+      return false;
+    }
+    written += static_cast<std::size_t>(n);
+  }
+  (void)::close(fds[1]);
+  *out_read_fd = fds[0];
+  return true;
+}
+
+void ExposeDeepLinkPipeForExec(int read_fd) {
+  if (read_fd < 0) {
+    return;
+  }
+  const int flags = ::fcntl(read_fd, F_GETFD);
+  if (flags >= 0 && (flags & FD_CLOEXEC) != 0) {
+    (void)::fcntl(read_fd, F_SETFD, flags & ~FD_CLOEXEC);
+  }
+  char fd_buf[32];
+  std::snprintf(fd_buf, sizeof(fd_buf), "%d", read_fd);
+  ::setenv("S3NOMI_DEEP_LINK_FD", fd_buf, 1);
+  VolatileZero(fd_buf, sizeof(fd_buf));
+}
+
+void AppendCleanChildArgs(int start, int argc, char* argv[],
+                          std::vector<char*>* cargs) {
+  for (int i = start; i < argc; ++i) {
+    if (argv[i] == nullptr || argv[i][0] == '\0') {
+      continue;
+    }
+    if (IsS3nomiScheme(argv[i], std::strlen(argv[i]))) {
+      continue;
+    }
+    cargs->push_back(argv[i]);
+  }
+}
 
 constexpr int kMaxWalkDepth = 32;
 constexpr uint64_t kMaxExtractEntries = 65536;
@@ -1597,7 +1734,7 @@ std::string FindTrustedSystemHelper(const char* name) {
 
 bool TryRunViaFuse(int exe_fd, const std::string& self_exe, uint64_t offset,
                     const std::string& sha_hex, int argc, char* argv[],
-                    int* out_exit_code) {
+                    std::string* deep_link_uri, int* out_exit_code) {
   if (::access("/dev/fuse", R_OK | W_OK) != 0) return false;
   const std::string squashfuse = FindTrustedSystemHelper("squashfuse");
   if (squashfuse.empty()) return false;
@@ -1676,8 +1813,17 @@ bool TryRunViaFuse(int exe_fd, const std::string& self_exe, uint64_t offset,
   char owd[PATH_MAX]{};
   const char* owd_ptr = ::getcwd(owd, sizeof(owd));
 
+  int handoff_read_fd = -1;
+  if (deep_link_uri != nullptr && !deep_link_uri->empty()) {
+    (void)CreateDeepLinkHandoffPipe(*deep_link_uri, &handoff_read_fd);
+  }
+
   pid_t cpid = ::fork();
   if (cpid < 0) {
+    if (handoff_read_fd >= 0) {
+      (void)::close(handoff_read_fd);
+      handoff_read_fd = -1;
+    }
     (void)::sigaction(SIGINT, &old_int, nullptr);
     (void)::sigaction(SIGTERM, &old_term, nullptr);
     pid_t upid = ::fork();
@@ -1696,17 +1842,26 @@ bool TryRunViaFuse(int exe_fd, const std::string& self_exe, uint64_t offset,
   if (cpid == 0) {
     ::signal(SIGINT, SIG_DFL);
     ::signal(SIGTERM, SIG_DFL);
+    if (handoff_read_fd >= 0) {
+      ExposeDeepLinkPipeForExec(handoff_read_fd);
+    }
+    ScrubString(deep_link_uri);
     ::setenv("APPIMAGE", self_exe.c_str(), 1);
     ::setenv("APPDIR", mount_dir.c_str(), 1);
     if (owd_ptr != nullptr) ::setenv("OWD", owd_ptr, 1);
     if (argc > 0 && argv[0] != nullptr) ::setenv("ARGV0", argv[0], 1);
     std::vector<char*> cargs;
     cargs.push_back(const_cast<char*>(apprun.c_str()));
-    for (int i = 1; i < argc; ++i) cargs.push_back(argv[i]);
+    AppendCleanChildArgs(1, argc, argv, &cargs);
     cargs.push_back(nullptr);
     ::execv(apprun.c_str(), cargs.data());
     ::_exit(127);
   }
+  if (handoff_read_fd >= 0) {
+    (void)::close(handoff_read_fd);
+    handoff_read_fd = -1;
+  }
+  ScrubString(deep_link_uri);
   g_fuse_child_pid = cpid;
   if (g_received_signal != 0) {
     (void)::kill(cpid, static_cast<int>(g_received_signal));
@@ -1758,7 +1913,15 @@ void PrintHelp() {
 
 }  // namespace
 
+#ifndef S3NOMI_APPIMAGE_UNIT_TEST
 int main(int argc, char* argv[]) {
+  std::string deep_link_uri;
+  struct ScopedStringScrub {
+    std::string* target;
+    ~ScopedStringScrub() { ScrubString(target); }
+  } deep_link_guard{&deep_link_uri};
+  ExtractAndScrubDeepLinkArgs(argc, argv, &deep_link_uri);
+
   bool force_extract_and_run = false;
   if (const char* env = ::getenv("APPIMAGE_EXTRACT_AND_RUN");
       env != nullptr && (strcmp(env, "1") == 0 || strcmp(env, "true") == 0)) {
@@ -1842,7 +2005,8 @@ int main(int argc, char* argv[]) {
   if (!force_extract_and_run) {
     int fuse_rc = 0;
     if (TryRunViaFuse(exe_fd.get(), self_exe, sq_offset, sha_hex, argc, argv,
-                      &fuse_rc)) {
+                      &deep_link_uri, &fuse_rc)) {
+      ScrubString(&deep_link_uri);
       return fuse_rc;
     }
   }
@@ -1868,15 +2032,24 @@ int main(int argc, char* argv[]) {
   if (owd_ptr != nullptr) ::setenv("OWD", owd_ptr, 1);
   if (argc > 0 && argv[0] != nullptr) ::setenv("ARGV0", argv[0], 1);
 
+  int handoff_read_fd = -1;
+  if (!deep_link_uri.empty()) {
+    (void)CreateDeepLinkHandoffPipe(deep_link_uri, &handoff_read_fd);
+    ExposeDeepLinkPipeForExec(handoff_read_fd);
+    ScrubString(&deep_link_uri);
+  }
+
   const std::string apprun = cache_dir + "/AppRun";
   std::vector<char*> cargs;
   cargs.push_back(const_cast<char*>(apprun.c_str()));
-  for (int i = app_arg_start; i < argc; ++i) {
-    cargs.push_back(argv[i]);
-  }
+  AppendCleanChildArgs(app_arg_start, argc, argv, &cargs);
   cargs.push_back(nullptr);
   ::execv(apprun.c_str(), cargs.data());
+  if (handoff_read_fd >= 0) {
+    (void)::close(handoff_read_fd);
+  }
   fprintf(stderr, "s3nomi appimage: execv('%s') failed: %s\n",
           apprun.c_str(), strerror(errno));
   return 127;
 }
+#endif  // S3NOMI_APPIMAGE_UNIT_TEST

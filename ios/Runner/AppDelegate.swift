@@ -55,6 +55,11 @@ import UniformTypeIdentifiers
     return super.application(app, open: url, options: options)
   }
 
+  override func applicationWillTerminate(_ application: UIApplication) {
+    storageBridge?.performTerminationSweep()
+    super.applicationWillTerminate(application)
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "S3nomiIosStorageBridge") {
@@ -146,6 +151,7 @@ final class S3nomiIosStorageBridge: NSObject,
     self.lifecycleObservers = [resignObserver, activeObserver]
     self.ioQueue.async { [weak self] in
       self?.sweepStaleExportStagingDirectories()
+      self?.sweepStaleIncomingAndShareTempDirectories(includeFreshShareDownloads: true)
       _ = Self.preparePrivateVaultDirectory()
     }
   }
@@ -422,9 +428,17 @@ final class S3nomiIosStorageBridge: NSObject,
     return vaultURL
   }
 
+  func performTerminationSweep() {
+    ioQueue.sync {
+      sweepStaleExportStagingDirectories()
+      sweepStaleIncomingAndShareTempDirectories(includeFreshShareDownloads: true)
+    }
+  }
+
   private func handleGetAppDownloadsDir(result: @escaping FlutterResult) {
     ioQueue.async { [weak self] in
       self?.sweepStaleExportStagingDirectories()
+      self?.sweepStaleIncomingAndShareTempDirectories(includeFreshShareDownloads: false)
       _ = Self.preparePrivateVaultDirectory()
       guard let docURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
         DispatchQueue.main.async { result(nil) }
@@ -850,10 +864,7 @@ final class S3nomiIosStorageBridge: NSObject,
 
   private func handleScrubPickerTempFiles(result: @escaping FlutterResult) {
     ioQueue.async { [weak self] in
-      let pickerRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        .resolvingSymlinksInPath()
-        .appendingPathComponent("flutter_file_picker", isDirectory: true)
-      Self.scrubAndDeleteDirectory(pickerRoot)
+      self?.sweepStaleIncomingAndShareTempDirectories(includeFreshShareDownloads: false)
       self?.sweepStaleExportStagingDirectories()
       DispatchQueue.main.async {
         result(true)
@@ -958,9 +969,112 @@ final class S3nomiIosStorageBridge: NSObject,
     return top
   }
 
-  private static func exportRootURL() -> URL {
+  private static func temporaryRootURL() -> URL {
     URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
       .resolvingSymlinksInPath()
+  }
+
+  private static func documentsInboxURL() -> URL? {
+    guard let docURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    return resolveCanonicalDirectoryURL(docURL)
+      .appendingPathComponent("Inbox", isDirectory: true)
+  }
+
+  /// `lstat`-safely zero-scrubs and deletes UIKit incoming picker copies
+  /// (`Documents/Inbox`, `tmp/flutter_file_picker`, `tmp/*-Inbox`,
+  /// `tmp/DocumentPickerIncoming`, `tmp/com.apple.DocumentManager*`) and stale
+  /// `tmp/s3nomi_share_dl_*` staging directories without following symlinks.
+  private func sweepStaleIncomingAndShareTempDirectories(includeFreshShareDownloads: Bool) {
+    let fm = FileManager.default
+    let activePaths = activeExportDirectoryPathsSnapshot()
+    let nowEpoch = Date().timeIntervalSince1970
+    let staleShareAgeSeconds: TimeInterval = 3600
+
+    if let inboxURL = Self.documentsInboxURL() {
+      var inboxStat = stat()
+      if lstat(inboxURL.path, &inboxStat) == 0 {
+        let mode = inboxStat.st_mode & S_IFMT
+        if mode == S_IFLNK {
+          _ = Darwin.unlink(inboxURL.path)
+        } else {
+          let std = inboxURL.standardizedFileURL.path
+          let res = inboxURL.resolvingSymlinksInPath().path
+          if !activePaths.contains(std) && !activePaths.contains(res) {
+            Self.scrubAndDeleteDirectory(inboxURL)
+          }
+        }
+      }
+    }
+
+    let tmpRoot = Self.temporaryRootURL()
+    var tmpStat = stat()
+    guard lstat(tmpRoot.path, &tmpStat) == 0,
+          (tmpStat.st_mode & S_IFMT) == S_IFDIR
+    else {
+      return
+    }
+    if let tmpVals = try? tmpRoot.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]),
+       tmpVals.isSymbolicLink == true || tmpVals.isDirectory != true
+    {
+      return
+    }
+
+    guard let children = try? fm.contentsOfDirectory(
+      at: tmpRoot,
+      includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey],
+      options: []
+    ) else {
+      return
+    }
+
+    for childURL in children {
+      let name = childURL.lastPathComponent
+      let isPickerInbox = name == "flutter_file_picker"
+        || name == "DocumentPickerIncoming"
+        || name.hasSuffix("-Inbox")
+        || name.hasPrefix("com.apple.DocumentManager")
+      let isShareDownloadDir = name.hasPrefix("s3nomi_share_dl_")
+      guard isPickerInbox || isShareDownloadDir else { continue }
+
+      var childStat = stat()
+      guard lstat(childURL.path, &childStat) == 0 else { continue }
+      let mode = childStat.st_mode & S_IFMT
+      let childVals = try? childURL.resourceValues(
+        forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+      )
+      if mode == S_IFLNK || childVals?.isSymbolicLink == true {
+        _ = Darwin.unlink(childURL.path)
+        continue
+      }
+
+      let std = childURL.standardizedFileURL.path
+      let res = childURL.resolvingSymlinksInPath().path
+      if activePaths.contains(std) || activePaths.contains(res) {
+        continue
+      }
+
+      if isShareDownloadDir && !includeFreshShareDownloads {
+        let mtime = TimeInterval(childStat.st_mtimespec.tv_sec)
+        if nowEpoch - mtime < staleShareAgeSeconds {
+          continue
+        }
+      }
+
+      if mode == S_IFDIR {
+        Self.scrubAndDeleteDirectory(childURL)
+      } else if mode == S_IFREG {
+        Self.zeroScrubRegularFile(childURL)
+        _ = Darwin.unlink(childURL.path)
+      } else {
+        _ = Darwin.unlink(childURL.path)
+      }
+    }
+  }
+
+  private static func exportRootURL() -> URL {
+    temporaryRootURL()
       .appendingPathComponent("s3nomi_export", isDirectory: true)
   }
 

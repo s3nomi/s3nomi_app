@@ -832,15 +832,24 @@ fn verify_bind_tag_with_optional_recovery_alt(
     false
 }
 
-fn run_blocking_http_probe<T: Send, F: FnOnce() -> T + Send>(op: F) -> T {
+fn run_blocking_http_probe<T: Send, F: FnOnce() -> T + Send>(op: F) -> Result<T, S3nomiError> {
     #[cfg(not(target_arch = "wasm32"))]
     if tokio::runtime::Handle::try_current().is_ok() {
-        return std::thread::scope(|s| match s.spawn(op).join() {
-            Ok(val) => val,
-            Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+        return std::thread::scope(|s| {
+            let handle = std::thread::Builder::new()
+                .name("s3nomi-vault-probe".to_string())
+                .stack_size(crate::oob_read::client_pool::NATIVE_WORKER_STACK_BYTES)
+                .spawn_scoped(s, op)
+                .map_err(|e| {
+                    S3nomiError::internal(format!("Failed to spawn vault HTTP probe thread: {e}"))
+                })?;
+            match handle.join() {
+                Ok(val) => Ok(val),
+                Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+            }
         });
     }
-    op()
+    Ok(op())
 }
 
 fn map_s3n_bind_mismatch_or_canary_error(
@@ -853,7 +862,7 @@ fn map_s3n_bind_mismatch_or_canary_error(
     if !ctx.is_recovery_only {
         if let Some(client) = ctx.http_client.filter(|c| c.is_configured()) {
             let master_key_copy = *ctx.master_key;
-            let diag = run_blocking_http_probe(|| {
+            if let Ok(diag) = run_blocking_http_probe(|| {
                 super::context::diagnose_object_decryption_error(
                     client,
                     clean_bucket,
@@ -863,12 +872,13 @@ fn map_s3n_bind_mismatch_or_canary_error(
                     S3nomiError::aead_decryption_failed("x-amz-meta-s3n-bind verification failed"),
                     false,
                 )
-            });
-            if matches!(
-                diag.code,
-                S3nomiErrorCode::VaultTenantMismatch | S3nomiErrorCode::VaultPassphraseMismatch
-            ) {
-                return diag;
+            }) {
+                if matches!(
+                    diag.code,
+                    S3nomiErrorCode::VaultTenantMismatch | S3nomiErrorCode::VaultPassphraseMismatch
+                ) {
+                    return diag;
+                }
             }
         }
     }
@@ -962,7 +972,7 @@ pub fn verify_object_s3n_bind_header(
         if !ctx.is_recovery_only {
             if let Some(client) = ctx.http_client.filter(|c| c.is_configured()) {
                 match run_blocking_http_probe(|| client.head_object(clean_bucket, clean_key)) {
-                    Ok(head) => {
+                    Ok(Ok(head)) => {
                         if let Some(head_tag) = head
                             .s3n_bind
                             .as_deref()
@@ -988,10 +998,13 @@ pub fn verify_object_s3n_bind_header(
                             }
                         }
                     }
-                    Err(err) if err.code != S3nomiErrorCode::NotFound => {
+                    Ok(Err(err)) if err.code != S3nomiErrorCode::NotFound => {
                         return Err(err);
                     }
-                    Err(_) => {}
+                    Ok(Err(_)) => {}
+                    Err(spawn_err) => {
+                        return Err(spawn_err);
+                    }
                 }
             }
         }
@@ -1011,7 +1024,7 @@ pub fn verify_object_s3n_bind_header(
     }
 
     if let Some(client) = ctx.http_client.filter(|c| c.is_configured()) {
-        let head = run_blocking_http_probe(|| client.head_object(clean_bucket, clean_key))?;
+        let head = run_blocking_http_probe(|| client.head_object(clean_bucket, clean_key))??;
         if let Some(head_tag) = head
             .s3n_bind
             .as_deref()
@@ -1405,4 +1418,39 @@ pub(crate) fn validate_autonomi_datamap_uri_pure(
     Err(S3nomiError::server_fake_commit_detected(
         "Unrecognized autonomi:// DataMap encoding",
     ))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod probe_thread_stack_tests {
+    use super::run_blocking_http_probe;
+
+    #[inline(never)]
+    fn probe_four_mib_stack_frame() -> u8 {
+        let mut frame = [0u8; 4 * 1024 * 1024];
+        frame[0] = std::hint::black_box(0x42);
+        frame[frame.len() / 2] = std::hint::black_box(0x24);
+        frame[frame.len() - 1] = std::hint::black_box(0x99);
+        let probe_ref = std::hint::black_box(&frame);
+        std::hint::black_box(
+            probe_ref[0] ^ probe_ref[probe_ref.len() / 2] ^ probe_ref[probe_ref.len() - 1],
+        )
+    }
+
+    #[test]
+    fn blocking_http_probe_inside_tokio_runtime_executes_four_mib_stack_frame() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_stack_size(1024 * 1024)
+            .enable_all()
+            .build()
+            .expect("build constrained tokio runtime");
+        let checksum = rt
+            .block_on(async {
+                tokio::spawn(async { run_blocking_http_probe(probe_four_mib_stack_frame) })
+                    .await
+                    .expect("join tokio task")
+            })
+            .expect("probe must succeed on dedicated 8 MiB stack");
+        assert_eq!(checksum, 0x42 ^ 0x24 ^ 0x99);
+    }
 }

@@ -952,6 +952,7 @@ void main() {
       final httpClient = HttpClient();
       addTearDown(() => httpClient.close(force: true));
 
+      var invocationSeq = 0;
       Future<({int status, Map<String, String> headers, Uint8List body})>
       sendRaw({
         required String method,
@@ -961,7 +962,8 @@ void main() {
         bool signSigV4 = true,
       }) async {
         final uri = Uri.parse('${server.endpoint}$pathAndQuery');
-        final req = await httpClient.openUrl(method, uri);
+        final methodUpper = method.toUpperCase();
+        final req = await httpClient.openUrl(methodUpper, uri);
         final bodyBytes = Uint8List.fromList(body);
         final lowerHeaders = <String, String>{
           'host': '${server.address.address}:${server.port}',
@@ -970,13 +972,28 @@ void main() {
         if (signSigV4) {
           const ak = 'AKIA_MOCK_TEST';
           const sk = 'SECRET_MOCK_TEST_KEY';
-          const dateStamp = '20261208';
-          const amzDate = '20261208T120000Z';
+          final nowMs =
+              engine.mockNowMsOverride ??
+              DateTime.now().toUtc().millisecondsSinceEpoch;
+          final now = DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true);
+          String two(int n) => n.toString().padLeft(2, '0');
+          final dateStamp =
+              '${now.year.toString().padLeft(4, '0')}${two(now.month)}${two(now.day)}';
+          final amzDate =
+              '${dateStamp}T${two(now.hour)}${two(now.minute)}${two(now.second)}Z';
           const region = 'us-east-1';
           const service = 's3';
           final payloadHash = sha256.convert(bodyBytes).toString();
           lowerHeaders['x-amz-date'] = amzDate;
           lowerHeaders['x-amz-content-sha256'] = payloadHash;
+          if ((methodUpper == 'PUT' ||
+                  methodUpper == 'POST' ||
+                  methodUpper == 'DELETE' ||
+                  methodUpper == 'PATCH') &&
+              !lowerHeaders.containsKey('amz-sdk-invocation-id')) {
+            lowerHeaders['amz-sdk-invocation-id'] =
+                'fmt-$nowMs-${++invocationSeq}';
+          }
           final sortedNames = lowerHeaders.keys.toList()..sort();
           final signedHeaders = sortedNames.join(';');
           final canonicalHeaders = sortedNames
@@ -984,7 +1001,7 @@ void main() {
               .join();
           final canonicalQuery = S3MockEngine.canonicalizeQuery(uri.query);
           final canonicalReq =
-              '${method.toUpperCase()}\n${uri.path}\n$canonicalQuery\n'
+              '$methodUpper\n${uri.path}\n$canonicalQuery\n'
               '$canonicalHeaders\n$signedHeaders\n$payloadHash';
           final stringToSign =
               'AWS4-HMAC-SHA256\n$amzDate\n$dateStamp/$region/$service/aws4_request\n'

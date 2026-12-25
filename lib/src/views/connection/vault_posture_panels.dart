@@ -6,6 +6,7 @@ import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
@@ -1785,6 +1786,21 @@ class _SaveCompleteRecoveryKitGateCardState
     return widget.session.lastPrivateSaveNonPersistentAclVolume();
   }
 
+  Future<String?> _fallbackSaveCompleteRecoveryKitToDownloads({
+    required String suggestedName,
+  }) async {
+    if (widget.session.isDisposed) return null;
+    final dlDir = widget.session.getDownloadsDir().trim().replaceFirst(
+      RegExp(r'[/\\]+$'),
+      '',
+    );
+    if (dlDir.isEmpty) return null;
+    return await widget.session.saveCompleteRecoveryKitToPath(
+      targetPath: '$dlDir/$suggestedName',
+      overwrite: true,
+    );
+  }
+
   Future<void> _downloadCompleteKit() async {
     if (_isExporting || widget.isBusy || widget.session.isDisposed) return;
     final l10n = context.l10n;
@@ -1846,21 +1862,52 @@ class _SaveCompleteRecoveryKitGateCardState
           defaultTargetPlatform == TargetPlatform.iOS) {
         final bundle = widget.session.exportCompleteRecoveryKitBundle();
         final bytes = Uint8List.fromList(utf8.encode(bundle.kitJson));
+        var warnNonAcl = false;
         try {
-          final picked = await FilePicker.saveFile(
-            dialogTitle: l10n.downloadCompleteRecoveryKitButton,
-            fileName: suggestedName,
-            bytes: bytes,
-          );
-          final pickedStr = picked?.toString().trim() ?? '';
-          if (pickedStr.isNotEmpty && mounted) {
+          String? savedTarget;
+          if (defaultTargetPlatform == TargetPlatform.iOS) {
+            try {
+              savedTarget = await AppleStorageBridge.exportBytesOnIOS(
+                suggestedFileName: suggestedName,
+                bytes: bytes,
+              );
+            } on MissingPluginException {
+              savedTarget = await _fallbackSaveCompleteRecoveryKitToDownloads(
+                suggestedName: suggestedName,
+              );
+              warnNonAcl =
+                  savedTarget != null &&
+                  savedTarget.trim().isNotEmpty &&
+                  _resolveNonPersistentAclWarning();
+            }
+          } else {
+            try {
+              savedTarget = await AndroidSafBridge.saveBytesViaSafDocument(
+                suggestedFileName: suggestedName,
+                bytes: bytes,
+              );
+            } on MissingPluginException {
+              savedTarget = await _fallbackSaveCompleteRecoveryKitToDownloads(
+                suggestedName: suggestedName,
+              );
+              warnNonAcl =
+                  savedTarget != null &&
+                  savedTarget.trim().isNotEmpty &&
+                  _resolveNonPersistentAclWarning();
+            }
+          }
+          final trimmed = savedTarget?.trim() ?? '';
+          if (trimmed.isNotEmpty && mounted) {
             setState(() {
-              _gateFeedback = pickedStr;
+              _gateFeedback = trimmed;
               _gateFeedbackIsError = false;
+              _nonPersistentAclWarning = warnNonAcl;
             });
           }
         } finally {
-          bytes.fillRange(0, bytes.length, 0);
+          if (bytes.isNotEmpty) {
+            bytes.fillRange(0, bytes.length, 0);
+          }
         }
         return;
       }

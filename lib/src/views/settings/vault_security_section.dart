@@ -620,7 +620,12 @@ class SettingsVaultSecuritySection extends StatelessWidget {
         ? const Color(0xFFF87171)
         : const Color(0xFFB91C1C);
 
-    final statusTitle = report.updateAvailable
+    final trimmedTargetDigest = report.targetBlake3Hex?.trim() ?? '';
+    final hasTargetArtifact = trimmedTargetDigest.isNotEmpty;
+    final hasActionableUpdate = report.updateAvailable && hasTargetArtifact;
+    final hasTargetlessManifestAdvance =
+        report.updateAvailable && !hasTargetArtifact;
+    final statusTitle = hasActionableUpdate
         ? l10n.updateAvailableTitle(report.latestVersion)
         : l10n.updateUpToDateTitle(report.compiledVersion);
 
@@ -660,6 +665,19 @@ class SettingsVaultSecuritySection extends StatelessWidget {
         ? report.targetFilename!.trim()
         : report.targetKey;
 
+    final statusBorderColor = report.currentEpochRevoked
+        ? errorBorder
+        : hasActionableUpdate
+        ? infoBorder
+        : hasTargetlessManifestAdvance
+        ? warningBorder
+        : successBorder;
+    final (IconData statusIcon, Color statusIconColor) = hasActionableUpdate
+        ? (Icons.system_update_alt_outlined, infoFg)
+        : hasTargetlessManifestAdvance
+        ? (Icons.info_outline, warningFg)
+        : (Icons.check_circle_outline, successFg);
+
     return Semantics(
       container: true,
       liveRegion: true,
@@ -671,10 +689,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
         decoration: BoxDecoration(
           color: surfaceBg,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: report.currentEpochRevoked ? errorBorder : successBorder,
-            width: 1.5,
-          ),
+          border: Border.all(color: statusBorderColor, width: 1.5),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -682,13 +697,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  report.updateAvailable
-                      ? Icons.system_update_alt_outlined
-                      : Icons.check_circle_outline,
-                  size: 20,
-                  color: successFg,
-                ),
+                Icon(statusIcon, size: 20, color: statusIconColor),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -717,14 +726,10 @@ class SettingsVaultSecuritySection extends StatelessWidget {
                 fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
               ),
             ),
-            if (report.targetBlake3Hex != null &&
-                report.targetBlake3Hex!.isNotEmpty) ...[
+            if (hasTargetArtifact) ...[
               const SizedBox(height: 6),
               Text(
-                l10n.updateTargetBlake3Label(
-                  targetName,
-                  report.targetBlake3Hex!,
-                ),
+                l10n.updateTargetBlake3Label(targetName, trimmedTargetDigest),
                 key: AppKeys.textUpdateTargetDigest,
                 softWrap: true,
                 style: TextStyle(
@@ -776,7 +781,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
                 theme: theme,
               ),
             ],
-            if (report.updateAvailable) ...[
+            if (hasActionableUpdate) ...[
               const SizedBox(height: 10),
               Text(
                 l10n.updateManualConfirmInstallNote,
@@ -791,8 +796,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
             if (!(isWebPlatform ?? kIsWeb) &&
                 (targetPlatformOverride ?? defaultTargetPlatform) ==
                     TargetPlatform.android &&
-                report.updateAvailable &&
-                (report.targetBlake3Hex?.trim().isNotEmpty ?? false) &&
+                hasActionableUpdate &&
                 (report.targetFilename?.trim().toLowerCase().endsWith('.apk') ??
                     false) &&
                 onInstallVerifiedApkUpdate != null) ...[

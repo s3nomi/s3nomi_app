@@ -184,7 +184,80 @@ thread_local! {
 }
 
 #[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
-type S3nomiBridgeThreadPool = flutter_rust_bridge::for_generated::SimpleThreadPool;
+type NativeBridgeJob = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+fn resolve_native_bridge_worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(4, 8)
+}
+
+#[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+#[flutter_rust_bridge::frb(ignore)]
+pub struct NativeBridgeThreadPool {
+    sender: std::sync::mpsc::Sender<NativeBridgeJob>,
+}
+
+#[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+impl std::fmt::Debug for NativeBridgeThreadPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeBridgeThreadPool").finish()
+    }
+}
+
+#[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+impl NativeBridgeThreadPool {
+    fn new(worker_count: usize) -> Self {
+        let count = worker_count.max(1);
+        let (sender, receiver) = std::sync::mpsc::channel::<NativeBridgeJob>();
+        let shared_rx = std::sync::Arc::new(std::sync::Mutex::new(receiver));
+        let mut spawned = 0usize;
+
+        for idx in 0..count {
+            let rx = std::sync::Arc::clone(&shared_rx);
+            let spawn_res = std::thread::Builder::new()
+                .name(format!("s3nomi-frb-worker-{idx}"))
+                .stack_size(crate::oob_read::client_pool::NATIVE_WORKER_STACK_BYTES)
+                .spawn(move || loop {
+                    let job = {
+                        let guard = rx.lock().unwrap_or_else(|p| p.into_inner());
+                        guard.recv()
+                    };
+                    match job {
+                        Ok(task) => {
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+                        }
+                        Err(_) => break,
+                    }
+                });
+            if spawn_res.is_ok() {
+                spawned += 1;
+            }
+        }
+
+        assert!(
+            spawned > 0,
+            "failed to spawn native FRB worker threads with 8 MiB stacks"
+        );
+
+        Self { sender }
+    }
+}
+
+#[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+impl flutter_rust_bridge::BaseThreadPool for NativeBridgeThreadPool {
+    fn execute<F>(&self, job: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let _ = self.sender.send(Box::new(job));
+    }
+}
+
+#[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+type S3nomiBridgeThreadPool = NativeBridgeThreadPool;
 
 #[cfg(all(feature = "frb-ffi", target_family = "wasm"))]
 type S3nomiBridgeThreadPool =
@@ -192,7 +265,24 @@ type S3nomiBridgeThreadPool =
 
 #[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
 fn create_bridge_handler() -> flutter_rust_bridge::DefaultHandler<S3nomiBridgeThreadPool> {
-    flutter_rust_bridge::DefaultHandler::new_simple(Default::default())
+    let worker_count = resolve_native_bridge_worker_count();
+    let thread_pool = NativeBridgeThreadPool::new(worker_count);
+    let async_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_count)
+        .thread_name("s3nomi-frb-async")
+        .thread_stack_size(crate::oob_read::client_pool::NATIVE_WORKER_STACK_BYTES)
+        .enable_all()
+        .build()
+        .expect("failed to build native FRB Tokio runtime with 8 MiB worker stacks");
+
+    flutter_rust_bridge::for_generated::SimpleHandler::new(
+        flutter_rust_bridge::for_generated::SimpleExecutor::new(
+            flutter_rust_bridge::for_generated::NoOpErrorListener,
+            thread_pool,
+            flutter_rust_bridge::SimpleAsyncRuntime(std::panic::AssertUnwindSafe(async_runtime)),
+        ),
+        flutter_rust_bridge::for_generated::NoOpErrorListener,
+    )
 }
 
 #[cfg(all(feature = "frb-ffi", target_family = "wasm"))]
@@ -304,5 +394,59 @@ mod tests {
             ),
             2
         );
+    }
+
+    #[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+    #[inline(never)]
+    fn probe_four_mib_stack_frame() -> u8 {
+        let mut frame = [0u8; 4 * 1024 * 1024];
+        frame[0] = std::hint::black_box(0x5a);
+        frame[frame.len() / 2] = std::hint::black_box(0xa5);
+        frame[frame.len() - 1] = std::hint::black_box(0x3c);
+        let probe_ref = std::hint::black_box(&frame);
+        std::hint::black_box(
+            probe_ref[0] ^ probe_ref[probe_ref.len() / 2] ^ probe_ref[probe_ref.len() - 1],
+        )
+    }
+
+    #[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+    #[test]
+    fn native_bridge_worker_count_is_bounded() {
+        let count = super::resolve_native_bridge_worker_count();
+        assert!((4..=8).contains(&count), "unexpected worker count {count}");
+    }
+
+    #[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+    #[test]
+    fn native_bridge_worker_pool_executes_four_mib_stack_frame_without_overflow() {
+        use flutter_rust_bridge::BaseThreadPool;
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::FLUTTER_RUST_BRIDGE_HANDLER
+            .thread_pool()
+            .execute(move || {
+                let checksum = probe_four_mib_stack_frame();
+                tx.send(checksum).expect("send checksum");
+            });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("worker pool task completed");
+        assert_eq!(result, 0x5a ^ 0xa5 ^ 0x3c);
+    }
+
+    #[cfg(all(feature = "frb-ffi", not(target_family = "wasm")))]
+    #[test]
+    fn native_bridge_async_runtime_executes_four_mib_stack_frame_without_overflow() {
+        use flutter_rust_bridge::BaseAsyncRuntime;
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::FLUTTER_RUST_BRIDGE_HANDLER
+            .async_runtime()
+            .spawn(async move {
+                let checksum = probe_four_mib_stack_frame();
+                tx.send(checksum).expect("send checksum");
+            });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("async runtime task completed");
+        assert_eq!(result, 0x5a ^ 0xa5 ^ 0x3c);
     }
 }

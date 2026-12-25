@@ -1,6 +1,11 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
+import '../../models/web_transfer_models.dart';
+import '../../rust/api/client.dart';
+
 /// Virtual staging filesystem used strictly for explicit `writeLocalFile*` /
 /// test staging on Web (never populated by browser downloads).
 final Map<String, Uint8List> _webStagedFiles = <String, Uint8List>{};
@@ -193,21 +198,99 @@ List<String> listLocalDirectorySubdirsSync(String dirPath) {
   return subdirs;
 }
 
+/// Tracks and bounds Dart `Uint8List` copies accumulated for a Web folder `.zip`
+/// `Blob` download fallback, enforcing the active mobile (`200 MiB`) or desktop
+/// (`1 GiB`) tab-memory ceiling and zero-filling every retained segment buffer
+/// both after `Blob` construction and on error/cancellation.
+class WebZipBlobBufferTracker {
+  final int Function() resolveBlobCapBytes;
+  final List<Uint8List> _chunkCopies = <Uint8List>[];
+  int _accumulatedBytes = 0;
+
+  WebZipBlobBufferTracker({required this.resolveBlobCapBytes});
+
+  int get accumulatedBytes => _accumulatedBytes;
+
+  @visibleForTesting
+  List<Uint8List> get retainedChunkCopies =>
+      List<Uint8List>.unmodifiable(_chunkCopies);
+
+  static String formatBlobCapLabel(int blobCapBytes) =>
+      blobCapBytes == kMaxMobileWebBlobDownloadBytes
+      ? '200 MiB mobile'
+      : '1 GiB';
+
+  void ensureWithinCap({required int incomingBytes}) {
+    final blobCap = resolveBlobCapBytes();
+    if (incomingBytes < 0 ||
+        incomingBytes > blobCap ||
+        _accumulatedBytes > blobCap - incomingBytes) {
+      final capLabel = formatBlobCapLabel(blobCap);
+      throw S3nomiError(
+        code: S3nomiErrorCode.objectTooLargeForBuffer,
+        message:
+            'Folder ZIP archive exceeds $capLabel browser Blob memory safety limit; '
+            'use a Chromium browser supporting File System Access or the native desktop/mobile client.',
+      );
+    }
+  }
+
+  /// Validates the active cap, appends a private `Uint8List` copy of [segment],
+  /// advances [accumulatedBytes], and returns that copy (or `null` if empty).
+  Uint8List? recordSegment(Uint8List segment) {
+    ensureWithinCap(incomingBytes: segment.length);
+    if (segment.isEmpty) {
+      return null;
+    }
+    final copy = Uint8List.fromList(segment);
+    _chunkCopies.add(copy);
+    _accumulatedBytes += copy.length;
+    return copy;
+  }
+
+  /// Zero-fills 100% of retained Dart `Uint8List` segment copies and invokes
+  /// [onCleared] (e.g. to clear the companion JS `Blob` parts list).
+  void scrubAndClear({void Function()? onCleared}) {
+    for (final buf in _chunkCopies) {
+      buf.fillRange(0, buf.length, 0);
+    }
+    _chunkCopies.clear();
+    onCleared?.call();
+  }
+}
+
+Uint8List Function(String path)? _debugReadLocalFileBytesOverride;
+
+@visibleForTesting
+void setDebugReadLocalFileBytesOverride(
+  Uint8List Function(String path)? override,
+) {
+  _debugReadLocalFileBytesOverride = override;
+}
+
 /// Web counterpart of `platform_io_io.dart`'s streaming chunk pump.
 Future<void> pumpLocalFileChunks(
   String path,
   Future<void> Function(Uint8List chunk) onChunk, {
   int chunkBytes = 2 * 1024 * 1024,
 }) async {
-  final data = readLocalFileBytesSync(path);
-  if (data.isEmpty) return;
-  for (var offset = 0; offset < data.length; offset += chunkBytes) {
-    final end = (offset + chunkBytes).clamp(0, data.length);
-    final slice = Uint8List.fromList(data.sublist(offset, end));
-    try {
-      await onChunk(slice);
-    } finally {
-      slice.fillRange(0, slice.length, 0);
+  final override = _debugReadLocalFileBytesOverride;
+  final data = override != null ? override(path) : readLocalFileBytesSync(path);
+  try {
+    if (data.isEmpty) return;
+    if (chunkBytes <= 0) {
+      throw RangeError.value(chunkBytes, 'chunkBytes', 'must be positive');
     }
+    for (var offset = 0; offset < data.length; offset += chunkBytes) {
+      final end = (offset + chunkBytes).clamp(0, data.length);
+      final slice = Uint8List.fromList(data.sublist(offset, end));
+      try {
+        await onChunk(slice);
+      } finally {
+        slice.fillRange(0, slice.length, 0);
+      }
+    }
+  } finally {
+    data.fillRange(0, data.length, 0);
   }
 }

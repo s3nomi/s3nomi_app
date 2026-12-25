@@ -67,8 +67,6 @@ class S3MockStoredObject {
   }
 }
 
-enum S3SigV4AuthStatus { valid, invalidAccessKeyId, signatureDoesNotMatch }
-
 class S3MockMultipartMeta {
   final String bucket;
   final String key;
@@ -91,6 +89,7 @@ class S3MockStoredShare {
   final String shareId;
   final String bucket;
   final String key;
+  final String? ownerTenant;
   final String? revokeVerifierB64;
   final Uint8List sealedBytes;
   final int createdAtMs;
@@ -103,6 +102,7 @@ class S3MockStoredShare {
     required this.shareId,
     required this.bucket,
     required this.key,
+    this.ownerTenant,
     this.revokeVerifierB64,
     required this.sealedBytes,
     required this.createdAtMs,
@@ -131,9 +131,17 @@ class S3MockEngine {
   bool _initialSyncCommitTimeoutMode;
   bool _initialTimeoutPresetServer;
   bool _initialEnforceZeroKnowledge;
+  bool _initialSharesEligible;
+
+  static const int kSigV4MaxClockSkewSecs = 900;
+  static const int kSigV4ReplayWindowMs = 1200000;
 
   final Map<String, Map<String, S3MockStoredObject>> buckets =
       <String, Map<String, S3MockStoredObject>>{};
+  final Map<String, String> bucketOwners = <String, String>{};
+  final Map<String, String> tenantByAccessKey = <String, String>{};
+  final Set<String> deactivatedTenants = <String>{};
+  final Map<String, int> _replayCache = <String, int>{};
   final Map<String, Map<int, Uint8List>> multipartUploads =
       <String, Map<int, Uint8List>>{};
   final Map<String, S3MockMultipartMeta> multipartUploadMeta =
@@ -188,22 +196,41 @@ class S3MockEngine {
     bool syncCommitTimeoutMode = false,
     bool timeoutPresetServer = false,
     bool enforceZeroKnowledgeInspection = false,
-    this.sharesEligible = false,
+    bool sharesEligible = false,
   }) : defaultEnvelopeBytes = defaultEnvelopeBytes ?? Uint8List(0),
        _initialVerifySigV4 = verifySigV4,
        _initialAutoCommitSpooledOnManifest = autoCommitSpooledOnManifest,
        _initialSyncCommitTimeoutMode = syncCommitTimeoutMode,
        _initialTimeoutPresetServer = timeoutPresetServer,
        _initialEnforceZeroKnowledge = enforceZeroKnowledgeInspection,
+       _initialSharesEligible = sharesEligible,
        verifySigV4 = verifySigV4,
        autoCommitSpooledOnManifest = autoCommitSpooledOnManifest,
        syncCommitTimeoutMode = syncCommitTimeoutMode,
        timeoutPresetServer = timeoutPresetServer,
-       enforceZeroKnowledgeInspection = enforceZeroKnowledgeInspection {
+       enforceZeroKnowledgeInspection = enforceZeroKnowledgeInspection,
+       sharesEligible = sharesEligible {
     _initialPersistentBuckets.addAll(initialPersistentBuckets);
     _initialExtraListedBuckets.addAll(initialExtraListedBuckets);
     reset();
   }
+
+  static Map<String, String> defaultTenantByAccessKey() => <String, String>{
+    'AKIA_MOCK_TEST': 'test-tenant',
+    'AKIA_TEST': 'test-tenant',
+    'AKIA_DRIVER_TEST_KEY': 'test-tenant',
+    'AKIA_FIXTURE_S3NOMI': 'test-tenant',
+    'AKIA_S3NOMI_LIVE_DRIVER': 'test-tenant',
+    'AKIA_UNIT_TEST_KEY': 'test-tenant',
+    'AKIA_UPLOAD_DIALOG': 'test-tenant',
+    'AKIA_SYNC_TEST': 'test-tenant',
+    'AKIA_TEST_KEY': 'test-tenant',
+    'AK_DRV': 'test-tenant',
+    'ak': 'test-tenant',
+    'ak-test': 'test-tenant',
+    'ak1': 'tenant-1',
+    'ak2': 'tenant-2',
+  };
 
   static Map<String, String> defaultCredentials() => <String, String>{
     'AKIA_MOCK_TEST': 'SECRET_MOCK_TEST_KEY',
@@ -235,6 +262,7 @@ class S3MockEngine {
     syncCommitTimeoutMode = _initialSyncCommitTimeoutMode;
     timeoutPresetServer = _initialTimeoutPresetServer;
     enforceZeroKnowledgeInspection = _initialEnforceZeroKnowledge;
+    sharesEligible = _initialSharesEligible;
     putDelayMs = 0;
     defaultPutBatchOffset = 0;
     listPageSize = null;
@@ -246,6 +274,9 @@ class S3MockEngine {
     gatewayTenantHeader = null;
     gatewayOwnerId = null;
     buckets.clear();
+    bucketOwners.clear();
+    deactivatedTenants.clear();
+    _replayCache.clear();
     multipartUploads.clear();
     multipartUploadMeta.clear();
     abortedUploadIds.clear();
@@ -276,24 +307,17 @@ class S3MockEngine {
     credentials
       ..clear()
       ..addAll(defaultCredentials());
+    tenantByAccessKey
+      ..clear()
+      ..addAll(defaultTenantByAccessKey());
   }
 
   static void applyCorsHeaders(HttpRequest req) {
     final reqHeaders = req.headers.value('access-control-request-headers');
+    final defaultAllowed = kS3MockCorsAllowedHeaders.join(', ');
     final allowHeaders = (reqHeaders != null && reqHeaders.isNotEmpty)
-        ? '$reqHeaders, authorization, cache-control, pragma, x-amz-date, '
-              'x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, '
-              'x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, '
-              'x-s3nomi-standalone, x-amz-meta-standalone, '
-              'x-s3nomi-versioning-mode, x-amz-copy-source, '
-              'x-amz-metadata-directive, x-amz-copy-source-if-match, '
-              'range, if-match, if-none-match, if-range, content-type'
-        : 'authorization, cache-control, pragma, x-amz-date, x-amz-content-sha256, '
-              'x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, '
-              'x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, '
-              'x-amz-meta-standalone, x-s3nomi-versioning-mode, x-amz-copy-source, '
-              'x-amz-metadata-directive, x-amz-copy-source-if-match, '
-              'range, if-match, if-none-match, if-range, content-type';
+        ? '$reqHeaders, $defaultAllowed'
+        : defaultAllowed;
     req.response.headers
       ..set('Access-Control-Allow-Origin', '*')
       ..set(
@@ -317,7 +341,161 @@ class S3MockEngine {
         .replaceAll("'", '&apos;');
   }
 
+  static bool _isRfc3986Unreserved(int byte) {
+    return (byte >= 0x41 && byte <= 0x5A) ||
+        (byte >= 0x61 && byte <= 0x7A) ||
+        (byte >= 0x30 && byte <= 0x39) ||
+        byte == 0x2D ||
+        byte == 0x5F ||
+        byte == 0x2E ||
+        byte == 0x7E;
+  }
+
+  static String uriEncodeSigV4(String input) {
+    final bytes = utf8.encode(input);
+    final sb = StringBuffer();
+    const hexChars = '0123456789ABCDEF';
+    for (final b in bytes) {
+      if (_isRfc3986Unreserved(b)) {
+        sb.writeCharCode(b);
+      } else {
+        sb
+          ..write('%')
+          ..write(hexChars[(b >> 4) & 0x0F])
+          ..write(hexChars[b & 0x0F]);
+      }
+    }
+    return sb.toString();
+  }
+
+  static String? rfc3986PercentDecode(String raw) {
+    final bytes = utf8.encode(raw);
+    final out = <int>[];
+    for (var i = 0; i < bytes.length; i++) {
+      final b = bytes[i];
+      if (b == 0x25) {
+        if (i + 2 >= bytes.length) return null;
+        final hi = _hexNibble(bytes[i + 1]);
+        final lo = _hexNibble(bytes[i + 2]);
+        if (hi < 0 || lo < 0) return null;
+        out.add((hi << 4) | lo);
+        i += 2;
+      } else {
+        out.add(b);
+      }
+    }
+    try {
+      return utf8.decode(out, allowMalformed: false);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static int _hexNibble(int byte) {
+    if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+    if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
+    if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
+    return -1;
+  }
+
+  static String trimallHeaderValue(String raw) {
+    bool isAsciiHttpWs(int cu) =>
+        cu == 0x20 || cu == 0x09 || cu == 0x0D || cu == 0x0A;
+    var start = 0;
+    var end = raw.length;
+    while (start < end && isAsciiHttpWs(raw.codeUnitAt(start))) {
+      start++;
+    }
+    while (end > start && isAsciiHttpWs(raw.codeUnitAt(end - 1))) {
+      end--;
+    }
+    final sb = StringBuffer();
+    var prevWs = false;
+    for (var i = start; i < end; i++) {
+      final cu = raw.codeUnitAt(i);
+      if (isAsciiHttpWs(cu)) {
+        if (!prevWs) {
+          sb.write(' ');
+          prevWs = true;
+        }
+      } else {
+        sb.writeCharCode(cu);
+        prevWs = false;
+      }
+    }
+    return sb.toString();
+  }
+
+  static bool _isLowercaseHex64(String value) {
+    if (value.length != 64) return false;
+    for (var i = 0; i < 64; i++) {
+      final c = value.codeUnitAt(i);
+      final ok = (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66);
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  static bool _isMutatingMethod(String method) {
+    return method == 'PUT' ||
+        method == 'POST' ||
+        method == 'DELETE' ||
+        method == 'PATCH';
+  }
+
+  static int _floorDivSecs(int epochMs) {
+    return epochMs >= 0 ? epochMs ~/ 1000 : ((epochMs - 999) ~/ 1000);
+  }
+
+  static int? _parseSigV4TimestampSeconds(String amzDate) {
+    if (!RegExp(r'^\d{8}T\d{6}Z$').hasMatch(amzDate)) return null;
+    final year = int.parse(amzDate.substring(0, 4));
+    final month = int.parse(amzDate.substring(4, 6));
+    final day = int.parse(amzDate.substring(6, 8));
+    final hour = int.parse(amzDate.substring(9, 11));
+    final minute = int.parse(amzDate.substring(11, 13));
+    final second = int.parse(amzDate.substring(13, 15));
+    if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+      return null;
+    }
+    final dt = DateTime.utc(year, month, day, hour, minute, second);
+    if (dt.year != year ||
+        dt.month != month ||
+        dt.day != day ||
+        dt.hour != hour ||
+        dt.minute != minute ||
+        dt.second != second) {
+      return null;
+    }
+    return _floorDivSecs(dt.millisecondsSinceEpoch);
+  }
+
+  static String? canonicalizeQueryStrict(String rawQuery) {
+    if (rawQuery.isEmpty) return '';
+    final encodedPairs = <({String key, String value})>[];
+    for (final seg in rawQuery.split('&')) {
+      if (seg.isEmpty) continue;
+      final eq = seg.indexOf('=');
+      final rawKey = eq >= 0 ? seg.substring(0, eq) : seg;
+      final rawVal = eq >= 0 ? seg.substring(eq + 1) : '';
+      final decKey = rfc3986PercentDecode(rawKey);
+      final decVal = rfc3986PercentDecode(rawVal);
+      if (decKey == null || decVal == null) return null;
+      encodedPairs.add((
+        key: uriEncodeSigV4(decKey),
+        value: uriEncodeSigV4(decVal),
+      ));
+    }
+    encodedPairs.sort((a, b) {
+      final cmp = a.key.compareTo(b.key);
+      return cmp != 0 ? cmp : a.value.compareTo(b.value);
+    });
+    return encodedPairs.map((p) => '${p.key}=${p.value}').join('&');
+  }
+
   static String canonicalizeQuery(String rawQuery) {
+    final strict = canonicalizeQueryStrict(rawQuery);
+    if (strict != null) return strict;
     if (rawQuery.isEmpty) return '';
     final normalized = <String>[
       for (final p in rawQuery.split('&'))
@@ -326,26 +504,36 @@ class S3MockEngine {
     normalized.sort((a, b) {
       final eqA = a.indexOf('=');
       final eqB = b.indexOf('=');
-      final kA = a.substring(0, eqA);
-      final kB = b.substring(0, eqB);
-      final cmp = kA.compareTo(kB);
+      final cmp = a.substring(0, eqA).compareTo(b.substring(0, eqB));
       if (cmp != 0) return cmp;
       return a.substring(eqA + 1).compareTo(b.substring(eqB + 1));
     });
     return normalized.join('&');
   }
 
-  static S3SigV4AuthStatus verifyRequestSigV4({
+  static S3SigV4VerifyResult verifyRequestSigV4Detailed({
     required HttpRequest req,
     required Uint8List bodyBytes,
     required Map<String, String> credentials,
+    int? nowMs,
+    bool isControlPlane = false,
   }) {
-    final authHeader = req.headers.value('authorization') ?? '';
+    final authValues = req.headers['authorization'];
+    if (authValues == null || authValues.length != 1) {
+      return const S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.invalidAccessKeyId,
+        message: 'Missing or duplicate SigV4 Authorization header.',
+      );
+    }
+    final authHeader = authValues.first.trim();
     final match = RegExp(
       r'^AWS4-HMAC-SHA256\s+Credential=([^/]+)/([^/]+)/([^/]+)/([^/]+)/aws4_request,\s*SignedHeaders=([^,\s]+),\s*Signature=([0-9a-fA-F]+)$',
-    ).firstMatch(authHeader.trim());
+    ).firstMatch(authHeader);
     if (match == null) {
-      return S3SigV4AuthStatus.invalidAccessKeyId;
+      return const S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.invalidAccessKeyId,
+        message: 'Malformed SigV4 Authorization header.',
+      );
     }
 
     final accessKey = match.group(1)!;
@@ -353,14 +541,193 @@ class S3MockEngine {
     final region = match.group(3)!;
     final service = match.group(4)!;
     final signedHeadersRaw = match.group(5)!;
-    final providedSignature = match.group(6)!.toLowerCase();
+    final providedSignature = match.group(6)!;
+
+    // Validate structural SignedHeaders, timestamp, clock skew, payload hash, and query
+    // BEFORE probing credentials so malformed/skewed requests fail closed pre-lookup.
+    final signedHeaderNames = signedHeadersRaw.split(';');
+    final signedSet = <String>{};
+    String? prevHeader;
+    final canonicalHeadersBuf = StringBuffer();
+    for (final hName in signedHeaderNames) {
+      if (hName.isEmpty ||
+          hName != hName.toLowerCase() ||
+          hName.contains(RegExp(r'[\s\x00-\x1F\x7F]'))) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: 'Invalid header name in SignedHeaders.',
+        );
+      }
+      if (!signedSet.add(hName)) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: "Duplicate signed header '$hName'.",
+        );
+      }
+      if (prevHeader != null && hName.compareTo(prevHeader) <= 0) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: 'SignedHeaders must be sorted in ascending ASCII order.',
+        );
+      }
+      prevHeader = hName;
+      final vals = req.headers[hName];
+      if (vals == null || vals.isEmpty) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: "Missing signed header '$hName'.",
+        );
+      }
+      if (hName == 'host' &&
+          (vals.length > 1 || trimallHeaderValue(vals.first).isEmpty)) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: 'Invalid or duplicate Host header.',
+        );
+      }
+      final val = vals.map(trimallHeaderValue).join(',');
+      canonicalHeadersBuf.write('$hName:$val\n');
+    }
+
+    if (!signedSet.contains('host')) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'SignedHeaders must include host.',
+      );
+    }
+    if (!signedSet.contains('x-amz-date')) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'SignedHeaders must include x-amz-date.',
+      );
+    }
+    if (!signedSet.contains('x-amz-content-sha256')) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'SignedHeaders must include x-amz-content-sha256.',
+      );
+    }
+
+    String? unsignedAmzHeader;
+    req.headers.forEach((name, _) {
+      final lower = name.toLowerCase();
+      if (lower.startsWith('x-amz-') && !signedSet.contains(lower)) {
+        unsignedAmzHeader ??= lower;
+      }
+    });
+    if (unsignedAmzHeader != null) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message:
+            "Unsigned header '$unsignedAmzHeader' must be included in SignedHeaders.",
+      );
+    }
+
+    final amzDateValues = req.headers['x-amz-date'];
+    if (amzDateValues == null || amzDateValues.length != 1) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'Missing or duplicate x-amz-date header.',
+      );
+    }
+    final dateIso = trimallHeaderValue(amzDateValues.first);
+    final reqTsSecs = _parseSigV4TimestampSeconds(dateIso);
+    if (reqTsSecs == null) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'Invalid x-amz-date format; expected YYYYMMDDTHHMMSSZ.',
+      );
+    }
+    if (dateIso.substring(0, 8) != dateStamp) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'x-amz-date does not match credential scope date.',
+      );
+    }
+
+    final effectiveNowMs =
+        nowMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
+    final nowSecs = _floorDivSecs(effectiveNowMs);
+    if (reqTsSecs < nowSecs - kSigV4MaxClockSkewSecs ||
+        reqTsSecs > nowSecs + kSigV4MaxClockSkewSecs) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.requestTimeTooSkewed,
+        accessKey: accessKey,
+        requestTimestampSeconds: reqTsSecs,
+        message: 'The difference between the request time and the current time is too large.',
+      );
+    }
+
+    final shaValues = req.headers['x-amz-content-sha256'];
+    if (shaValues == null || shaValues.length != 1) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'Missing or duplicate x-amz-content-sha256 header.',
+      );
+    }
+    final payloadHash = trimallHeaderValue(shaValues.first);
+    final computedBodyHash = sha256.convert(bodyBytes).toString();
+    if (payloadHash == 'UNSIGNED-PAYLOAD') {
+      if (isControlPlane && bodyBytes.isNotEmpty) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: 'UNSIGNED-PAYLOAD is not permitted for non-empty control-plane bodies.',
+        );
+      }
+    } else if (!_isLowercaseHex64(payloadHash) ||
+        payloadHash != computedBodyHash) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'x-amz-content-sha256 does not match the SHA-256 digest of the request body.',
+      );
+    }
+
+    final canonicalQuery = canonicalizeQueryStrict(req.requestedUri.query);
+    if (canonicalQuery == null) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'Invalid percent-encoding in query string.',
+      );
+    }
 
     if (accessKey.contains('INVALID') || accessKey.contains('REVOKED')) {
-      return S3SigV4AuthStatus.invalidAccessKeyId;
+      return const S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.invalidAccessKeyId,
+        message:
+            'The AWS Access Key Id you provided does not exist in our records.',
+      );
     }
     final secretKey = credentials[accessKey];
     if (secretKey == null) {
-      return S3SigV4AuthStatus.invalidAccessKeyId;
+      return const S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.invalidAccessKeyId,
+        message:
+            'The AWS Access Key Id you provided does not exist in our records.',
+      );
+    }
+
+    if (!_isLowercaseHex64(providedSignature)) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.signatureDoesNotMatch,
+        accessKey: accessKey,
+        message: 'SigV4 signature must be 64 lowercase hexadecimal characters.',
+      );
     }
 
     final method = req.method.toUpperCase();
@@ -368,22 +735,6 @@ class S3MockEngine {
     // the exact canonical URI signed by the Rust SigV4 client.
     final rawUriPath = req.requestedUri.path;
     final canonicalUri = rawUriPath.isEmpty ? '/' : rawUriPath;
-    final canonicalQuery = canonicalizeQuery(req.requestedUri.query);
-
-    final signedHeaderNames = signedHeadersRaw.split(';');
-    final canonicalHeadersBuf = StringBuffer();
-    for (final hName in signedHeaderNames) {
-      final vals = req.headers[hName];
-      final val = vals == null ? '' : vals.map((v) => v.trim()).join(',');
-      canonicalHeadersBuf.write('$hName:$val\n');
-    }
-
-    final computedBodyHash = sha256.convert(bodyBytes).toString();
-    final payloadHash =
-        req.headers.value('x-amz-content-sha256') ?? computedBodyHash;
-    if (payloadHash != 'UNSIGNED-PAYLOAD' && payloadHash != computedBodyHash) {
-      return S3SigV4AuthStatus.signatureDoesNotMatch;
-    }
 
     final canonicalRequest =
         '$method\n'
@@ -396,7 +747,6 @@ class S3MockEngine {
     final canonicalRequestHash = sha256
         .convert(utf8.encode(canonicalRequest))
         .toString();
-    final dateIso = req.headers.value('x-amz-date') ?? '';
     final credentialScope = '$dateStamp/$region/$service/aws4_request';
     final stringToSign =
         'AWS4-HMAC-SHA256\n'
@@ -419,10 +769,125 @@ class S3MockEngine {
       kSigning,
     ).convert(utf8.encode(stringToSign)).toString().toLowerCase();
 
-    if (providedSignature != expectedSignature) {
-      return S3SigV4AuthStatus.signatureDoesNotMatch;
+    if (!_constantTimeEquals(providedSignature, expectedSignature)) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.signatureDoesNotMatch,
+        accessKey: accessKey,
+        requestTimestampSeconds: reqTsSecs,
+        message: 'The request signature we calculated does not match the signature you provided.',
+      );
     }
-    return S3SigV4AuthStatus.valid;
+
+    return S3SigV4VerifyResult(
+      status: S3SigV4AuthStatus.valid,
+      accessKey: accessKey,
+      requestTimestampSeconds: reqTsSecs,
+      signatureHex: providedSignature,
+    );
+  }
+
+  static bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  static S3SigV4AuthStatus verifyRequestSigV4({
+    required HttpRequest req,
+    required Uint8List bodyBytes,
+    required Map<String, String> credentials,
+    int? nowMs,
+    bool isControlPlane = false,
+  }) {
+    return verifyRequestSigV4Detailed(
+      req: req,
+      bodyBytes: bodyBytes,
+      credentials: credentials,
+      nowMs: nowMs,
+      isControlPlane: isControlPlane,
+    ).status;
+  }
+
+  bool _checkAndRecordReplay({
+    required String accessKey,
+    required int requestTimestampSeconds,
+    required String signatureHex,
+    required int nowMs,
+  }) {
+    _replayCache.removeWhere((_, expiresAtMs) => expiresAtMs <= nowMs);
+    final keyMaterial =
+        's3nomi-sigv4-mutating-replay-v1\x00$accessKey\x00$requestTimestampSeconds\x00$signatureHex';
+    final digest = sha256.convert(utf8.encode(keyMaterial)).toString();
+    final existingExpiry = _replayCache[digest];
+    if (existingExpiry != null && existingExpiry > nowMs) {
+      return false;
+    }
+    final reqTsMs = requestTimestampSeconds * 1000;
+    _replayCache[digest] = math.max(
+      nowMs + kSigV4ReplayWindowMs,
+      reqTsMs + (kSigV4MaxClockSkewSecs * 1000),
+    );
+    return true;
+  }
+
+  String? _resolveTenantForAccessKey(String? accessKey) {
+    if (accessKey == null || accessKey.isEmpty) return null;
+    return tenantByAccessKey[accessKey] ?? 'test-tenant';
+  }
+
+  bool _isBucketOwnedByOtherTenant(String? callerTenant, String bucket) {
+    if (callerTenant == null || callerTenant.isEmpty) return false;
+    final owner = bucketOwners[bucket];
+    return owner != null && owner != callerTenant;
+  }
+
+  void _commitBucketOwner(String? callerTenant, String bucket) {
+    if (callerTenant != null && callerTenant.isNotEmpty) {
+      bucketOwners.putIfAbsent(bucket, () => callerTenant);
+    }
+  }
+
+  void _cleanupEphemeralBucketIfEmpty(String bucket) {
+    final spooledSync = spooledSyncKeysByBucket[bucket];
+    if (spooledSync != null && spooledSync.isEmpty) {
+      spooledSyncKeysByBucket.remove(bucket);
+    }
+    final spooledStandalone = spooledStandaloneKeysByBucket[bucket];
+    if (spooledStandalone != null && spooledStandalone.isEmpty) {
+      spooledStandaloneKeysByBucket.remove(bucket);
+    }
+    final hasObjects = buckets[bucket]?.isNotEmpty ?? false;
+    final hasSpooledSync = spooledSyncKeysByBucket[bucket]?.isNotEmpty ?? false;
+    final hasSpooledStandalone =
+        spooledStandaloneKeysByBucket[bucket]?.isNotEmpty ?? false;
+    final hasMultipart = multipartUploadMeta.values.any(
+      (m) => m.bucket == bucket,
+    );
+    final hasVersioning = bucketVersioning.containsKey(bucket);
+    if (!persistentBuckets.contains(bucket) &&
+        !hasObjects &&
+        !hasSpooledSync &&
+        !hasSpooledStandalone &&
+        !hasMultipart &&
+        !hasVersioning) {
+      buckets.remove(bucket);
+      bucketOwners.remove(bucket);
+    }
+  }
+
+  Future<void> _sendJsonError(
+    HttpRequest req,
+    int statusCode,
+    String message,
+  ) async {
+    req.response
+      ..statusCode = statusCode
+      ..headers.contentType = ContentType.json
+      ..write(jsonEncode(<String, Object?>{'error': message}));
+    await req.response.close();
   }
 
   Map<String, Object?> handleControlCommand(
@@ -465,6 +930,9 @@ class S3MockEngine {
           _initialEnforceZeroKnowledge =
               payload['enforceZeroKnowledgeInspection'] as bool? ?? false;
         }
+        if (payload.containsKey('sharesEligible')) {
+          _initialSharesEligible = payload['sharesEligible'] as bool? ?? false;
+        }
         reset();
         return const <String, Object?>{'ok': true};
 
@@ -477,8 +945,15 @@ class S3MockEngine {
       case 'register_key':
         final ak = (payload['accessKey'] as String? ?? '').trim();
         final sk = (payload['secretKey'] as String? ?? '').trim();
+        final tenant = (payload['tenant'] as String? ?? '').trim();
         if (ak.isNotEmpty && sk.isNotEmpty) {
           credentials[ak] = sk;
+          if (tenant.isNotEmpty) {
+            tenantByAccessKey[ak] = tenant;
+            knownTenants.add(tenant);
+          } else {
+            tenantByAccessKey.putIfAbsent(ak, () => 'test-tenant');
+          }
         }
         return const <String, Object?>{'ok': true};
 
@@ -495,6 +970,15 @@ class S3MockEngine {
         final bucket = (payload['bucket'] as String? ?? 'test-bucket').trim();
         final rawKey = payload['key'] as String? ?? '';
         final key = rawKey.replaceAll(RegExp(r'^/+'), '');
+        final seedOwnerTenant =
+            (payload['ownerTenant'] as String? ??
+                    payload['tenant'] as String? ??
+                    '')
+                .trim();
+        if (seedOwnerTenant.isNotEmpty && bucket.isNotEmpty) {
+          bucketOwners[bucket] = seedOwnerTenant;
+          knownTenants.add(seedOwnerTenant);
+        }
         if (key.trim().isNotEmpty && bucket.isNotEmpty) {
           final size = (payload['size'] as num?)?.toInt() ?? 0;
           final dataMap = payload['dataMap'] as String? ?? 'spooled';
@@ -746,6 +1230,15 @@ class S3MockEngine {
         final bucket = (payload['bucket'] as String? ?? 'test-bucket').trim();
         final rawKey = payload['key'] as String? ?? '';
         final key = rawKey.replaceAll(RegExp(r'^/+'), '');
+        final seedOwnerTenant =
+            (payload['ownerTenant'] as String? ??
+                    payload['tenant'] as String? ??
+                    '')
+                .trim();
+        if (seedOwnerTenant.isNotEmpty && bucket.isNotEmpty) {
+          bucketOwners[bucket] = seedOwnerTenant;
+          knownTenants.add(seedOwnerTenant);
+        }
         final uploadId = (payload['uploadId'] as String? ?? '').trim();
         final initiated =
             (payload['initiatedIso8601'] as String? ?? '').trim().isNotEmpty
@@ -818,12 +1311,18 @@ class S3MockEngine {
         }
         if (tenant.isNotEmpty) {
           knownTenants.add(tenant);
+          for (final b in <String>{if (bucket.isNotEmpty) bucket}) {
+            bucketOwners[b] = tenant;
+          }
         }
         if (token != null) {
           activeMetricsToken = token.isEmpty ? null : token;
         }
         if (ak.isNotEmpty && sk.isNotEmpty) {
           credentials[ak] = sk;
+          if (tenant.isNotEmpty) {
+            tenantByAccessKey[ak] = tenant;
+          }
         }
         return const <String, Object?>{'ok': true};
 
@@ -839,12 +1338,18 @@ class S3MockEngine {
         if (bucket.isNotEmpty) {
           persistentBuckets.add(bucket);
           buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{});
+          if (tenant.isNotEmpty) {
+            bucketOwners[bucket] = tenant;
+          }
         }
         if (tenant.isNotEmpty) {
           knownTenants.add(tenant);
         }
         if (ak.isNotEmpty && sk.isNotEmpty) {
           credentials[ak] = sk;
+          if (tenant.isNotEmpty) {
+            tenantByAccessKey[ak] = tenant;
+          }
         }
         return const <String, Object?>{'ok': true};
 
@@ -1057,38 +1562,67 @@ class S3MockEngine {
         return;
       }
 
-      if (verifySigV4 && !syncCommitTimeoutMode) {
-        final authStatus = verifyRequestSigV4(
+      final isControlPlaneRoute =
+          segments.isNotEmpty && segments[0] == '_s3nomi';
+      final isJsonControlRoute =
+          segments.length >= 2 &&
+          segments[0] == '_s3nomi' &&
+          (segments[1] == 'shares' || segments[1] == 'notices');
+      final methodUpper = req.method.toUpperCase();
+      final nowMs = _nowMs();
+      String? callerTenant;
+
+      if (verifySigV4) {
+        final authResult = verifyRequestSigV4Detailed(
           req: req,
           bodyBytes: bodyBytes,
           credentials: credentials,
+          nowMs: nowMs,
+          isControlPlane: isControlPlaneRoute,
         );
-        if (authStatus == S3SigV4AuthStatus.invalidAccessKeyId) {
-          req.response.statusCode = 403;
-          req.response.headers.contentType = ContentType('application', 'xml');
-          req.response.write(
-            '<Error><Code>InvalidAccessKeyId</Code>'
-            '<Message>The AWS Access Key Id you provided does not exist in our records.</Message></Error>',
-          );
-          await req.response.close();
+        if (authResult.status != S3SigV4AuthStatus.valid) {
+          if (isJsonControlRoute) {
+            await _sendJsonError(req, 403, authResult.message);
+          } else {
+            final code = switch (authResult.status) {
+              S3SigV4AuthStatus.invalidAccessKeyId => 'InvalidAccessKeyId',
+              S3SigV4AuthStatus.signatureDoesNotMatch =>
+                'SignatureDoesNotMatch',
+              S3SigV4AuthStatus.requestTimeTooSkewed => 'RequestTimeTooSkewed',
+              S3SigV4AuthStatus.accessDenied => 'AccessDenied',
+              S3SigV4AuthStatus.valid => 'AccessDenied',
+            };
+            await _sendS3ErrorXml(req, 403, code, authResult.message);
+          }
           return;
         }
-        if (authStatus == S3SigV4AuthStatus.signatureDoesNotMatch) {
-          req.response.statusCode = 403;
-          req.response.headers.contentType = ContentType('application', 'xml');
-          req.response.write(
-            '<Error><Code>SignatureDoesNotMatch</Code>'
-            '<Message>The request signature we calculated does not match the signature you provided.</Message></Error>',
+        final verifiedAk = authResult.accessKey!;
+        final reqTsSecs = authResult.requestTimestampSeconds!;
+        final sigHex = authResult.signatureHex!;
+        if (_isMutatingMethod(methodUpper)) {
+          final fresh = _checkAndRecordReplay(
+            accessKey: verifiedAk,
+            requestTimestampSeconds: reqTsSecs,
+            signatureHex: sigHex,
+            nowMs: nowMs,
           );
-          await req.response.close();
-          return;
+          if (!fresh) {
+            const msg = 'Forbidden: Replayed SigV4 mutating request signature';
+            if (isJsonControlRoute) {
+              await _sendJsonError(req, 403, msg);
+            } else {
+              await _sendS3ErrorXml(req, 403, 'AccessDenied', msg);
+            }
+            return;
+          }
         }
+        callerTenant = _resolveTenantForAccessKey(verifiedAk);
       }
 
       _applyAdvisoryHeaders(req);
 
       if (req.method == 'GET' && segments.isEmpty) {
-        await _handleListBuckets(req);
+        await _handleListBuckets(req, callerTenant: callerTenant);
         return;
       }
 
@@ -1097,14 +1631,19 @@ class S3MockEngine {
           segments[0] == '_s3nomi' &&
           segments[1] == 'manifest') {
         final targetBucket = segments[2];
-        await _handleManifest(req, targetBucket);
+        await _handleManifest(req, targetBucket, callerTenant: callerTenant);
         return;
       }
 
       if (segments.length >= 2 &&
           segments[0] == '_s3nomi' &&
           segments[1] == 'shares') {
-        await _handleAuthenticatedShares(req, segments, bodyBytes);
+        await _handleAuthenticatedShares(
+          req,
+          segments,
+          bodyBytes,
+          callerTenant: callerTenant,
+        );
         return;
       }
 
@@ -1135,12 +1674,35 @@ class S3MockEngine {
       final key = decodedObjectKey ?? '';
 
       if (key.isEmpty && req.uri.queryParameters.containsKey('versioning')) {
-        await _handleBucketVersioning(req, bucket, bodyBytes);
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
+        await _handleBucketVersioning(
+          req,
+          bucket,
+          bodyBytes,
+          callerTenant: callerTenant,
+        );
         return;
       }
 
       // s3nomi provisions buckets lazily on PutObject; bucket-level PUT/DELETE return 501.
       if ((req.method == 'PUT' || req.method == 'DELETE') && key.isEmpty) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
         req.response.statusCode = 501;
         req.response.headers.contentType = ContentType('application', 'xml');
         req.response.write(
@@ -1154,6 +1716,15 @@ class S3MockEngine {
       if (req.method == 'POST' &&
           key.isEmpty &&
           req.uri.queryParameters.containsKey('delete')) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
         await _sendS3ErrorXml(
           req,
           501,
@@ -1163,7 +1734,62 @@ class S3MockEngine {
         return;
       }
 
+      if (req.method == 'HEAD' && key.isEmpty) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
+        final exists =
+            buckets.containsKey(bucket) || persistentBuckets.contains(bucket);
+        if (!exists) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchBucket',
+            'The specified bucket does not exist',
+          );
+          return;
+        }
+        req.response.statusCode = 200;
+        await req.response.close();
+        return;
+      }
+
       if (req.method == 'GET' && key.isEmpty) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
+        if (req.uri.queryParameters.containsKey('location')) {
+          if (!buckets.containsKey(bucket) &&
+              !persistentBuckets.contains(bucket)) {
+            await _sendS3ErrorXml(
+              req,
+              404,
+              'NoSuchBucket',
+              'The specified bucket does not exist',
+            );
+            return;
+          }
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          req.response.write(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">us-east-1</LocationConstraint>',
+          );
+          await req.response.close();
+          return;
+        }
         if (req.uri.queryParameters.containsKey('uploads')) {
           await _handleListMultipartUploads(req, bucket);
           return;
@@ -1175,6 +1801,15 @@ class S3MockEngine {
       if (req.method == 'POST' &&
           key.isNotEmpty &&
           req.uri.queryParameters.containsKey('uploads')) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
         final uploadId = 'mpu-${++_mpuCounter}';
         final standalone =
             !key.endsWith('/') && _isStandaloneCommitRequested(req);
@@ -1189,6 +1824,7 @@ class S3MockEngine {
           s3nBind: s3nBind,
           customMeta: customMeta,
         );
+        _commitBucketOwner(callerTenant, bucket);
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('application', 'xml');
         req.response.write(
@@ -1205,11 +1841,23 @@ class S3MockEngine {
       if (req.method == 'PUT' &&
           key.isNotEmpty &&
           req.uri.queryParameters.containsKey('uploadId')) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
         if (putDelayMs > 0) {
           await Future<void>.delayed(Duration(milliseconds: putDelayMs));
         }
         final uploadId = req.uri.queryParameters['uploadId']!;
-        final parts = multipartUploads[uploadId];
+        final meta = multipartUploadMeta[uploadId];
+        final parts = (meta != null && meta.bucket == bucket && meta.key == key)
+            ? multipartUploads[uploadId]
+            : null;
         if (parts == null) {
           await _sendS3ErrorXml(
             req,
@@ -1240,11 +1888,75 @@ class S3MockEngine {
         return;
       }
 
+      if (req.method == 'GET' &&
+          key.isNotEmpty &&
+          req.uri.queryParameters.containsKey('uploadId')) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
+        final uploadId = req.uri.queryParameters['uploadId']!;
+        final meta = multipartUploadMeta[uploadId];
+        final partsMap =
+            (meta != null && meta.bucket == bucket && meta.key == key)
+            ? multipartUploads[uploadId]
+            : null;
+        if (partsMap == null) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchUpload',
+            'Upload ID not found',
+          );
+          return;
+        }
+        final partNums = partsMap.keys.toList()..sort();
+        final sb = StringBuffer('<ListPartsResult>');
+        sb.write('<Bucket>${xmlEscape(bucket)}</Bucket>');
+        sb.write('<Key>${xmlEscape(key)}</Key>');
+        sb.write('<UploadId>${xmlEscape(uploadId)}</UploadId>');
+        sb.write('<IsTruncated>false</IsTruncated>');
+        for (final pn in partNums) {
+          final bytes = partsMap[pn]!;
+          sb.write(
+            '<Part>'
+            '<PartNumber>$pn</PartNumber>'
+            '<ETag>"part-etag-$pn"</ETag>'
+            '<Size>${bytes.length}</Size>'
+            '</Part>',
+          );
+        }
+        sb.write('</ListPartsResult>');
+        req.response.statusCode = 200;
+        req.response.headers.contentType = ContentType('application', 'xml');
+        req.response.write(sb.toString());
+        await req.response.close();
+        return;
+      }
+
       if (req.method == 'POST' &&
           key.isNotEmpty &&
           req.uri.queryParameters.containsKey('uploadId')) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
         final uploadId = req.uri.queryParameters['uploadId']!;
-        if (!multipartUploads.containsKey(uploadId)) {
+        final meta = multipartUploadMeta[uploadId];
+        if (meta == null ||
+            meta.bucket != bucket ||
+            meta.key != key ||
+            !multipartUploads.containsKey(uploadId)) {
           await _sendS3ErrorXml(
             req,
             404,
@@ -1362,6 +2074,7 @@ class S3MockEngine {
         );
         buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
             stored;
+        _commitBucketOwner(callerTenant, bucket);
         final etag = stored.etag;
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('application', 'xml');
@@ -1394,11 +2107,24 @@ class S3MockEngine {
       if (req.method == 'DELETE' &&
           key.isNotEmpty &&
           req.uri.queryParameters.containsKey('uploadId')) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
         final uploadId = req.uri.queryParameters['uploadId'];
         if (uploadId != null) {
-          abortedUploadIds.add(uploadId);
-          multipartUploads.remove(uploadId);
-          multipartUploadMeta.remove(uploadId);
+          final meta = multipartUploadMeta[uploadId];
+          if (meta != null && meta.bucket == bucket && meta.key == key) {
+            abortedUploadIds.add(uploadId);
+            multipartUploads.remove(uploadId);
+            multipartUploadMeta.remove(uploadId);
+            _cleanupEphemeralBucketIfEmpty(bucket);
+          }
         }
         req.response.statusCode = 204;
         await req.response.close();
@@ -1406,30 +2132,67 @@ class S3MockEngine {
       }
 
       if (req.method == 'PUT' && key.isNotEmpty) {
-        await _handlePutObject(req, bucket, key, bodyBytes);
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
+        await _handlePutObject(
+          req,
+          bucket,
+          key,
+          bodyBytes,
+          callerTenant: callerTenant,
+        );
         return;
       }
 
       if (req.method == 'HEAD' && key.isNotEmpty) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
         await _handleHeadObject(req, bucket, key);
         return;
       }
 
       if (req.method == 'GET' && key.isNotEmpty) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
         await _handleGetObject(req, bucket, key, matchedFault);
         return;
       }
 
       if (req.method == 'DELETE') {
-        final bucketMap = buckets[bucket];
-        if (bucketMap != null) {
-          bucketMap.remove(key);
-          if (bucketMap.isEmpty && !persistentBuckets.contains(bucket)) {
-            buckets.remove(bucket);
-          }
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
         }
+        buckets[bucket]?.remove(key);
         spooledSyncKeysByBucket[bucket]?.remove(key);
         spooledStandaloneKeysByBucket[bucket]?.remove(key);
+        _cleanupEphemeralBucketIfEmpty(bucket);
         req.response.statusCode = 204;
         await req.response.close();
         return;
@@ -1807,8 +2570,9 @@ class S3MockEngine {
   Future<void> _handleAuthenticatedShares(
     HttpRequest req,
     List<String> segments,
-    Uint8List bodyBytes,
-  ) async {
+    Uint8List bodyBytes, {
+    String? callerTenant,
+  }) async {
     final subId = segments.length >= 3
         ? Uri.decodeComponent(segments[2])
         : null;
@@ -1947,29 +2711,22 @@ class S3MockEngine {
       return;
     }
 
-    final authHeader = (req.headers.value('authorization') ?? '').trim();
-    if (authHeader.isEmpty) {
-      req.response
-        ..statusCode = 403
-        ..headers.contentType = ContentType('application', 'xml')
-        ..write(
-          '<Error><Code>AccessDenied</Code>'
-          '<Message>SigV4 Authorization header required for /_s3nomi/shares</Message></Error>',
-        );
-      await req.response.close();
-      return;
-    }
-
     if (req.method == 'POST' && segments.length == 2) {
+      if (lapsedNaturalExpiryMode ||
+          (callerTenant != null && deactivatedTenants.contains(callerTenant))) {
+        await _sendJsonError(
+          req,
+          403,
+          'Account is deactivated; link sharing is unavailable',
+        );
+        return;
+      }
       if (!sharesEligible) {
-        req.response
-          ..statusCode = 403
-          ..headers.contentType = ContentType('application', 'xml')
-          ..write(
-            '<Error><Code>AccessDenied</Code>'
-            '<Message>Link sharing is not enabled for this account</Message></Error>',
-          );
-        await req.response.close();
+        await _sendJsonError(
+          req,
+          403,
+          'Link sharing is not enabled for this account',
+        );
         return;
       }
       Map<String, dynamic> parsed;
@@ -1989,7 +2746,8 @@ class S3MockEngine {
       }
 
       // Enforce strict tenant-blind / object-blind schema (`#[serde(deny_unknown_fields)]`):
-      // reject legacy `bucket`, `key`, `revoke_token`, `revoke_token_b64`, or any unknown key.
+      // reject legacy `bucket`, `key`, `revoke_token`, `revoke_token_b64`, or any unknown key
+      // unconditionally without inspecting bucket ownership (preventing existence oracles).
       const allowedFields = <String>{
         'capsule_id_token_b64',
         'revoke_verifier_b64',
@@ -2166,6 +2924,7 @@ class S3MockEngine {
         shareId: shareId,
         bucket: '',
         key: '',
+        ownerTenant: callerTenant,
         revokeVerifierB64: revokeVerifierB64,
         sealedBytes: decodedCapsule,
         createdAtMs: nowMs,
@@ -2272,17 +3031,6 @@ class S3MockEngine {
     HttpRequest req,
     List<String> segments,
   ) async {
-    final authHeader = (req.headers.value('authorization') ?? '').trim();
-    if (verifySigV4 && authHeader.isEmpty) {
-      await _sendS3ErrorXml(
-        req,
-        403,
-        'AccessDenied',
-        'SigV4 Authorization header required for /_s3nomi/notices',
-      );
-      return;
-    }
-
     if (req.method == 'GET' && segments.length == 2) {
       _applyAdvisoryHeaders(req);
       req.response
@@ -2341,8 +3089,9 @@ class S3MockEngine {
   Future<void> _handleBucketVersioning(
     HttpRequest req,
     String bucket,
-    Uint8List bodyBytes,
-  ) async {
+    Uint8List bodyBytes, {
+    String? callerTenant,
+  }) async {
     if (req.method == 'GET') {
       final exists =
           buckets.containsKey(bucket) ||
@@ -2428,6 +3177,7 @@ class S3MockEngine {
         'status': status,
         'mode': normalizedMode,
       };
+      _commitBucketOwner(callerTenant, bucket);
       req.response.statusCode = 200;
       await req.response.close();
       return;
@@ -2508,7 +3258,10 @@ class S3MockEngine {
     await req.response.close();
   }
 
-  Future<void> _handleListBuckets(HttpRequest req) async {
+  Future<void> _handleListBuckets(
+    HttpRequest req, {
+    String? callerTenant,
+  }) async {
     final sb = StringBuffer('<ListAllMyBucketsResult>');
     if (gatewayOwnerId != null && gatewayOwnerId!.isNotEmpty) {
       sb.write(
@@ -2517,7 +3270,10 @@ class S3MockEngine {
       );
     }
     sb.write('<Buckets>');
-    final allNames = <String>{...buckets.keys, ...extraListedBuckets};
+    final allNames = <String>{
+      ...buckets.keys,
+      ...extraListedBuckets,
+    }.where((b) => !_isBucketOwnedByOtherTenant(callerTenant, b));
     for (final b in allNames) {
       sb.write('<Bucket><Name>${xmlEscape(b)}</Name></Bucket>');
     }
@@ -2534,7 +3290,20 @@ class S3MockEngine {
     await req.response.close();
   }
 
-  Future<void> _handleManifest(HttpRequest req, String bucket) async {
+  Future<void> _handleManifest(
+    HttpRequest req,
+    String bucket, {
+    String? callerTenant,
+  }) async {
+    if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+      await _sendS3ErrorXml(
+        req,
+        403,
+        'AccessDenied',
+        'Access Denied: Bucket belongs to another tenant',
+      );
+      return;
+    }
     final overrideBody = manifestOverrides[bucket];
     if (overrideBody != null) {
       req.response.statusCode = 200;
@@ -3120,8 +3889,9 @@ class S3MockEngine {
     HttpRequest req,
     String bucket,
     String key,
-    Uint8List bodyBytes,
-  ) async {
+    Uint8List bodyBytes, {
+    String? callerTenant,
+  }) async {
     if (putDelayMs > 0) {
       await Future<void>.delayed(Duration(milliseconds: putDelayMs));
     }
@@ -3161,6 +3931,15 @@ class S3MockEngine {
           400,
           'InvalidArgument',
           'Invalid percent-encoding in x-amz-copy-source header',
+        );
+        return;
+      }
+      if (_isBucketOwnedByOtherTenant(callerTenant, srcBucket)) {
+        await _sendS3ErrorXml(
+          req,
+          403,
+          'AccessDenied',
+          'Access Denied: Source bucket belongs to another tenant',
         );
         return;
       }
@@ -3235,6 +4014,7 @@ class S3MockEngine {
       );
       buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
           copied;
+      _commitBucketOwner(callerTenant, bucket);
       req.response.statusCode = 200;
       req.response.headers.contentType = ContentType('application', 'xml');
       req.response.headers.set('etag', '"${copied.etag}"');
@@ -3304,6 +4084,7 @@ class S3MockEngine {
     if (syncCommitTimeoutMode && !isVaultSentinel) {
       if (isStandalone || _isSyncCommitRequested(req)) {
         spooledSyncKeysByBucket.putIfAbsent(bucket, () => <String>{}).add(key);
+        _commitBucketOwner(callerTenant, bucket);
         if (isStandalone) {
           spooledStandaloneKeysByBucket
               .putIfAbsent(bucket, () => <String>{})
@@ -3345,6 +4126,7 @@ class S3MockEngine {
       );
       buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
           stored;
+      _commitBucketOwner(callerTenant, bucket);
       req.response
         ..statusCode = 200
         ..headers.set('etag', '"${stored.etag}"')
@@ -3375,6 +4157,7 @@ class S3MockEngine {
     );
     buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
         stored;
+    _commitBucketOwner(callerTenant, bucket);
     req.response.statusCode = 200;
     req.response.headers.set('etag', '"${stored.etag}"');
     if (isSync) {

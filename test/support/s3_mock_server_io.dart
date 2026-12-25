@@ -20,6 +20,8 @@ class _MockServerInit {
   final bool autoCommitSpooledOnManifest;
   final bool syncCommitTimeoutMode;
   final bool timeoutPresetServer;
+  final bool enforceZeroKnowledgeInspection;
+  final bool sharesEligible;
 
   const _MockServerInit({
     required this.replyPort,
@@ -30,6 +32,8 @@ class _MockServerInit {
     this.autoCommitSpooledOnManifest = false,
     this.syncCommitTimeoutMode = false,
     this.timeoutPresetServer = false,
+    this.enforceZeroKnowledgeInspection = false,
+    this.sharesEligible = false,
   });
 }
 
@@ -41,6 +45,8 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
     autoCommitSpooledOnManifest: init.autoCommitSpooledOnManifest,
     syncCommitTimeoutMode: init.syncCommitTimeoutMode,
     timeoutPresetServer: init.timeoutPresetServer,
+    enforceZeroKnowledgeInspection: init.enforceZeroKnowledgeInspection,
+    sharesEligible: init.sharesEligible,
   );
   final address = init.bindHost != null
       ? InternetAddress(init.bindHost!)
@@ -99,6 +105,8 @@ class MockS3Server {
     bool autoCommitSpooledOnManifest = false,
     bool syncCommitTimeoutMode = false,
     bool timeoutPresetServer = false,
+    bool enforceZeroKnowledgeInspection = false,
+    bool sharesEligible = false,
   }) async {
     Uint8List defaultEnvelopeBytes = Uint8List(0);
     if (defaultPassphrase.isNotEmpty) {
@@ -128,6 +136,8 @@ class MockS3Server {
         autoCommitSpooledOnManifest: autoCommitSpooledOnManifest,
         syncCommitTimeoutMode: syncCommitTimeoutMode,
         timeoutPresetServer: timeoutPresetServer,
+        enforceZeroKnowledgeInspection: enforceZeroKnowledgeInspection,
+        sharesEligible: sharesEligible,
       ),
     );
     final first = await receivePort.first as List;
@@ -201,10 +211,11 @@ class MockS3Server {
     }
   }
 
-  void registerKey(String accessKey, String secretKey) {
+  void registerKey(String accessKey, String secretKey, {String? tenant}) {
     _sendControlSync('register_key', <String, Object?>{
       'accessKey': accessKey,
       'secretKey': secretKey,
+      if (tenant != null && tenant.isNotEmpty) 'tenant': tenant,
     });
   }
 
@@ -222,7 +233,7 @@ class MockS3Server {
     if (!accessKey.contains('INVALID') &&
         !accessKey.contains('REVOKED') &&
         !secretKey.toLowerCase().startsWith('wrong')) {
-      registerKey(accessKey, secretKey);
+      registerKey(accessKey, secretKey, tenant: tenant);
     }
     final resolvedBucket = bucket ?? 'test-bucket-${++_bucketCounter}';
     return ConnectionConfig(

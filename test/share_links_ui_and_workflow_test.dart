@@ -287,7 +287,7 @@ void main() {
 
   setUpAll(() async {
     await initTestRustLib();
-    mockServer = await MockS3Server.start();
+    mockServer = await MockS3Server.start(sharesEligible: true);
   });
 
   tearDownAll(() async {
@@ -2019,8 +2019,9 @@ void main() {
         );
         addTearDown(() => AppPersistenceService.debugSetInstance(null));
 
-        final localSrv = await tester.runAsync(() => MockS3Server.start());
-        localSrv!.setSharesEligible(eligible: true);
+        final localSrv = (await tester.runAsync(
+          () => MockS3Server.start(sharesEligible: true),
+        ))!;
         addTearDown(() => localSrv.stop());
 
         final session = await tester.runAsync(() async {
@@ -2171,8 +2172,9 @@ void main() {
         );
         addTearDown(() => AppPersistenceService.debugSetInstance(null));
 
-        final localSrv = await tester.runAsync(() => MockS3Server.start());
-        localSrv!.setSharesEligible(eligible: true);
+        final localSrv = (await tester.runAsync(
+          () => MockS3Server.start(sharesEligible: true),
+        ))!;
         addTearDown(() => localSrv.stop());
 
         final tmpDir = await tester.runAsync(

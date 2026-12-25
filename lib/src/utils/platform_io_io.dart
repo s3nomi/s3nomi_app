@@ -110,37 +110,96 @@ void deleteLocalFileSync(String path) {
   } catch (_) {}
 }
 
+bool _matchesVerifiedRegularFile(String path, String expectedCanonicalPath) {
+  if (FileSystemEntity.typeSync(path, followLinks: false) !=
+      FileSystemEntityType.file) {
+    return false;
+  }
+  try {
+    return File(path).resolveSymbolicLinksSync() == expectedCanonicalPath;
+  } catch (_) {
+    return false;
+  }
+}
+
+void _unlinkPathWithoutFollowingLinks(String path) {
+  final entityType = FileSystemEntity.typeSync(path, followLinks: false);
+  if (entityType == FileSystemEntityType.link) {
+    Link(path).deleteSync();
+  } else if (entityType == FileSystemEntityType.file) {
+    File(path).deleteSync();
+  }
+}
+
 /// Best-effort zero-fill scrub followed by deletion for temporary cleartext cache copies
 /// (such as Android `file_picker` cache files under `cacheDir/file_picker/`).
+///
+/// Inspects the filesystem entry with `followLinks: false` before any open or delete so
+/// symbolic links are unlinked without touching or overwriting their target.
 void scrubAndDeleteLocalTempFileSync(String path) {
   if (path.isEmpty) return;
   try {
+    final entityType = FileSystemEntity.typeSync(path, followLinks: false);
+    if (entityType == FileSystemEntityType.notFound ||
+        entityType == FileSystemEntityType.directory) {
+      return;
+    }
+    if (entityType == FileSystemEntityType.link) {
+      // Never follow or zero-overwrite a symlink target; unlink only the link itself.
+      Link(path).deleteSync();
+      return;
+    }
+    if (entityType != FileSystemEntityType.file) {
+      return;
+    }
+
     final f = File(path);
-    if (!f.existsSync()) return;
-    final stat = f.statSync();
-    if (stat.type == FileSystemEntityType.file && stat.size > 0) {
-      final raf = f.openSync(mode: FileMode.writeOnlyAppend);
-      try {
+    final leafName = _localOobBaseName(path);
+    final String expectedCanonicalPath;
+    try {
+      final canonicalParentDir = f.parent.resolveSymbolicLinksSync();
+      expectedCanonicalPath =
+          canonicalParentDir.endsWith(Platform.pathSeparator)
+          ? '$canonicalParentDir$leafName'
+          : '$canonicalParentDir${Platform.pathSeparator}$leafName';
+    } catch (_) {
+      return;
+    }
+
+    // Re-verify immediately before opening for write that the entry is still a
+    // regular file (not swapped with a symlink).
+    if (!_matchesVerifiedRegularFile(path, expectedCanonicalPath)) {
+      _unlinkPathWithoutFollowingLinks(path);
+      return;
+    }
+
+    final raf = f.openSync(mode: FileMode.writeOnlyAppend);
+    try {
+      // Re-verify non-link status and canonical identity after opening before
+      // writing any zero bytes, and query size from the open descriptor.
+      if (!_matchesVerifiedRegularFile(path, expectedCanonicalPath)) {
+        return;
+      }
+      final size = raf.lengthSync();
+      if (size > 0) {
         raf.setPositionSync(0);
-        final zeros = Uint8List(stat.size < 65536 ? stat.size : 65536);
-        int remaining = stat.size;
+        final zeros = Uint8List(size < 65536 ? size : 65536);
+        int remaining = size;
         while (remaining > 0) {
           final chunk = remaining < zeros.length ? remaining : zeros.length;
           raf.writeFromSync(zeros, 0, chunk);
           remaining -= chunk;
         }
         raf.flushSync();
-      } finally {
-        raf.closeSync();
       }
+    } finally {
+      raf.closeSync();
     }
-    f.deleteSync();
+
+    _unlinkPathWithoutFollowingLinks(path);
   } catch (_) {
     try {
-      final f = File(path);
-      if (f.existsSync()) {
-        f.deleteSync();
-      }
+      _unlinkPathWithoutFollowingLinks(path);
     } catch (_) {}
   }
 }

@@ -101,6 +101,7 @@ Future<void> _configureZeroKnowledgeMockServer(
       jsonEncode(<String, Object?>{
         'enforceZeroKnowledgeInspection': true,
         'verifySigV4': true,
+        'sharesEligible': true,
       }),
     );
     final resp = await req.close();
@@ -200,7 +201,10 @@ void main() {
   setUpAll(() async {
     await initTestRustLib();
     cliBinPath = await _resolveOrBuildCliBinary();
-    _mockServerOrNull = await MockS3Server.start(verifySigV4: true);
+    _mockServerOrNull = await MockS3Server.start(
+      verifySigV4: true,
+      sharesEligible: true,
+    );
     await _configureZeroKnowledgeMockServer(
       mockServer,
       tenant: _kCliTestTenant,

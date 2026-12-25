@@ -108,6 +108,17 @@ class _WireSigV4Client {
     return encodedPairs.map((p) => '${p.key}=${p.value}').join('&');
   }
 
+  static int _wireInvocationSeq = 0;
+
+  static String _nextInvocationId() {
+    final seq = ++_wireInvocationSeq;
+    final microsHex = DateTime.now()
+        .toUtc()
+        .microsecondsSinceEpoch
+        .toRadixString(16);
+    return 'wire-$microsHex-${seq.toRadixString(16).padLeft(8, '0')}';
+  }
+
   Future<_RawHttpResponse> send({
     required String method,
     required String path,
@@ -115,6 +126,7 @@ class _WireSigV4Client {
     List<int> body = const <int>[],
     Map<String, String> headers = const <String, String>{},
     bool signSigV4 = true,
+    bool includeInvocationId = true,
     String? accessKeyOverride,
     String? secretKeyOverride,
   }) async {
@@ -128,7 +140,8 @@ class _WireSigV4Client {
         : '$cleanEndpoint$encodedPath?$canonicalQuery';
     final uri = Uri.parse(urlStr);
 
-    final req = await _http.openUrl(method.toUpperCase(), uri);
+    final methodUpper = method.toUpperCase();
+    final req = await _http.openUrl(methodUpper, uri);
     req.followRedirects = false;
     final bodyBytes = Uint8List.fromList(body);
 
@@ -160,6 +173,14 @@ class _WireSigV4Client {
       final payloadHash = sha256.convert(bodyBytes).toString();
       lowerHeaders['x-amz-date'] = amzDate;
       lowerHeaders['x-amz-content-sha256'] = payloadHash;
+      if (includeInvocationId &&
+          (methodUpper == 'PUT' ||
+              methodUpper == 'POST' ||
+              methodUpper == 'DELETE' ||
+              methodUpper == 'PATCH') &&
+          !lowerHeaders.containsKey('amz-sdk-invocation-id')) {
+        lowerHeaders['amz-sdk-invocation-id'] = _nextInvocationId();
+      }
 
       final sortedHeaderNames = lowerHeaders.keys.toList()..sort();
       final signedHeaders = sortedHeaderNames.join(';');
@@ -167,7 +188,7 @@ class _WireSigV4Client {
           .map((k) => '$k:${lowerHeaders[k]!}\n')
           .join();
       final canonicalRequest =
-          '${method.toUpperCase()}\n'
+          '$methodUpper\n'
           '$encodedPath\n'
           '$canonicalQuery\n'
           '$canonicalHeaders\n'

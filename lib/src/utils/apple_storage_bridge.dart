@@ -348,6 +348,78 @@ abstract final class AppleStorageBridge {
     }
   }
 
+  /// Streams in-memory [bytes] into the iOS `UIDocumentPickerViewController`
+  /// export sheet (`forExporting:asCopy:`) over a `0700` dir + `0600`
+  /// `NSFileProtectionComplete` staging file, and zero-fill scrubs [bytes] in
+  /// `finally` on success, user cancel, and exception.
+  ///
+  /// Returns `null` when the user cancels the save sheet. Propagates
+  /// [MissingPluginException] when the native channel is unregistered (such as
+  /// headless widget tests) so callers can fall back to atomic local saves.
+  static Future<String?> exportBytesOnIOS({
+    required String suggestedFileName,
+    required Uint8List bytes,
+  }) async {
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+    int? handleId;
+    try {
+      final opened = await channel.invokeMapMethod<Object?, Object?>(
+        'openExportWriteStream',
+        <String, Object?>{'fileName': safeName},
+      );
+      handleId = opened?['handleId'] as int?;
+      if (handleId == null) {
+        throw StateError(
+          'iOS export bridge did not return a valid write stream handle',
+        );
+      }
+      final activeHandle = handleId;
+      if (bytes.isEmpty) {
+        await channel.invokeMethod<int>(
+          'writeExportStreamChunk',
+          <String, Object?>{'handleId': activeHandle, 'bytes': bytes},
+        );
+      } else {
+        var offset = 0;
+        while (offset < bytes.length) {
+          final end = (offset + kAppleStreamChunkBytes) < bytes.length
+              ? (offset + kAppleStreamChunkBytes)
+              : bytes.length;
+          final chunk = Uint8List.sublistView(bytes, offset, end);
+          await channel.invokeMethod<int>(
+            'writeExportStreamChunk',
+            <String, Object?>{'handleId': activeHandle, 'bytes': chunk},
+          );
+          offset = end;
+        }
+      }
+      final completed = handleId;
+      handleId = null;
+      final savedName = await channel.invokeMethod<String>(
+        'finishAndPresentExportStream',
+        <String, Object?>{'handleId': completed},
+      );
+      if (savedName == null || savedName.trim().isEmpty) {
+        return null;
+      }
+      return savedName.trim();
+    } catch (_) {
+      if (handleId != null) {
+        try {
+          await channel.invokeMethod<bool>(
+            'abortExportWriteStream',
+            <String, Object?>{'handleId': handleId},
+          );
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      if (bytes.isNotEmpty) {
+        bytes.fillRange(0, bytes.length, 0);
+      }
+    }
+  }
+
   /// Streams a staged local file into the iOS `UIDocumentPickerViewController` export sheet
   /// (`forExporting:asCopy:`), scrubbing and deleting [localPath] in `finally` (`44.3`).
   static Future<String?> exportLocalFileOnIOS({

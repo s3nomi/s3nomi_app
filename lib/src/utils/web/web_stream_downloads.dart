@@ -15,6 +15,7 @@ import '../zip_stream_writer.dart';
 import 'fsa_dom_types.dart';
 import 'web_oob_stream_pump.dart';
 import 'web_oob_webrtc_client.dart';
+import 'web_staging_fs.dart';
 
 WebDownloadObserver? _debugWebDownloadObserver;
 
@@ -1050,6 +1051,9 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
 
   FileSystemWritableFileStream? zipWritable;
   final zipBlobParts = <JSAny?>[];
+  final zipBufferTracker = WebZipBlobBufferTracker(
+    resolveBlobCapBytes: getEffectiveMaxWebBlobDownloadBytes,
+  );
   int zipAccumulatedBytes = 0;
   int zipObserverChunkIdx = 0;
 
@@ -1085,19 +1089,17 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
           throw const TransferCancelledException();
         }
         if (zipWritable != null) {
-          final jsSeg = Uint8List.fromList(zipSegment).toJS;
-          await zipWritable.write(jsSeg).toDart;
-        } else {
-          if (zipAccumulatedBytes + zipSegment.length >
-              kMaxWebBlobDownloadBytes) {
-            throw const S3nomiError(
-              code: S3nomiErrorCode.objectTooLargeForBuffer,
-              message:
-                  'Folder ZIP archive exceeds 1 GiB browser Blob memory safety limit; '
-                  'use a Chromium browser supporting File System Access or the native desktop client.',
-            );
+          final segCopy = Uint8List.fromList(zipSegment);
+          try {
+            await zipWritable.write(segCopy.toJS).toDart;
+          } finally {
+            segCopy.fillRange(0, segCopy.length, 0);
           }
-          zipBlobParts.add(Uint8List.fromList(zipSegment).toJS);
+        } else {
+          final copy = zipBufferTracker.recordSegment(zipSegment);
+          if (copy != null) {
+            zipBlobParts.add(copy.toJS);
+          }
         }
         _debugWebDownloadObserver?.onDownloadChunk?.call(
           zipFileName,
@@ -1210,14 +1212,9 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
             final int expectedPlain = oobDl != null
                 ? oobDl.totalOutputBytes
                 : dl!.totalPlaintextBytes().toInt();
-            if (zipWritable == null &&
-                zipAccumulatedBytes + expectedPlain + 256 >
-                    kMaxWebBlobDownloadBytes) {
-              throw const S3nomiError(
-                code: S3nomiErrorCode.objectTooLargeForBuffer,
-                message:
-                    'Folder ZIP archive exceeds 1 GiB browser Blob memory safety limit; '
-                    'use a Chromium browser supporting File System Access or the native desktop client.',
+            if (zipWritable == null) {
+              zipBufferTracker.ensureWithinCap(
+                incomingBytes: expectedPlain + 256,
               );
             }
             await zipWriter.writeFileFromChunkReader(
@@ -1261,6 +1258,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
         if (!_triggerAnchorDownloadFromParts(zipFileName, zipBlobParts.toJS)) {
           throw StateError('Browser ZIP download failed for $zipFileName');
         }
+        zipBufferTracker.scrubAndClear(onCleared: zipBlobParts.clear);
       }
       _debugWebDownloadObserver?.onDownloadComplete?.call(
         zipFileName,
@@ -1291,6 +1289,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
     if (shouldAbort()) return null;
     rethrow;
   } finally {
+    zipBufferTracker.scrubAndClear(onCleared: zipBlobParts.clear);
     TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlot);
   }
 }

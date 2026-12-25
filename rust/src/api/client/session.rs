@@ -1316,6 +1316,33 @@ impl S3nomiSession {
             KeyDerivationPrep::NeedDerive { passphrase, tenant } => (passphrase, tenant),
         };
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let derived = {
+            let passphrase_ref = passphrase.as_str();
+            let tenant_ref = tenant.as_str();
+            std::thread::scope(|s| {
+                let handle = std::thread::Builder::new()
+                    .name("s3nomi-vault-kdf".to_string())
+                    .stack_size(crate::oob_read::client_pool::NATIVE_WORKER_STACK_BYTES)
+                    .spawn_scoped(s, move || {
+                        crate::crypto_v3::derive_key_from_passphrase_sync(
+                            passphrase_ref,
+                            tenant_ref,
+                        )
+                        .map(Zeroizing::new)
+                    })
+                    .map_err(|e| {
+                        S3nomiError::internal(format!(
+                            "Failed to spawn vault key derivation thread: {e}"
+                        ))
+                    })?;
+                match handle.join() {
+                    Ok(res) => res,
+                    Err(panic_payload) => std::panic::resume_unwind(panic_payload),
+                }
+            })?
+        };
+        #[cfg(target_arch = "wasm32")]
         let derived = Zeroizing::new(crate::crypto_v3::derive_key_from_passphrase_sync(
             &passphrase,
             &tenant,
@@ -5495,4 +5522,49 @@ fn decode_guardian_share_or_kit_or_svg_input(
     raw: &[u8],
 ) -> Result<crate::guardian_recovery::DecodedGuardianShareWithManifest, S3nomiError> {
     crate::guardian_recovery::decode_guardian_share_or_kit_or_svg_input(raw)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod vault_kdf_stack_tests {
+    use super::{ConnectionConfig, S3nomiSession};
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn cold_derive_vault_key_succeeds_from_one_mib_caller_thread() {
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: "http://127.0.0.1:9000".to_string(),
+            tenant: "stack-test-tenant".to_string(),
+            bucket: "stack-test-bucket".to_string(),
+            access_key: "test-access-key".to_string(),
+            secret_key: "test-secret-key".to_string(),
+            passphrase: " correct horse battery staple ".to_string(),
+        });
+        assert!(!session.has_cached_vault_key());
+
+        let derived_cold = std::thread::Builder::new()
+            .name("constrained-caller".to_string())
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let first = Zeroizing::new(
+                    session
+                        .derive_vault_key()
+                        .expect("cold derive_vault_key must succeed off caller stack"),
+                );
+                assert!(session.has_cached_vault_key());
+                let second = Zeroizing::new(
+                    session
+                        .derive_vault_key()
+                        .expect("cached derive_vault_key must succeed inline"),
+                );
+                assert_eq!(*first, *second);
+                *first
+            })
+            .expect("spawn constrained caller thread")
+            .join()
+            .expect("constrained caller thread completed without stack overflow");
+
+        let mut derived_cold = Zeroizing::new(derived_cold);
+        assert!(derived_cold.iter().any(|&b| b != 0));
+        derived_cold.fill(0);
+    }
 }

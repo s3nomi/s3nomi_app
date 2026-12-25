@@ -542,60 +542,24 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
           bytes: bytes,
         );
       } on MissingPluginException {
-        return await _fallbackMobileByteSave(
+        return await _fallbackAtomicNativeSave(
           safeName: safeName,
-          dialogTitle: dialogTitle,
-          bytes: bytes,
           atomicNativeSaveToPath: atomicNativeSaveToPath,
         );
       }
     }
 
     if (AppleStorageBridge.isIOSPlatform) {
-      int? handleId;
       try {
-        final opened = await AppleStorageBridge.channel
-            .invokeMapMethod<Object?, Object?>(
-              'openExportWriteStream',
-              <String, Object?>{'fileName': safeName},
-            );
-        handleId = opened?['handleId'] as int?;
-        if (handleId == null) {
-          throw StateError(
-            'iOS export bridge did not return a valid write stream handle',
-          );
-        }
-        await AppleStorageBridge.channel.invokeMethod<int>(
-          'writeExportStreamChunk',
-          <String, Object?>{'handleId': handleId, 'bytes': bytes},
-        );
-        final completed = handleId;
-        handleId = null;
-        final savedName = await AppleStorageBridge.channel.invokeMethod<String>(
-          'finishAndPresentExportStream',
-          <String, Object?>{'handleId': completed},
-        );
-        if (savedName == null || savedName.trim().isEmpty) {
-          return null;
-        }
-        return savedName.trim();
-      } on MissingPluginException {
-        return await _fallbackMobileByteSave(
-          safeName: safeName,
-          dialogTitle: dialogTitle,
+        return await AppleStorageBridge.exportBytesOnIOS(
+          suggestedFileName: safeName,
           bytes: bytes,
+        );
+      } on MissingPluginException {
+        return await _fallbackAtomicNativeSave(
+          safeName: safeName,
           atomicNativeSaveToPath: atomicNativeSaveToPath,
         );
-      } catch (_) {
-        if (handleId != null) {
-          try {
-            await AppleStorageBridge.channel.invokeMethod<bool>(
-              'abortExportWriteStream',
-              <String, Object?>{'handleId': handleId},
-            );
-          } catch (_) {}
-        }
-        rethrow;
       }
     }
 
@@ -609,27 +573,10 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
     return null;
   }
 
-  Future<String?> _fallbackMobileByteSave({
+  Future<String?> _fallbackAtomicNativeSave({
     required String safeName,
-    required String dialogTitle,
-    required Uint8List bytes,
     Future<String> Function(String targetPath)? atomicNativeSaveToPath,
   }) async {
-    try {
-      final picked = await FilePicker.saveFile(
-        dialogTitle: dialogTitle,
-        fileName: safeName,
-        bytes: bytes,
-      );
-      final trimmed = picked?.toString().trim() ?? '';
-      if (trimmed.isNotEmpty) {
-        return trimmed;
-      }
-    } on MissingPluginException {
-      // Headless widget tests fall back to session downloads dir when unregistered.
-    } on UnimplementedError {
-      // Fallback when platform channel is absent.
-    }
     if (!widget.session.isDisposed && atomicNativeSaveToPath != null) {
       final dlDir = widget.session.getDownloadsDir().trim().replaceFirst(
         RegExp(r'[/\\]+$'),

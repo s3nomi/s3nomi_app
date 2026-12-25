@@ -663,7 +663,7 @@ pub(super) fn verify_archive_fd_digests(
 
     let mut sha_hasher = Sha256::new();
     let mut b3_hasher = blake3::Hasher::new();
-    let mut buf = [0u8; IO_COPY_CHUNK_BYTES];
+    let mut buf = vec![0u8; IO_COPY_CHUNK_BYTES];
     let mut total_read = 0u64;
     let max_allow = target.size.saturating_add(1);
     let mut limited = (&mut *file).take(max_allow);
@@ -926,7 +926,7 @@ impl ExtractionTracker {
         let dest_path = self.extract_dir.join(rel);
         let mut part = AtomicPartFile::create_sibling(&parent_dir, &dest_path)?;
 
-        let mut buf = [0u8; IO_COPY_CHUNK_BYTES];
+        let mut buf = vec![0u8; IO_COPY_CHUNK_BYTES];
         let mut entry_read = 0u64;
         let max_read = remaining_budget.saturating_add(1);
         let mut limited = reader.take(max_read);
@@ -1294,7 +1294,7 @@ fn stage_standalone_binary_from_verified_fd(
     verified_fd.seek(SeekFrom::Start(0)).map_err(|e| {
         S3nomiError::update_archive_tampered(format!("Failed rewinding verified binary FD: {e}"))
     })?;
-    let mut buf = [0u8; IO_COPY_CHUNK_BYTES];
+    let mut buf = vec![0u8; IO_COPY_CHUNK_BYTES];
     let mut copied = 0u64;
     let mut limited = (&mut verified_fd).take(target.size.saturating_add(1));
     loop {
@@ -1453,7 +1453,7 @@ pub fn stage_and_extract_verified_update_from_reader<R: Read>(
     let mut archive_part =
         AtomicPartFile::create_sibling(&verified_bundle_dir, &archive_dest_path)?;
 
-    let mut copy_buf = [0u8; IO_COPY_CHUNK_BYTES];
+    let mut copy_buf = vec![0u8; IO_COPY_CHUNK_BYTES];
     let mut written = 0u64;
     let mut limited_in = reader.take(target.size.saturating_add(1));
     loop {
@@ -1595,7 +1595,7 @@ fn copy_verified_binary_into_sibling_part(
                 staged_src.display()
             ))
         })?;
-    let mut buf = [0u8; IO_COPY_CHUNK_BYTES];
+    let mut buf = vec![0u8; IO_COPY_CHUNK_BYTES];
     loop {
         let n = src_file.read(&mut buf).map_err(|e| {
             S3nomiError::internal(format!(
@@ -2012,6 +2012,56 @@ mod rename_aside_tests {
             std::fs::read(&live_bin).expect("read v2"),
             b"binary-v2-image"
         );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn multi_chunk_archive_digest_verification_and_copy_use_heap_buffers() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "s3nomi_extract_heap_buf_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(&sandbox).expect("mkdir");
+
+        // Larger than 2x IO_COPY_CHUNK_BYTES (64 KiB) to exercise multi-chunk heap buffer loops.
+        let payload_len = IO_COPY_CHUNK_BYTES * 2 + 1234;
+        let payload: Vec<u8> = (0..payload_len)
+            .map(|i| ((i * 31 + 7) & 0xff) as u8)
+            .collect();
+        let src_path = sandbox.join("payload.bin");
+        let dst_dir = sandbox.join("dst");
+        let dst_path = dst_dir.join("payload.bin");
+        std::fs::create_dir_all(&dst_dir).expect("mkdir dst");
+        std::fs::write(&src_path, &payload).expect("write payload");
+
+        let sha256_hex = hex::encode(Sha256::digest(&payload));
+        let blake3_hex = blake3::hash(&payload).to_hex().to_string();
+        let target = ReleaseTargetEntry {
+            filename: "payload.bin".to_string(),
+            sha256: sha256_hex,
+            blake3: blake3_hex,
+            size: payload.len() as u64,
+            inner_binary_rel_path: None,
+            inner_binary_blake3: None,
+        };
+
+        let mut src_file = std::fs::File::open(&src_path).expect("open payload");
+        verify_archive_fd_digests(&mut src_file, &target)
+            .expect("matching multi-chunk digests must verify");
+
+        let mut bad_target = target.clone();
+        bad_target.blake3 = "0".repeat(64);
+        assert!(
+            verify_archive_fd_digests(&mut src_file, &bad_target).is_err(),
+            "mismatched digest must fail closed"
+        );
+
+        copy_verified_binary_into_sibling_part(&src_path, &dst_dir, &dst_path)
+            .expect("multi-chunk sibling copy must succeed");
+        assert_eq!(std::fs::read(&dst_path).expect("read copied"), payload);
+        assert!(!src_path.exists());
 
         let _ = std::fs::remove_dir_all(&sandbox);
     }

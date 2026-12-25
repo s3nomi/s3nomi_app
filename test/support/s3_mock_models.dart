@@ -30,6 +30,56 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-s3nomi-devnet',
 ];
 
+/// Canonical list of request headers allowed in mock CORS preflight responses.
+const List<String> kS3MockCorsAllowedHeaders = <String>[
+  'authorization',
+  'amz-sdk-invocation-id',
+  'cache-control',
+  'pragma',
+  'x-amz-date',
+  'x-amz-content-sha256',
+  'x-amz-meta-x-amz-key',
+  'x-amz-meta-x-amz-key-v2',
+  'x-amz-meta-s3n-bind',
+  'x-s3nomi-sync',
+  'x-amz-meta-sync',
+  'x-s3nomi-standalone',
+  'x-amz-meta-standalone',
+  'x-s3nomi-versioning-mode',
+  'x-amz-copy-source',
+  'x-amz-metadata-directive',
+  'x-amz-copy-source-if-match',
+  'range',
+  'if-match',
+  'if-none-match',
+  'if-range',
+  'content-type',
+];
+
+enum S3SigV4AuthStatus {
+  valid,
+  invalidAccessKeyId,
+  signatureDoesNotMatch,
+  requestTimeTooSkewed,
+  accessDenied,
+}
+
+class S3SigV4VerifyResult {
+  final S3SigV4AuthStatus status;
+  final String? accessKey;
+  final int? requestTimestampSeconds;
+  final String? signatureHex;
+  final String message;
+
+  const S3SigV4VerifyResult({
+    required this.status,
+    this.accessKey,
+    this.requestTimestampSeconds,
+    this.signatureHex,
+    this.message = '',
+  });
+}
+
 class S3MockRecordedRequest {
   final String method;
   final String path;

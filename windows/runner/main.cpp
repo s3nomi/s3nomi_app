@@ -1,11 +1,15 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <aclapi.h>
 #include <knownfolders.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wintrust.h>
 #include <softpub.h>
+
+#pragma comment(lib, "advapi32.lib")
 
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +17,7 @@
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -25,6 +30,642 @@ std::int32_t s3nomi_verify_detached_lib_handle(std::intptr_t lib_handle,
 }
 
 namespace {
+
+constexpr std::size_t kMaxDeepLinkBytes = 4096;
+constexpr wchar_t kDeepLinkHandleEnv[] = L"S3NOMI_DEEP_LINK_HANDLE";
+constexpr wchar_t kIpcPipeNameEnv[] = L"S3NOMI_IPC_PIPE_NAME";
+constexpr UINT kDeepLinkWmMessage = WM_APP + 0x41;
+constexpr UINT kFocusWmMessage = WM_APP + 0x42;
+
+void ScrubStdString(std::string* s) {
+  if (s == nullptr) {
+    return;
+  }
+  if (!s->empty()) {
+    ::SecureZeroMemory(s->data(), s->size());
+  }
+  s->clear();
+}
+
+void ScrubStdWString(std::wstring* s) {
+  if (s == nullptr) {
+    return;
+  }
+  if (!s->empty()) {
+    ::SecureZeroMemory(s->data(), s->size() * sizeof(wchar_t));
+  }
+  s->clear();
+}
+
+bool IsS3nomiSchemeW(const wchar_t* s, std::size_t len) {
+  if (s == nullptr || len < 9) {
+    return false;
+  }
+  return _wcsnicmp(s, L"s3nomi://", 9) == 0;
+}
+
+bool IsS3nomiSchemeA(const char* s, std::size_t len) {
+  static constexpr char kScheme[] = "s3nomi://";
+  if (s == nullptr || len < 9) {
+    return false;
+  }
+  for (std::size_t i = 0; i < 9; ++i) {
+    const unsigned char ch = static_cast<unsigned char>(s[i]);
+    const unsigned char lower =
+        (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
+    if (lower != static_cast<unsigned char>(kScheme[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValidDeepLinkUtf8(const std::string& uri) {
+  if (uri.empty() || uri.size() > kMaxDeepLinkBytes) {
+    return false;
+  }
+  if (!IsS3nomiSchemeA(uri.data(), uri.size())) {
+    return false;
+  }
+  for (std::size_t i = 0; i < uri.size(); ++i) {
+    const unsigned char ch = static_cast<unsigned char>(uri[i]);
+    if (ch < 0x20 || ch == 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ConvertWideToUtf8Checked(const std::wstring& wide, std::string* out_utf8) {
+  if (out_utf8 == nullptr) {
+    return false;
+  }
+  ScrubStdString(out_utf8);
+  if (wide.empty()) {
+    return true;
+  }
+  if (wide.size() > 32767) {
+    return false;
+  }
+  const int needed = ::WideCharToMultiByte(
+      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+      nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) {
+    return false;
+  }
+  out_utf8->resize(static_cast<std::size_t>(needed));
+  const int written = ::WideCharToMultiByte(
+      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+      out_utf8->data(), needed, nullptr, nullptr);
+  if (written != needed) {
+    ScrubStdString(out_utf8);
+    return false;
+  }
+  return true;
+}
+
+struct ParsedCommandLine {
+  bool self_test = false;
+  bool multi_instance = false;
+  std::string deep_link_utf8;
+  std::vector<std::string> clean_args;
+};
+
+// Parses mutable ::GetCommandLineW() following Win32 quoting/backslash rules,
+// extracts the first valid s3nomi:// URI (<= 4096 UTF-8 bytes), immediately
+// overwrites every matching s3nomi:// argument span in-place with
+// SecureZeroMemory, and returns clean non-secret arguments for Dart.
+void ParseAndScrubCommandLine(ParsedCommandLine* out) {
+  if (out == nullptr) {
+    return;
+  }
+  wchar_t* cmd = ::GetCommandLineW();
+  if (cmd == nullptr) {
+    return;
+  }
+
+  wchar_t* p = cmd;
+  bool is_argv0 = true;
+  while (*p != L'\0') {
+    while (*p == L' ' || *p == L'\t') {
+      ++p;
+    }
+    if (*p == L'\0') {
+      break;
+    }
+
+    wchar_t* tok_start = p;
+    std::wstring value;
+    bool in_quotes = false;
+    while (*p != L'\0' && (in_quotes || (*p != L' ' && *p != L'\t'))) {
+      std::size_t backslashes = 0;
+      while (*p == L'\\') {
+        ++backslashes;
+        ++p;
+      }
+      if (*p == L'"') {
+        if ((backslashes % 2) == 0) {
+          value.append(backslashes / 2, L'\\');
+          if (in_quotes && p[1] == L'"') {
+            value.push_back(L'"');
+            p += 2;
+          } else {
+            in_quotes = !in_quotes;
+            ++p;
+          }
+        } else {
+          value.append(backslashes / 2, L'\\');
+          value.push_back(L'"');
+          ++p;
+        }
+      } else {
+        value.append(backslashes, L'\\');
+        if (*p != L'\0' && (in_quotes || (*p != L' ' && *p != L'\t'))) {
+          value.push_back(*p);
+          ++p;
+        }
+      }
+    }
+    wchar_t* tok_end = p;
+
+    if (is_argv0) {
+      is_argv0 = false;
+      ScrubStdWString(&value);
+      continue;
+    }
+
+    if (IsS3nomiSchemeW(value.data(), value.size())) {
+      std::string utf8_candidate;
+      if (out->deep_link_utf8.empty() &&
+          ConvertWideToUtf8Checked(value, &utf8_candidate) &&
+          IsValidDeepLinkUtf8(utf8_candidate)) {
+        out->deep_link_utf8 = std::move(utf8_candidate);
+      }
+      ScrubStdString(&utf8_candidate);
+      // Zero-overwrite the raw s3nomi:// substring in mutable PEB buffer.
+      if (tok_end > tok_start) {
+        ::SecureZeroMemory(
+            tok_start,
+            static_cast<std::size_t>(tok_end - tok_start) * sizeof(wchar_t));
+      }
+      ScrubStdWString(&value);
+      continue;
+    }
+
+    if (value == L"--s3nomi-self-test") {
+      out->self_test = true;
+    } else if (value == L"--multi-instance") {
+      out->multi_instance = true;
+    }
+    if (!value.empty()) {
+      std::string utf8_arg;
+      if (ConvertWideToUtf8Checked(value, &utf8_arg) && !utf8_arg.empty() &&
+          !IsS3nomiSchemeA(utf8_arg.data(), utf8_arg.size())) {
+        out->clean_args.push_back(std::move(utf8_arg));
+      } else {
+        ScrubStdString(&utf8_arg);
+      }
+    }
+    ScrubStdWString(&value);
+  }
+}
+
+void ConsumeDeepLinkFromEnvHandle(std::string* out_utf8) {
+  wchar_t handle_buf[64] = {};
+  const DWORD len = ::GetEnvironmentVariableW(
+      kDeepLinkHandleEnv, handle_buf,
+      static_cast<DWORD>(sizeof(handle_buf) / sizeof(handle_buf[0])));
+  // Always clear immediately so child processes/diagnostics never see it.
+  (void)::SetEnvironmentVariableW(kDeepLinkHandleEnv, nullptr);
+  if (len == 0 || len >= (sizeof(handle_buf) / sizeof(handle_buf[0]))) {
+    ::SecureZeroMemory(handle_buf, sizeof(handle_buf));
+    return;
+  }
+
+  std::uintptr_t handle_val = 0;
+  for (DWORD i = 0; i < len; ++i) {
+    const wchar_t ch = handle_buf[i];
+    if (ch < L'0' || ch > L'9') {
+      ::SecureZeroMemory(handle_buf, sizeof(handle_buf));
+      return;
+    }
+    const std::uintptr_t digit = static_cast<std::uintptr_t>(ch - L'0');
+    if (handle_val > (static_cast<std::uintptr_t>(-1) - digit) / 10) {
+      ::SecureZeroMemory(handle_buf, sizeof(handle_buf));
+      return;
+    }
+    handle_val = handle_val * 10 + digit;
+  }
+  ::SecureZeroMemory(handle_buf, sizeof(handle_buf));
+  if (handle_val == 0) {
+    return;
+  }
+
+  HANDLE h = reinterpret_cast<HANDLE>(handle_val);
+  if (h == INVALID_HANDLE_VALUE || ::GetFileType(h) != FILE_TYPE_PIPE) {
+    if (h != INVALID_HANDLE_VALUE && h != nullptr) {
+      ::CloseHandle(h);
+    }
+    return;
+  }
+
+  char buf[kMaxDeepLinkBytes + 1] = {};
+  std::size_t total = 0;
+  while (total < sizeof(buf)) {
+    DWORD chunk_read = 0;
+    const BOOL ok = ::ReadFile(
+        h, buf + total, static_cast<DWORD>(sizeof(buf) - total), &chunk_read,
+        nullptr);
+    if (!ok) {
+      const DWORD err = ::GetLastError();
+      if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
+        break;
+      }
+      break;
+    }
+    if (chunk_read == 0) {
+      break;
+    }
+    total += static_cast<std::size_t>(chunk_read);
+  }
+  ::CloseHandle(h);
+
+  if (total > 0 && total <= kMaxDeepLinkBytes) {
+    std::string candidate(buf, total);
+    if (IsValidDeepLinkUtf8(candidate) && out_utf8 != nullptr &&
+        out_utf8->empty()) {
+      *out_utf8 = std::move(candidate);
+    }
+    ScrubStdString(&candidate);
+  }
+  ::SecureZeroMemory(buf, sizeof(buf));
+}
+
+bool QueryCurrentUserSidBytesAndString(std::vector<std::uint8_t>* out_sid_buf,
+                                       std::wstring* out_sid_str) {
+  HANDLE token = nullptr;
+  if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    return false;
+  }
+  DWORD needed = 0;
+  (void)::GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+  if (needed == 0 || needed > 65536) {
+    ::CloseHandle(token);
+    return false;
+  }
+  std::vector<std::uint8_t> info_buf(needed, 0);
+  if (!::GetTokenInformation(token, TokenUser, info_buf.data(), needed,
+                              &needed)) {
+    ::CloseHandle(token);
+    return false;
+  }
+  ::CloseHandle(token);
+
+  TOKEN_USER* tu = reinterpret_cast<TOKEN_USER*>(info_buf.data());
+  if (tu->User.Sid == nullptr || !::IsValidSid(tu->User.Sid)) {
+    return false;
+  }
+  const DWORD sid_len = ::GetLengthSid(tu->User.Sid);
+  if (out_sid_buf != nullptr) {
+    out_sid_buf->assign(
+        reinterpret_cast<const std::uint8_t*>(tu->User.Sid),
+        reinterpret_cast<const std::uint8_t*>(tu->User.Sid) + sid_len);
+  }
+  if (out_sid_str != nullptr) {
+    LPWSTR sid_w = nullptr;
+    if (!::ConvertSidToStringSidW(tu->User.Sid, &sid_w) || sid_w == nullptr) {
+      return false;
+    }
+    out_sid_str->assign(sid_w);
+    ::LocalFree(sid_w);
+  }
+  return true;
+}
+
+bool ResolveIpcPipeName(const std::wstring& user_sid_str,
+                        std::wstring* out_pipe_name) {
+  wchar_t override_buf[256] = {};
+  const DWORD len = ::GetEnvironmentVariableW(
+      kIpcPipeNameEnv, override_buf,
+      static_cast<DWORD>(sizeof(override_buf) / sizeof(override_buf[0])));
+  if (len > 0 && len < (sizeof(override_buf) / sizeof(override_buf[0]))) {
+    std::wstring candidate(override_buf, len);
+    if (candidate.size() > 9 &&
+        _wcsnicmp(candidate.c_str(), L"\\\\.\\pipe\\", 9) == 0 &&
+        candidate.find(L'\\', 9) == std::wstring::npos) {
+      *out_pipe_name = std::move(candidate);
+      return true;
+    }
+    return false;
+  }
+  if (user_sid_str.empty()) {
+    return false;
+  }
+  *out_pipe_name = L"\\\\.\\pipe\\s3nomi-ipc-" + user_sid_str;
+  return true;
+}
+
+bool VerifyPipeServerOwnerMatchesUser(HANDLE pipe_handle, PSID user_sid) {
+  PSID owner_sid = nullptr;
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  const DWORD rc = ::GetSecurityInfo(pipe_handle, SE_KERNEL_OBJECT,
+                                     OWNER_SECURITY_INFORMATION, &owner_sid,
+                                     nullptr, nullptr, nullptr, &sd);
+  if (rc != ERROR_SUCCESS || sd == nullptr) {
+    if (sd != nullptr) {
+      ::LocalFree(sd);
+    }
+    return false;
+  }
+  const bool match = owner_sid != nullptr && ::IsValidSid(owner_sid) &&
+                     ::EqualSid(owner_sid, user_sid) != FALSE;
+  ::LocalFree(sd);
+  return match;
+}
+
+bool VerifyConnectedClientMatchesUser(HANDLE pipe_handle, PSID user_sid) {
+  if (!::ImpersonateNamedPipeClient(pipe_handle)) {
+    return false;
+  }
+  HANDLE thread_token = nullptr;
+  const BOOL opened =
+      ::OpenThreadToken(::GetCurrentThread(), TOKEN_QUERY, TRUE, &thread_token);
+  (void)::RevertToSelf();
+  if (!opened || thread_token == nullptr) {
+    return false;
+  }
+  DWORD needed = 0;
+  (void)::GetTokenInformation(thread_token, TokenUser, nullptr, 0, &needed);
+  bool match = false;
+  if (needed > 0 && needed <= 65536) {
+    std::vector<std::uint8_t> buf(needed, 0);
+    if (::GetTokenInformation(thread_token, TokenUser, buf.data(), needed,
+                              &needed)) {
+      TOKEN_USER* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
+      match = tu->User.Sid != nullptr && ::IsValidSid(tu->User.Sid) &&
+              ::EqualSid(tu->User.Sid, user_sid) != FALSE;
+    }
+  }
+  ::CloseHandle(thread_token);
+  return match;
+}
+
+bool WriteAllPipeBytes(HANDLE pipe, const char* data, std::size_t len) {
+  std::size_t written = 0;
+  while (written < len) {
+    DWORD chunk = 0;
+    const BOOL ok = ::WriteFile(
+        pipe, data + written, static_cast<DWORD>(len - written), &chunk,
+        nullptr);
+    if (!ok || chunk == 0) {
+      return false;
+    }
+    written += static_cast<std::size_t>(chunk);
+  }
+  return true;
+}
+
+enum class PipeForwardResult {
+  kNoPrimary,
+  kForwarded,
+  kRejected,
+  kError,
+};
+
+PipeForwardResult TryForwardToPrimaryPipe(const std::wstring& pipe_name,
+                                          PSID current_user_sid,
+                                          const std::string& uri) {
+  HANDLE raw_pipe = INVALID_HANDLE_VALUE;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    raw_pipe = ::CreateFileW(
+        pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL, 0,
+        nullptr, OPEN_EXISTING,
+        SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+    if (raw_pipe != INVALID_HANDLE_VALUE) {
+      break;
+    }
+    const DWORD err = ::GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND) {
+      return PipeForwardResult::kNoPrimary;
+    }
+    if (err == ERROR_PIPE_BUSY && attempt == 0) {
+      (void)::WaitNamedPipeW(pipe_name.c_str(), 1000);
+      continue;
+    }
+    return PipeForwardResult::kError;
+  }
+  if (raw_pipe == INVALID_HANDLE_VALUE) {
+    return PipeForwardResult::kError;
+  }
+
+  // Verify the pipe server owner SID BEFORE writing any secret URI bytes.
+  if (!VerifyPipeServerOwnerMatchesUser(raw_pipe, current_user_sid)) {
+    ::CloseHandle(raw_pipe);
+    return PipeForwardResult::kRejected;
+  }
+
+  bool write_ok = false;
+  if (!uri.empty()) {
+    if (!IsValidDeepLinkUtf8(uri)) {
+      ::CloseHandle(raw_pipe);
+      return PipeForwardResult::kError;
+    }
+    write_ok = WriteAllPipeBytes(raw_pipe, uri.data(), uri.size());
+  } else {
+    static constexpr char kFocusPing[] = "FOCUS";
+    write_ok = WriteAllPipeBytes(raw_pipe, kFocusPing, sizeof(kFocusPing) - 1);
+  }
+  if (!write_ok) {
+    ::CloseHandle(raw_pipe);
+    return PipeForwardResult::kError;
+  }
+  (void)::FlushFileBuffers(raw_pipe);
+
+  char ack = 0;
+  DWORD read_n = 0;
+  const BOOL ack_ok = ::ReadFile(raw_pipe, &ack, 1, &read_n, nullptr);
+  ::CloseHandle(raw_pipe);
+  if (ack_ok && read_n == 1 && ack == 'K') {
+    return PipeForwardResult::kForwarded;
+  }
+  return PipeForwardResult::kError;
+}
+
+SRWLOCK g_ipc_queue_lock = SRWLOCK_INIT;
+std::deque<std::string> g_pending_deep_links;
+HWND g_target_hwnd = nullptr;
+HANDLE g_primary_pipe = INVALID_HANDLE_VALUE;
+HANDLE g_ipc_thread = nullptr;
+std::wstring g_primary_pipe_name;
+std::vector<std::uint8_t> g_primary_user_sid;
+volatile LONG g_ipc_stopping = 0;
+
+void PushPendingDeepLinkLocked(const std::string& uri) {
+  ::AcquireSRWLockExclusive(&g_ipc_queue_lock);
+  g_pending_deep_links.push_back(uri);
+  HWND target = g_target_hwnd;
+  ::ReleaseSRWLockExclusive(&g_ipc_queue_lock);
+  if (target != nullptr) {
+    (void)::PostMessageW(target, kDeepLinkWmMessage, 0, 0);
+  }
+}
+
+void NotifyFocusWindow() {
+  ::AcquireSRWLockShared(&g_ipc_queue_lock);
+  HWND target = g_target_hwnd;
+  ::ReleaseSRWLockShared(&g_ipc_queue_lock);
+  if (target != nullptr) {
+    (void)::PostMessageW(target, kFocusWmMessage, 0, 0);
+  }
+}
+
+void ScrubPendingQueue() {
+  ::AcquireSRWLockExclusive(&g_ipc_queue_lock);
+  for (std::string& item : g_pending_deep_links) {
+    ScrubStdString(&item);
+  }
+  g_pending_deep_links.clear();
+  ::ReleaseSRWLockExclusive(&g_ipc_queue_lock);
+}
+
+HANDLE CreateProtectedOwnerOnlyFirstPipe(const std::wstring& pipe_name,
+                                         const std::wstring& user_sid_str) {
+  const std::wstring sddl = L"D:P(A;;GA;;;" + user_sid_str + L")";
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) {
+    return INVALID_HANDLE_VALUE;
+  }
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.lpSecurityDescriptor = sd;
+  sa.bInheritHandle = FALSE;
+
+  HANDLE pipe = ::CreateNamedPipeW(
+      pipe_name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
+          PIPE_REJECT_REMOTE_CLIENTS,
+      1, static_cast<DWORD>(kMaxDeepLinkBytes + 16),
+      static_cast<DWORD>(kMaxDeepLinkBytes + 16), 0, &sa);
+  ::LocalFree(sd);
+  return pipe;
+}
+
+DWORD WINAPI PrimaryPipeServerThreadProc(LPVOID /*param*/) {
+  while (::InterlockedCompareExchange(&g_ipc_stopping, 0, 0) == 0) {
+    const BOOL connected = ::ConnectNamedPipe(g_primary_pipe, nullptr);
+    if (!connected && ::GetLastError() != ERROR_PIPE_CONNECTED) {
+      if (::InterlockedCompareExchange(&g_ipc_stopping, 0, 0) != 0) {
+        break;
+      }
+      continue;
+    }
+    if (::InterlockedCompareExchange(&g_ipc_stopping, 0, 0) != 0) {
+      (void)::DisconnectNamedPipe(g_primary_pipe);
+      break;
+    }
+
+    char buf[kMaxDeepLinkBytes + 1] = {};
+    std::size_t total = 0;
+    bool client_verified = false;
+    bool client_allowed = false;
+    while (total < sizeof(buf)) {
+      DWORD to_read = static_cast<DWORD>(sizeof(buf) - total);
+      if (total > 0) {
+        // Avoid blocking indefinitely after the first chunk on a duplex
+        // byte-mode pipe where the client is waiting for our 1-byte ack; drain
+        // any additional bytes already buffered by the OS.
+        DWORD avail = 0;
+        if (!::PeekNamedPipe(g_primary_pipe, nullptr, 0, nullptr, &avail,
+                             nullptr) ||
+            avail == 0) {
+          break;
+        }
+        if (avail < to_read) {
+          to_read = avail;
+        }
+      }
+      DWORD chunk_read = 0;
+      const BOOL read_ok =
+          ::ReadFile(g_primary_pipe, buf + total, to_read, &chunk_read, nullptr);
+      if (!read_ok) {
+        const DWORD err = ::GetLastError();
+        if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
+          break;
+        }
+        total = 0;
+        break;
+      }
+      if (chunk_read == 0) {
+        break;
+      }
+      total += static_cast<std::size_t>(chunk_read);
+      if (!client_verified) {
+        // Win32 ImpersonateNamedPipeClient requires reading from the pipe first.
+        client_verified = true;
+        client_allowed = VerifyConnectedClientMatchesUser(
+            g_primary_pipe, g_primary_user_sid.data());
+        if (!client_allowed) {
+          ::SecureZeroMemory(buf, sizeof(buf));
+          break;
+        }
+      }
+    }
+    if (!client_allowed) {
+      ::SecureZeroMemory(buf, sizeof(buf));
+      (void)::DisconnectNamedPipe(g_primary_pipe);
+      continue;
+    }
+    char ack = 'R';
+    if (total > 0 && total <= kMaxDeepLinkBytes) {
+      std::string payload(buf, total);
+      if (payload == "FOCUS") {
+        ack = 'K';
+        NotifyFocusWindow();
+      } else if (IsValidDeepLinkUtf8(payload)) {
+        ack = 'K';
+        PushPendingDeepLinkLocked(payload);
+      }
+      ScrubStdString(&payload);
+    }
+    ::SecureZeroMemory(buf, sizeof(buf));
+    (void)WriteAllPipeBytes(g_primary_pipe, &ack, 1);
+    (void)::FlushFileBuffers(g_primary_pipe);
+    (void)::DisconnectNamedPipe(g_primary_pipe);
+  }
+  return 0;
+}
+
+void StartPrimaryIpcThread() {
+  if (g_primary_pipe == INVALID_HANDLE_VALUE || g_ipc_thread != nullptr) {
+    return;
+  }
+  ::InterlockedExchange(&g_ipc_stopping, 0);
+  g_ipc_thread = ::CreateThread(nullptr, 0, PrimaryPipeServerThreadProc,
+                                nullptr, 0, nullptr);
+}
+
+void StopPrimaryIpcThread() {
+  ::InterlockedExchange(&g_ipc_stopping, 1);
+  if (g_ipc_thread != nullptr) {
+    if (!g_primary_pipe_name.empty()) {
+      HANDLE wake = ::CreateFileW(g_primary_pipe_name.c_str(),
+                                  GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                  OPEN_EXISTING, 0, nullptr);
+      if (wake != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(wake);
+      }
+    }
+    (void)::WaitForSingleObject(g_ipc_thread, 2000);
+    ::CloseHandle(g_ipc_thread);
+    g_ipc_thread = nullptr;
+  }
+  if (g_primary_pipe != INVALID_HANDLE_VALUE) {
+    ::CloseHandle(g_primary_pipe);
+    g_primary_pipe = INVALID_HANDLE_VALUE;
+  }
+  ScrubPendingQueue();
+}
 
 bool IsWin32EnvTruthy(const wchar_t* name) {
   wchar_t buf[32] = {};
@@ -195,22 +836,7 @@ bool VerifyDllAuthenticodeWithLockedHandle(const std::wstring& dll_path,
   return false;
 }
 
-bool HasCommandLineFlag(const wchar_t* flag) {
-  int argc = 0;
-  wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
-  if (argv == nullptr) {
-    return false;
-  }
-  bool found = false;
-  for (int i = 1; i < argc; ++i) {
-    if (argv[i] != nullptr && std::wcscmp(argv[i], flag) == 0) {
-      found = true;
-      break;
-    }
-  }
-  ::LocalFree(argv);
-  return found;
-}
+
 
 bool ResolveExecutablePath(std::wstring* out_path) {
   std::vector<wchar_t> buf(MAX_PATH, L'\0');
@@ -686,16 +1312,92 @@ bool CanonicalizeVerifiedLocalExePath(const std::wstring& exe_path,
 
 }  // namespace
 
+void S3nomiIpcSetTargetHwnd(HWND hwnd) {
+  ::AcquireSRWLockExclusive(&g_ipc_queue_lock);
+  g_target_hwnd = hwnd;
+  ::ReleaseSRWLockExclusive(&g_ipc_queue_lock);
+}
+
+bool S3nomiIpcPopPendingDeepLink(std::string* out_uri) {
+  if (out_uri == nullptr) {
+    return false;
+  }
+  ScrubStdString(out_uri);
+  bool found = false;
+  ::AcquireSRWLockExclusive(&g_ipc_queue_lock);
+  if (!g_pending_deep_links.empty()) {
+    *out_uri = std::move(g_pending_deep_links.front());
+    g_pending_deep_links.pop_front();
+    found = true;
+  }
+  ::ReleaseSRWLockExclusive(&g_ipc_queue_lock);
+  return found;
+}
+
+void S3nomiIpcRebufferDeepLink(const std::string& uri) {
+  if (!IsValidDeepLinkUtf8(uri)) {
+    return;
+  }
+  ::AcquireSRWLockExclusive(&g_ipc_queue_lock);
+  g_pending_deep_links.push_front(uri);
+  ::ReleaseSRWLockExclusive(&g_ipc_queue_lock);
+}
+
+void S3nomiIpcScrubString(std::string* s) { ScrubStdString(s); }
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  ParsedCommandLine parsed_cmd;
+  ParseAndScrubCommandLine(&parsed_cmd);
+  ConsumeDeepLinkFromEnvHandle(&parsed_cmd.deep_link_utf8);
+
   DWORD hardening_failed_error = ERROR_SUCCESS;
   const wchar_t* hardening_failed_step = nullptr;
   const bool dll_hardening_ok =
       HardenProcessDllLoading(&hardening_failed_error, &hardening_failed_step);
 
-  if (HasCommandLineFlag(L"--s3nomi-self-test")) {
+  if (parsed_cmd.self_test) {
+    ScrubStdString(&parsed_cmd.deep_link_utf8);
     return RunHeadlessSelfTest(dll_hardening_ok, hardening_failed_step,
                                hardening_failed_error);
+  }
+
+  if (!parsed_cmd.multi_instance) {
+    std::vector<std::uint8_t> user_sid_buf;
+    std::wstring user_sid_str;
+    std::wstring pipe_name;
+    if (QueryCurrentUserSidBytesAndString(&user_sid_buf, &user_sid_str) &&
+        ResolveIpcPipeName(user_sid_str, &pipe_name)) {
+      const PipeForwardResult fwd = TryForwardToPrimaryPipe(
+          pipe_name, user_sid_buf.data(), parsed_cmd.deep_link_utf8);
+      if (fwd == PipeForwardResult::kForwarded) {
+        ScrubStdString(&parsed_cmd.deep_link_utf8);
+        return EXIT_SUCCESS;
+      }
+      if (fwd != PipeForwardResult::kRejected) {
+        HANDLE first_pipe =
+            CreateProtectedOwnerOnlyFirstPipe(pipe_name, user_sid_str);
+        if (first_pipe != INVALID_HANDLE_VALUE) {
+          g_primary_pipe = first_pipe;
+          g_primary_pipe_name = pipe_name;
+          g_primary_user_sid = std::move(user_sid_buf);
+        } else {
+          // Handle narrow race where another primary instance created the pipe
+          // between our connect attempt and CreateNamedPipeW.
+          const PipeForwardResult retry_fwd = TryForwardToPrimaryPipe(
+              pipe_name, user_sid_buf.data(), parsed_cmd.deep_link_utf8);
+          if (retry_fwd == PipeForwardResult::kForwarded) {
+            ScrubStdString(&parsed_cmd.deep_link_utf8);
+            return EXIT_SUCCESS;
+          }
+        }
+      }
+    }
+  }
+
+  if (!parsed_cmd.deep_link_utf8.empty()) {
+    PushPendingDeepLinkLocked(parsed_cmd.deep_link_utf8);
+    ScrubStdString(&parsed_cmd.deep_link_utf8);
   }
 
   // Attach to console when present (e.g., 'flutter run') or create a
@@ -705,6 +1407,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   if (!dll_hardening_ok) {
+    StopPrimaryIpcThread();
     std::fwprintf(
         stderr,
         L"s3nomi security error: %ls failed (%lu)\n",
@@ -714,6 +1417,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   if (!LoadAndVerifyBundledRustDll(true, nullptr, nullptr)) {
+    StopPrimaryIpcThread();
     return EXIT_FAILURE;
   }
 
@@ -768,18 +1472,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
-
-  project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
+  // Pass pre-filtered arguments with all s3nomi:// URIs stripped so Dart VM
+  // List<String> args never receive secret #fragment keys.
+  project.set_dart_entrypoint_arguments(std::move(parsed_cmd.clean_args));
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   if (!window.Create(L"s3nomi", origin, size)) {
+    StopPrimaryIpcThread();
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
+  StartPrimaryIpcThread();
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
@@ -787,6 +1492,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
+  StopPrimaryIpcThread();
   ::CoUninitialize();
   return EXIT_SUCCESS;
 }

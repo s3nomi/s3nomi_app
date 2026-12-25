@@ -417,42 +417,55 @@ where
         let worker_ref = &worker_fn;
 
         std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(move || loop {
-                    if abort_ref.load(Ordering::Acquire) {
-                        break;
-                    }
-
-                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(idx) else {
-                        break;
-                    };
-
-                    if cancel_flag.load(Ordering::Acquire) {
-                        abort_ref.store(true, Ordering::Release);
-                        let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
-                        if guard.is_none() {
-                            *guard = Some(S3nomiError::cancelled());
+            for idx in 0..workers {
+                let spawn_res = std::thread::Builder::new()
+                    .name(format!("s3nomi-cancel-worker-{idx}"))
+                    .stack_size(crate::oob_read::client_pool::NATIVE_WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, move || loop {
+                        if abort_ref.load(Ordering::Acquire) {
+                            break;
                         }
-                        break;
-                    }
 
-                    let mut panic_guard = AbortOnDrop {
-                        abort: abort_ref,
-                        armed: true,
-                    };
-                    let res = worker_ref(item);
-                    panic_guard.armed = false;
+                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(idx) else {
+                            break;
+                        };
 
-                    if let Err(e) = res {
-                        abort_ref.store(true, Ordering::Release);
-                        let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
-                        if guard.is_none() {
-                            *guard = Some(e);
+                        if cancel_flag.load(Ordering::Acquire) {
+                            abort_ref.store(true, Ordering::Release);
+                            let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
+                            if guard.is_none() {
+                                *guard = Some(S3nomiError::cancelled());
+                            }
+                            break;
                         }
-                        break;
+
+                        let mut panic_guard = AbortOnDrop {
+                            abort: abort_ref,
+                            armed: true,
+                        };
+                        let res = worker_ref(item);
+                        panic_guard.armed = false;
+
+                        if let Err(e) = res {
+                            abort_ref.store(true, Ordering::Release);
+                            let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
+                            if guard.is_none() {
+                                *guard = Some(e);
+                            }
+                            break;
+                        }
+                    });
+                if let Err(e) = spawn_res {
+                    abort_ref.store(true, Ordering::Release);
+                    let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
+                    if guard.is_none() {
+                        *guard = Some(S3nomiError::internal(format!(
+                            "Failed to spawn cancellable work-queue thread: {e}"
+                        )));
                     }
-                });
+                    break;
+                }
             }
         });
 
@@ -460,5 +473,53 @@ where
             return Err(err);
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod work_queue_stack_tests {
+    use super::run_cancellable_work_queue;
+    use crate::errors::S3nomiErrorCode;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[inline(never)]
+    fn probe_four_mib_stack_frame(seed: u8) -> u8 {
+        let mut frame = [0u8; 4 * 1024 * 1024];
+        frame[0] = std::hint::black_box(seed);
+        frame[frame.len() / 2] = std::hint::black_box(seed.rotate_left(3));
+        frame[frame.len() - 1] = std::hint::black_box(!seed);
+        let probe_ref = std::hint::black_box(&frame);
+        std::hint::black_box(
+            probe_ref[0] ^ probe_ref[probe_ref.len() / 2] ^ probe_ref[probe_ref.len() - 1],
+        )
+    }
+
+    #[test]
+    fn cancellable_work_queue_executes_four_mib_stack_frame_without_overflow() {
+        let items = [0x11u8, 0x22u8];
+        let cancel = AtomicBool::new(false);
+        let processed = AtomicUsize::new(0);
+        let res = run_cancellable_work_queue(&items, 2, &cancel, |&seed| {
+            let expected = seed ^ seed.rotate_left(3) ^ !seed;
+            assert_eq!(probe_four_mib_stack_frame(seed), expected);
+            processed.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        });
+        assert!(res.is_ok());
+        assert_eq!(processed.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn cancellable_work_queue_stops_when_cancellation_flag_is_set() {
+        let items = [1u8, 2u8, 3u8];
+        let cancel = AtomicBool::new(true);
+        let processed = AtomicUsize::new(0);
+        let err = run_cancellable_work_queue(&items, 2, &cancel, |_| {
+            processed.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .expect_err("cancelled queue must return Err");
+        assert_eq!(err.code, S3nomiErrorCode::Cancelled);
+        assert_eq!(processed.load(Ordering::Relaxed), 0);
     }
 }

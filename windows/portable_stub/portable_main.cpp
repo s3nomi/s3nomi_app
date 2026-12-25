@@ -410,22 +410,7 @@ bool CanonicalizeHandleDosPath(HANDLE h, std::wstring* out_path) {
   return StripLocalDosDevicePrefix(buf, out_path);
 }
 
-bool HasCommandLineFlag(const wchar_t* flag) {
-  int argc = 0;
-  wchar_t** argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
-  if (argv == nullptr) {
-    return false;
-  }
-  bool found = false;
-  for (int i = 1; i < argc; ++i) {
-    if (argv[i] != nullptr && std::wcscmp(argv[i], flag) == 0) {
-      found = true;
-      break;
-    }
-  }
-  ::LocalFree(argv);
-  return found;
-}
+
 
 void RegisterPortableHostUriScheme(const std::wstring& self_exe_path) {
   if (!IsExplicitLocalDrivePath(self_exe_path) ||
@@ -1362,33 +1347,249 @@ bool ExtractFreshBundleAtomic(const std::wstring& runtime_parent,
   return EnsureSecureDirectory(bundle_dir);
 }
 
-std::wstring ExtractRawArgsAfterArgv0() {
-  const wchar_t* cmd = ::GetCommandLineW();
+constexpr std::size_t kMaxDeepLinkBytes = 4096;
+constexpr wchar_t kDeepLinkHandleEnv[] = L"S3NOMI_DEEP_LINK_HANDLE";
+
+void ScrubStdString(std::string* s) {
+  if (s == nullptr) {
+    return;
+  }
+  if (!s->empty()) {
+    ::SecureZeroMemory(s->data(), s->size());
+  }
+  s->clear();
+}
+
+void ScrubStdWString(std::wstring* s) {
+  if (s == nullptr) {
+    return;
+  }
+  if (!s->empty()) {
+    ::SecureZeroMemory(s->data(), s->size() * sizeof(wchar_t));
+  }
+  s->clear();
+}
+
+bool IsS3nomiSchemeW(const wchar_t* s, std::size_t len) {
+  if (s == nullptr || len < 9) {
+    return false;
+  }
+  return _wcsnicmp(s, L"s3nomi://", 9) == 0;
+}
+
+bool IsS3nomiSchemeA(const char* s, std::size_t len) {
+  static constexpr char kScheme[] = "s3nomi://";
+  if (s == nullptr || len < 9) {
+    return false;
+  }
+  for (std::size_t i = 0; i < 9; ++i) {
+    const unsigned char ch = static_cast<unsigned char>(s[i]);
+    const unsigned char lower =
+        (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
+    if (lower != static_cast<unsigned char>(kScheme[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValidDeepLinkUtf8(const std::string& uri) {
+  if (uri.empty() || uri.size() > kMaxDeepLinkBytes) {
+    return false;
+  }
+  if (!IsS3nomiSchemeA(uri.data(), uri.size())) {
+    return false;
+  }
+  for (std::size_t i = 0; i < uri.size(); ++i) {
+    const unsigned char ch = static_cast<unsigned char>(uri[i]);
+    if (ch < 0x20 || ch == 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ConvertWideToUtf8Checked(const std::wstring& wide, std::string* out_utf8) {
+  if (out_utf8 == nullptr) {
+    return false;
+  }
+  ScrubStdString(out_utf8);
+  if (wide.empty()) {
+    return true;
+  }
+  if (wide.size() > 32767) {
+    return false;
+  }
+  const int needed = ::WideCharToMultiByte(
+      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+      nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) {
+    return false;
+  }
+  out_utf8->resize(static_cast<std::size_t>(needed));
+  const int written = ::WideCharToMultiByte(
+      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+      out_utf8->data(), needed, nullptr, nullptr);
+  if (written != needed) {
+    ScrubStdString(out_utf8);
+    return false;
+  }
+  return true;
+}
+
+struct PortableCommandLine {
+  bool self_test = false;
+  std::string deep_link_utf8;
+  std::wstring clean_tail;
+};
+
+// Extracts the first valid s3nomi:// URI (<= 4096 UTF-8 bytes) from mutable
+// ::GetCommandLineW(), immediately zero-overwrites every matching s3nomi://
+// argument span in-place with SecureZeroMemory, and builds clean_tail strictly
+// excluding all s3nomi:// arguments so the child command line and parent heap
+// never retain secret fragments.
+void ParseAndScrubPortableCommandLine(PortableCommandLine* out) {
+  if (out == nullptr) {
+    return;
+  }
+  wchar_t* cmd = ::GetCommandLineW();
   if (cmd == nullptr) {
-    return L"";
+    return;
   }
-  const wchar_t* p = cmd;
-  while (*p == L' ' || *p == L'\t') {
-    ++p;
-  }
-  if (*p == L'"') {
-    ++p;
-    while (*p != L'\0') {
-      if (*p == L'"') {
+  wchar_t* p = cmd;
+  bool is_argv0 = true;
+  while (*p != L'\0') {
+    while (*p == L' ' || *p == L'\t') {
+      ++p;
+    }
+    if (*p == L'\0') {
+      break;
+    }
+    wchar_t* tok_start = p;
+    std::wstring value;
+    bool in_quotes = false;
+    while (*p != L'\0' && (in_quotes || (*p != L' ' && *p != L'\t'))) {
+      std::size_t backslashes = 0;
+      while (*p == L'\\') {
+        ++backslashes;
         ++p;
-        break;
       }
-      ++p;
+      if (*p == L'"') {
+        if ((backslashes % 2) == 0) {
+          value.append(backslashes / 2, L'\\');
+          if (in_quotes && p[1] == L'"') {
+            value.push_back(L'"');
+            p += 2;
+          } else {
+            in_quotes = !in_quotes;
+            ++p;
+          }
+        } else {
+          value.append(backslashes / 2, L'\\');
+          value.push_back(L'"');
+          ++p;
+        }
+      } else {
+        value.append(backslashes, L'\\');
+        if (*p != L'\0' && (in_quotes || (*p != L' ' && *p != L'\t'))) {
+          value.push_back(*p);
+          ++p;
+        }
+      }
     }
-  } else {
-    while (*p != L'\0' && *p != L' ' && *p != L'\t') {
-      ++p;
+    wchar_t* tok_end = p;
+
+    if (is_argv0) {
+      is_argv0 = false;
+      ScrubStdWString(&value);
+      continue;
+    }
+
+    if (IsS3nomiSchemeW(value.data(), value.size())) {
+      std::string utf8_candidate;
+      if (out->deep_link_utf8.empty() &&
+          ConvertWideToUtf8Checked(value, &utf8_candidate) &&
+          IsValidDeepLinkUtf8(utf8_candidate)) {
+        out->deep_link_utf8 = std::move(utf8_candidate);
+      }
+      ScrubStdString(&utf8_candidate);
+      if (tok_end > tok_start) {
+        ::SecureZeroMemory(
+            tok_start,
+            static_cast<std::size_t>(tok_end - tok_start) * sizeof(wchar_t));
+      }
+      ScrubStdWString(&value);
+      continue;
+    }
+
+    if (value == L"--s3nomi-self-test") {
+      out->self_test = true;
+    }
+    if (tok_end > tok_start) {
+      if (!out->clean_tail.empty()) {
+        out->clean_tail.push_back(L' ');
+      }
+      out->clean_tail.append(tok_start, tok_end);
+    }
+    ScrubStdWString(&value);
+  }
+}
+
+bool CreateDeepLinkHandoffPipeWin32(std::string* uri,
+                                    ScopedHandle* out_read_pipe) {
+  if (uri == nullptr || uri->empty() || out_read_pipe == nullptr) {
+    return false;
+  }
+  if (!IsValidDeepLinkUtf8(*uri)) {
+    ScrubStdString(uri);
+    return false;
+  }
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE raw_read = INVALID_HANDLE_VALUE;
+  HANDLE raw_write = INVALID_HANDLE_VALUE;
+  if (!::CreatePipe(&raw_read, &raw_write, &sa, 8192)) {
+    ScrubStdString(uri);
+    return false;
+  }
+  ScopedHandle read_pipe(raw_read);
+  ScopedHandle write_pipe(raw_write);
+  // Ensure only the read end is inheritable by the child process.
+  (void)::SetHandleInformation(write_pipe.get(), HANDLE_FLAG_INHERIT, 0);
+
+  std::size_t written = 0;
+  bool ok = true;
+  while (written < uri->size()) {
+    DWORD chunk = 0;
+    if (!::WriteFile(write_pipe.get(), uri->data() + written,
+                     static_cast<DWORD>(uri->size() - written), &chunk,
+                     nullptr) ||
+        chunk == 0) {
+      ok = false;
+      break;
+    }
+    written += static_cast<std::size_t>(chunk);
+  }
+  write_pipe.reset();
+  ScrubStdString(uri);
+  if (!ok) {
+    return false;
+  }
+  *out_read_pipe = std::move(read_pipe);
+  return true;
+}
+
+void AppendUniqueInheritableHandle(std::vector<HANDLE>* list, HANDLE h) {
+  if (list == nullptr || h == nullptr || h == INVALID_HANDLE_VALUE) {
+    return;
+  }
+  for (HANDLE existing : *list) {
+    if (existing == h) {
+      return;
     }
   }
-  while (*p == L' ' || *p == L'\t') {
-    ++p;
-  }
-  return std::wstring(p);
+  list->push_back(h);
 }
 
 bool IsUsableStdHandle(HANDLE h) {
@@ -1420,6 +1621,18 @@ HANDLE PrepareInheritableStdHandle(HANDLE original, DWORD desired_access,
 
 int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ wchar_t*,
                       _In_ int) {
+  PortableCommandLine parsed_cmd;
+  struct ScopedPortableCmdScrub {
+    PortableCommandLine* cmd;
+    ~ScopedPortableCmdScrub() {
+      if (cmd != nullptr) {
+        ScrubStdString(&cmd->deep_link_utf8);
+        ScrubStdWString(&cmd->clean_tail);
+      }
+    }
+  } cmd_scrub_guard{&parsed_cmd};
+  ParseAndScrubPortableCommandLine(&parsed_cmd);
+
   if (!HardenSelfProcess()) {
     return EXIT_FAILURE;
   }
@@ -1536,20 +1749,37 @@ int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ wchar_t*,
     return EXIT_FAILURE;
   }
 
-  if (!HasCommandLineFlag(L"--s3nomi-self-test")) {
+  if (!parsed_cmd.self_test) {
     RegisterPortableHostUriScheme(self_exe_path);
   }
 
-  const std::wstring child_exe = bundle_dir + L"\\s3nomi_app.exe";
-  const std::wstring raw_tail = ExtractRawArgsAfterArgv0();
-  std::wstring child_cmdline = L"\"" + child_exe + L"\"";
-  if (!raw_tail.empty()) {
-    child_cmdline += L" ";
-    child_cmdline += raw_tail;
+  ScopedHandle deep_link_read_pipe;
+  wchar_t handle_env_buf[64] = {};
+  if (!parsed_cmd.deep_link_utf8.empty()) {
+    if (CreateDeepLinkHandoffPipeWin32(&parsed_cmd.deep_link_utf8,
+                                       &deep_link_read_pipe)) {
+      std::swprintf(
+          handle_env_buf, sizeof(handle_env_buf) / sizeof(handle_env_buf[0]),
+          L"%llu",
+          static_cast<unsigned long long>(
+              reinterpret_cast<std::uintptr_t>(deep_link_read_pipe.get())));
+      (void)::SetEnvironmentVariableW(kDeepLinkHandleEnv, handle_env_buf);
+      ::SecureZeroMemory(handle_env_buf, sizeof(handle_env_buf));
+    }
   }
+  ScrubStdString(&parsed_cmd.deep_link_utf8);
+
+  const std::wstring child_exe = bundle_dir + L"\\s3nomi_app.exe";
+  std::wstring child_cmdline = L"\"" + child_exe + L"\"";
+  if (!parsed_cmd.clean_tail.empty()) {
+    child_cmdline += L" ";
+    child_cmdline += parsed_cmd.clean_tail;
+  }
+  ScrubStdWString(&parsed_cmd.clean_tail);
   std::vector<wchar_t> mutable_cmdline(child_cmdline.begin(),
                                        child_cmdline.end());
   mutable_cmdline.push_back(L'\0');
+  ScrubStdWString(&child_cmdline);
 
   STARTUPINFOW si{};
   si.cb = sizeof(si);
@@ -1564,6 +1794,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ wchar_t*,
   ScopedHandle nul_in;
   ScopedHandle nul_out;
   ScopedHandle nul_err;
+  std::vector<HANDLE> inherit_list;
   if (inherit_stdio) {
     si.dwFlags |= STARTF_USESTDHANDLES;
     si.hStdInput = PrepareInheritableStdHandle(orig_in, GENERIC_READ, &nul_in);
@@ -1571,11 +1802,69 @@ int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ wchar_t*,
         PrepareInheritableStdHandle(orig_out, GENERIC_WRITE, &nul_out);
     si.hStdError =
         PrepareInheritableStdHandle(orig_err, GENERIC_WRITE, &nul_err);
+    AppendUniqueInheritableHandle(&inherit_list, si.hStdInput);
+    AppendUniqueInheritableHandle(&inherit_list, si.hStdOutput);
+    AppendUniqueInheritableHandle(&inherit_list, si.hStdError);
+  }
+  if (deep_link_read_pipe.valid()) {
+    AppendUniqueInheritableHandle(&inherit_list, deep_link_read_pipe.get());
   }
 
-  if (!::CreateProcessW(child_exe.c_str(), mutable_cmdline.data(), nullptr,
-                        nullptr, inherit_stdio ? TRUE : FALSE, 0, nullptr,
-                        bundle_dir.c_str(), &si, &pi)) {
+  const bool inherit_any = !inherit_list.empty();
+  BOOL created = FALSE;
+  if (inherit_any) {
+    SIZE_T attr_size = 0;
+    (void)::InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+    std::vector<std::uint8_t> attr_buf(attr_size, 0);
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list =
+        reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+    if (attr_size > 0 &&
+        ::InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) &&
+        ::UpdateProcThreadAttribute(
+            attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherit_list.data(), inherit_list.size() * sizeof(HANDLE), nullptr,
+            nullptr)) {
+      STARTUPINFOEXW siex{};
+      siex.StartupInfo = si;
+      siex.StartupInfo.cb = sizeof(siex);
+      siex.lpAttributeList = attr_list;
+      created = ::CreateProcessW(
+          child_exe.c_str(), mutable_cmdline.data(), nullptr, nullptr, TRUE,
+          EXTENDED_STARTUPINFO_PRESENT, nullptr, bundle_dir.c_str(),
+          &siex.StartupInfo, &pi);
+      ::DeleteProcThreadAttributeList(attr_list);
+    } else {
+      // Fail closed instead of calling CreateProcessW with bInheritHandles=TRUE
+      // without PROC_THREAD_ATTRIBUTE_HANDLE_LIST, which could leak arbitrary
+      // inheritable parent handles into the child.
+      (void)::SetEnvironmentVariableW(kDeepLinkHandleEnv, nullptr);
+      deep_link_read_pipe.reset();
+      if (!mutable_cmdline.empty()) {
+        ::SecureZeroMemory(mutable_cmdline.data(),
+                           mutable_cmdline.size() * sizeof(wchar_t));
+        mutable_cmdline.clear();
+      }
+      PrintError(L"failed restricting inherited handles for child launch",
+                 ::GetLastError());
+      return EXIT_FAILURE;
+    }
+  } else {
+    created = ::CreateProcessW(child_exe.c_str(), mutable_cmdline.data(),
+                               nullptr, nullptr, FALSE, 0, nullptr,
+                               bundle_dir.c_str(), &si, &pi);
+  }
+
+  // Immediately clear the env handle var, close parent copy of read pipe, and
+  // zero-scrub command-line buffers before WaitForSingleObject.
+  (void)::SetEnvironmentVariableW(kDeepLinkHandleEnv, nullptr);
+  deep_link_read_pipe.reset();
+  if (!mutable_cmdline.empty()) {
+    ::SecureZeroMemory(mutable_cmdline.data(),
+                       mutable_cmdline.size() * sizeof(wchar_t));
+    mutable_cmdline.clear();
+  }
+
+  if (!created) {
     PrintError(L"failed launching bundled s3nomi_app.exe", ::GetLastError());
     return EXIT_FAILURE;
   }

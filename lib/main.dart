@@ -99,6 +99,362 @@ Widget buildSanitizedErrorFallbackWidget(FlutterErrorDetails errorDetails) {
   );
 }
 
+/// Default bounded startup timeout for loading and initializing shared-memory
+/// WebAssembly on Web before presenting the pure-Flutter recovery screen.
+const Duration kWebWasmStartupTimeout = Duration(seconds: 25);
+
+/// Outcome returned by [initializeRustWithRecoveryGuard].
+class RustStartupOutcome {
+  final bool succeeded;
+  final bool timedOut;
+  final String? redactedError;
+
+  const RustStartupOutcome._({
+    required this.succeeded,
+    this.timedOut = false,
+    this.redactedError,
+  });
+
+  const RustStartupOutcome.success() : this._(succeeded: true);
+
+  const RustStartupOutcome.failure({
+    required bool timedOut,
+    required String redactedError,
+  }) : this._(
+         succeeded: false,
+         timedOut: timedOut,
+         redactedError: redactedError,
+       );
+}
+
+String _safeUriWithoutFragment(Uri? uri) {
+  if (uri == null) return '';
+  return Uri(
+    scheme: uri.scheme,
+    host: uri.host,
+    port: uri.hasPort ? uri.port : null,
+    path: uri.path,
+  ).toString();
+}
+
+String _scrubStartupDiagnosticText(
+  String raw, {
+  required AppDiagnosticLogger logger,
+  Uri? baseUri,
+}) {
+  var sanitized = raw;
+  if (baseUri != null && baseUri.hasFragment && baseUri.fragment.isNotEmpty) {
+    final frag = baseUri.fragment;
+    sanitized = sanitized.replaceAll('#$frag', '#[REDACTED]');
+    if (frag.length >= 6) {
+      sanitized = sanitized.replaceAll(frag, '[REDACTED]');
+    }
+  }
+  sanitized = sanitized.replaceAllMapped(
+    RegExp(r'((?:https?://|/s/|/_s3nomi/shares/)[^\s#]+)#[^\s"\x27<>)]+'),
+    (m) => '${m[1]}#[REDACTED]',
+  );
+  sanitized = sanitized.replaceAllMapped(
+    RegExp(r'(^|[\s(\[{])#(?!(?:\d+)(?:[\s)\]}:,]|$))[^\s"\x27<>)]+'),
+    (m) => '${m[1]}#[REDACTED]',
+  );
+  return logger.redact(sanitized);
+}
+
+/// Loads WebAssembly (on Web) and initializes [RustLib] within a bounded
+/// timeout, catching OOM/worker failures so the app can mount a pure-Flutter
+/// recovery screen without touching Rust FFI or leaking URL `#fragment` secrets.
+Future<RustStartupOutcome> initializeRustWithRecoveryGuard({
+  required bool isWeb,
+  Duration webTimeout = kWebWasmStartupTimeout,
+  Future<void> Function()? initializeOverride,
+  Uri? baseUri,
+  AppDiagnosticLogger? diagnosticLogger,
+}) async {
+  final logger = diagnosticLogger ?? AppDiagnosticLogger.instance;
+  try {
+    final Future<void> startupTask = initializeOverride != null
+        ? initializeOverride()
+        : () async {
+            final webExternalLib = isWeb ? await loadCspSafeWebRustLib() : null;
+            await RustLib.init(externalLibrary: webExternalLib);
+          }();
+    if (isWeb) {
+      await startupTask.timeout(webTimeout);
+    } else {
+      await startupTask;
+    }
+    return const RustStartupOutcome.success();
+  } on TimeoutException catch (e, st) {
+    final safeOrigin = _safeUriWithoutFragment(baseUri);
+    final rawSummary =
+        'WebAssembly startup timed out after ${webTimeout.inSeconds}s'
+        '${safeOrigin.isNotEmpty ? ' at $safeOrigin' : ''}: $e';
+    final scrubbedSummary = _scrubStartupDiagnosticText(
+      rawSummary,
+      logger: logger,
+      baseUri: baseUri,
+    );
+    final scrubbedDetails = _scrubStartupDiagnosticText(
+      st.toString(),
+      logger: logger,
+      baseUri: baseUri,
+    );
+    logger.record(
+      source: 'web_wasm_startup',
+      summary: scrubbedSummary,
+      details: scrubbedDetails,
+    );
+    return RustStartupOutcome.failure(
+      timedOut: true,
+      redactedError: scrubbedSummary,
+    );
+  } catch (e, st) {
+    final safeOrigin = _safeUriWithoutFragment(baseUri);
+    final rawSummary =
+        'WebAssembly startup failed'
+        '${safeOrigin.isNotEmpty ? ' at $safeOrigin' : ''}: $e';
+    final scrubbedSummary = _scrubStartupDiagnosticText(
+      rawSummary,
+      logger: logger,
+      baseUri: baseUri,
+    );
+    final scrubbedDetails = _scrubStartupDiagnosticText(
+      st.toString(),
+      logger: logger,
+      baseUri: baseUri,
+    );
+    logger.record(
+      source: 'web_wasm_startup',
+      summary: scrubbedSummary,
+      details: scrubbedDetails,
+    );
+    return RustStartupOutcome.failure(
+      timedOut: false,
+      redactedError: scrubbedSummary,
+    );
+  }
+}
+
+bool _startupRetryInFlight = false;
+
+/// Pure-Flutter recovery screen mounted when WebAssembly startup fails or times
+/// out on memory-constrained or non-isolated browser tabs (zero Rust FFI calls).
+class WebWasmStartupRecoveryApp extends StatefulWidget {
+  final bool timedOut;
+  final String redactedError;
+  final FutureOr<void> Function() onRetry;
+  final Locale? locale;
+  final Uri? baseUri;
+
+  const WebWasmStartupRecoveryApp({
+    super.key,
+    required this.timedOut,
+    required this.redactedError,
+    required this.onRetry,
+    this.locale,
+    this.baseUri,
+  });
+
+  @override
+  State<WebWasmStartupRecoveryApp> createState() =>
+      _WebWasmStartupRecoveryAppState();
+}
+
+class _WebWasmStartupRecoveryAppState extends State<WebWasmStartupRecoveryApp> {
+  bool _retryInFlight = false;
+
+  Future<void> _handleRetry() async {
+    if (_retryInFlight) return;
+    setState(() {
+      _retryInFlight = true;
+    });
+    try {
+      await widget.onRetry();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _retryInFlight = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveLocale =
+        widget.locale ??
+        resolveSystemLocale(WidgetsBinding.instance.platformDispatcher.locales);
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      locale: effectiveLocale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      onGenerateTitle: (ctx) => AppLocalizations.of(ctx)!.appTitle,
+      theme: ThemeData.dark(useMaterial3: true)
+          .copyWith(scaffoldBackgroundColor: const Color(0xFF0F172A)),
+      home: Builder(
+        builder: (ctx) {
+          final l10n =
+              AppLocalizations.of(ctx) ??
+              lookupAppLocalizations(effectiveLocale);
+          final safeMessage = _scrubStartupDiagnosticText(
+            widget.redactedError,
+            logger: AppDiagnosticLogger.instance,
+            baseUri: widget.baseUri,
+          );
+          final summaryText = widget.timedOut
+              ? l10n.errorStreamInterrupted
+              : l10n.errorInternal;
+          final guidanceText = l10n.diagnosticsSectionSubtitle;
+          return Scaffold(
+            backgroundColor: const Color(0xFF0F172A),
+            body: SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: Semantics(
+                      container: true,
+                      liveRegion: true,
+                      attributedLabel: AppAccessibility.attributed(
+                        ctx,
+                        l10n.componentErrorSemanticLabel,
+                        fallbackLocale: effectiveLocale,
+                      ),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(20),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFF38BDF8),
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Center(
+                              child: Icon(
+                                Icons.warning_amber_rounded,
+                                color: Color(0xFFFBBF24),
+                                size: 48,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              l10n.componentDisplayNoticeTitle,
+                              textAlign: TextAlign.center,
+                              softWrap: true,
+                              style: const TextStyle(
+                                color: Color(0xFFF8FAFC),
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              summaryText,
+                              textAlign: TextAlign.center,
+                              softWrap: true,
+                              style: const TextStyle(
+                                color: Color(0xFFE2E8F0),
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              guidanceText,
+                              textAlign: TextAlign.center,
+                              softWrap: true,
+                              style: const TextStyle(
+                                color: Color(0xFFE2E8F0),
+                                fontSize: 14,
+                              ),
+                            ),
+                            if (safeMessage.isNotEmpty) ...[
+                              const SizedBox(height: 14),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0F172A),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: const Color(0xFF94A3B8),
+                                    width: 1,
+                                  ),
+                                ),
+                                child: Text(
+                                  safeMessage,
+                                  key: AppKeys.errorWidgetRedactedMessage,
+                                  textAlign: TextAlign.center,
+                                  softWrap: true,
+                                  style: const TextStyle(
+                                    color: Color(0xFFE2E8F0),
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 18),
+                            Align(
+                              alignment: Alignment.center,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  minWidth: 120,
+                                  minHeight: 48,
+                                ),
+                                child: FilledButton.icon(
+                                  onPressed: _retryInFlight
+                                      ? null
+                                      : _handleRetry,
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: const Color(0xFFBAE6FD),
+                                    foregroundColor: const Color(0xFF0F172A),
+                                    disabledBackgroundColor: const Color(
+                                      0xFFCBD5E1,
+                                    ),
+                                    disabledForegroundColor: const Color(
+                                      0xFF0F172A,
+                                    ),
+                                    minimumSize: const Size(120, 48),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 20,
+                                      vertical: 12,
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.refresh, size: 20),
+                                  label: Text(
+                                    l10n.retryUpper,
+                                    softWrap: true,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 Future<void> main([List<String> args = const []]) async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -110,8 +466,29 @@ Future<void> main([List<String> args = const []]) async {
     TransferWorkerPoolLimiter.maxGlobalWorkers =
         getEffectiveWebTransferWorkers();
   }
-  final webExternalLib = kIsWeb ? await loadCspSafeWebRustLib() : null;
-  await RustLib.init(externalLibrary: webExternalLib);
+  final startupOutcome = await initializeRustWithRecoveryGuard(
+    isWeb: kIsWeb,
+    baseUri: kIsWeb ? Uri.base : null,
+  );
+  if (!startupOutcome.succeeded) {
+    runApp(
+      WebWasmStartupRecoveryApp(
+        timedOut: startupOutcome.timedOut,
+        redactedError: startupOutcome.redactedError ?? '',
+        baseUri: kIsWeb ? Uri.base : null,
+        onRetry: () async {
+          if (_startupRetryInFlight) return;
+          _startupRetryInFlight = true;
+          try {
+            await main(args);
+          } finally {
+            _startupRetryInFlight = false;
+          }
+        },
+      ),
+    );
+    return;
+  }
   AppDiagnosticLogger.instance.flushPreInitToRust();
   await AndroidSafBridge.initAndroidDownloadsDirBridge();
   await AppleStorageBridge.initAppleDownloadsDirBridge();

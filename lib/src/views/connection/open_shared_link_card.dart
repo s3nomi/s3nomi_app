@@ -604,16 +604,88 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
       }
     }
 
-    setState(() {
-      _isDownloading = true;
-      _errorText = null;
-      _successText = null;
-    });
+    AndroidSafPickedDocument? prePickedAndroidDoc;
+    String? prePickedSafeLeaf;
+    if (isAndroid) {
+      prePickedSafeLeaf = s3SanitizeBridgeFilename(
+        summary.suggestedFilename,
+        fallback: 'shared_file',
+      );
+      setState(() {
+        _isDownloading = true;
+        _errorText = null;
+        _successText = null;
+      });
+      try {
+        prePickedAndroidDoc = await AndroidSafBridge.createDocument(
+          fileName: prePickedSafeLeaf,
+        );
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _isDownloading = false;
+          _errorText = _formatShareOpenError(e, context.l10n);
+        });
+        return;
+      }
+      if (!mounted ||
+          prePickedAndroidDoc == null ||
+          widget.session.isDisposed ||
+          opened.isDisposed) {
+        if (prePickedAndroidDoc != null) {
+          try {
+            await AndroidSafBridge.channel.invokeMethod<bool>(
+              'abortDocumentWriteStream',
+              <String, Object?>{
+                'handleId': null,
+                'uri': prePickedAndroidDoc.uri,
+                'deleteDocument': true,
+              },
+            );
+          } catch (_) {}
+        }
+        if (mounted) {
+          setState(() {
+            _isDownloading = false;
+          });
+        }
+        return;
+      }
+    } else {
+      setState(() {
+        _isDownloading = true;
+        _errorText = null;
+        _successText = null;
+      });
+    }
 
     try {
       final String? savedLocation = await BackgroundTransferKeepalive.instance
           .runWithLease<String?>(() async {
-            if (isIOS || isAndroid) {
+            if (isAndroid) {
+              final pickedDoc = prePickedAndroidDoc!;
+              final safeLeaf = prePickedSafeLeaf!;
+              final tempDir = createLocalTempDirectorySync('s3nomi_share_dl_');
+              final stagedPath = '$tempDir/$safeLeaf';
+              try {
+                return await AndroidSafBridge.streamProducedLocalFileToSafDocument(
+                  picked: pickedDoc,
+                  produceLocalPath: () async {
+                    final result = await widget.session
+                        .downloadOpenedShareToPath(
+                          opened: opened,
+                          targetPath: stagedPath,
+                          overwrite: true,
+                        );
+                    return result.savedPath;
+                  },
+                );
+              } finally {
+                scrubAndDeleteLocalTempFileSync(stagedPath);
+                deleteLocalDirectorySync(tempDir);
+              }
+            }
+            if (isIOS) {
               final tempDir = createLocalTempDirectorySync('s3nomi_share_dl_');
               final safeLeaf = s3SanitizeBridgeFilename(
                 summary.suggestedFilename,
@@ -626,13 +698,7 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
                   targetPath: stagedPath,
                   overwrite: true,
                 );
-                if (isIOS) {
-                  return await AppleStorageBridge.exportLocalFileOnIOS(
-                    localPath: result.savedPath,
-                    suggestedFileName: safeLeaf,
-                  );
-                }
-                return await AndroidSafBridge.saveLocalFileViaSafDocument(
+                return await AppleStorageBridge.exportLocalFileOnIOS(
                   localPath: result.savedPath,
                   suggestedFileName: safeLeaf,
                 );

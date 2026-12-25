@@ -692,6 +692,21 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
     );
   }
 
+  Future<void> _scrubMobilePickerTempPaths(Iterable<String?> paths) async {
+    final nonEmpty = paths
+        .where((p) => p != null && p.isNotEmpty)
+        .cast<String>()
+        .toList(growable: false);
+    for (final p in nonEmpty) {
+      SingleFileTransferService.scrubPickedMobileTempFileIfApplicable(p);
+    }
+    if (AndroidSafBridge.isAndroidPlatform) {
+      await AndroidSafBridge.wipeAndClearAndroidPickedFiles(nonEmpty);
+    } else if (AppleStorageBridge.isIOSPlatform) {
+      await AppleStorageBridge.wipeAndClearIOSPickedFiles(nonEmpty);
+    }
+  }
+
   Future<PickedOfflineRecoveryArchive?> _pickSingleFile({
     required Future<PickedOfflineRecoveryArchive?> Function()? override,
     required int maxBytes,
@@ -705,13 +720,27 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
       if (picked == null || picked.isEmpty) return null;
       return _readPickedWebSlice(picked.first, maxBytes: maxBytes);
     }
-    final picked = await FilePicker.pickFile();
-    if (picked == null) return null;
-    return _readPickedPlatformFile(
-      picked,
-      maxBytes: maxBytes,
-      preferPath: preferPath,
-    );
+    PlatformFile? picked;
+    PickedOfflineRecoveryArchive? result;
+    try {
+      picked = await FilePicker.pickFile();
+      if (picked == null) return null;
+      result = await _readPickedPlatformFile(
+        picked,
+        maxBytes: maxBytes,
+        preferPath: preferPath,
+      );
+      return result;
+    } finally {
+      final keepPickedPath =
+          preferPath &&
+          result != null &&
+          result.bytes == null &&
+          result.filePath != null;
+      if (!keepPickedPath) {
+        await _scrubMobilePickerTempPaths(<String?>[picked?.path]);
+      }
+    }
   }
 
   Future<List<PickedOfflineRecoveryArchive>?>
@@ -740,10 +769,11 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
         rethrow;
       }
     }
-    final picked = await FilePicker.pickFiles();
-    if (picked.isEmpty) return null;
+    List<PlatformFile> picked = const <PlatformFile>[];
     final out = <PickedOfflineRecoveryArchive>[];
     try {
+      picked = await FilePicker.pickFiles();
+      if (picked.isEmpty) return null;
       for (final f in picked) {
         final item = await _readPickedPlatformFile(
           f,
@@ -757,7 +787,10 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
       for (final item in out) {
         item.scrubSensitiveMemoryAndTempFile();
       }
+      out.clear();
       rethrow;
+    } finally {
+      await _scrubMobilePickerTempPaths(picked.map((f) => f.path));
     }
   }
 

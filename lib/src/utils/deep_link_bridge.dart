@@ -2,8 +2,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Receives `s3nomi://share/...`, `s3nomi://claim/...`, and `s3nomi://guardian/...`
-/// custom URI deep links from CLI args (Linux/Windows) or native platform channels
-/// (Android/iOS/macOS) without ever logging secret `#fragment` values.
+/// custom URI deep links via the native `"com.s3nomi.app/deep_link"` platform
+/// channel across all non-Web native platforms (Android, iOS, macOS, Linux, and
+/// Windows) without ever logging secret `#fragment` values.
+///
+/// Desktop runners strip `s3nomi://` arguments before starting Dart and forward
+/// them over the authenticated local IPC channel; the `args` inspection fallback
+/// in [init] is retained only for synthetic unit tests.
 class DeepLinkBridge {
   static const MethodChannel _channel = MethodChannel(
     'com.s3nomi.app/deep_link',
@@ -16,24 +21,34 @@ class DeepLinkBridge {
 
   DeepLinkBridge._();
 
-  /// Initializes native channel listeners and inspects CLI `args` for a `s3nomi://` URI.
+  /// Registers the native deep-link channel handler across all non-Web platforms,
+  /// consumes any buffered native startup URI, and falls back to `args` when
+  /// provided in synthetic unit tests.
   Future<void> init(List<String> args) async {
+    String? argsFallback;
     for (final raw in args) {
       if (isSupportedS3nomiDeepLink(raw)) {
-        pendingUri.value = raw.trim();
+        argsFallback = raw.trim();
         break;
       }
     }
-    if (kIsWeb || _initialized) return;
-    _initialized = true;
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onDeepLink') {
-        final raw = call.arguments;
-        if (raw is String && isSupportedS3nomiDeepLink(raw)) {
-          pendingUri.value = raw.trim();
-        }
+    if (kIsWeb) {
+      if (argsFallback != null) {
+        pendingUri.value = argsFallback;
       }
-    });
+      return;
+    }
+    if (!_initialized) {
+      _initialized = true;
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onDeepLink') {
+          final raw = call.arguments;
+          if (raw is String && isSupportedS3nomiDeepLink(raw)) {
+            pendingUri.value = raw.trim();
+          }
+        }
+      });
+    }
     try {
       final initial = await _channel.invokeMethod<String>(
         'consumeInitialDeepLink',
@@ -45,6 +60,9 @@ class DeepLinkBridge {
       }
     } catch (_) {
       // Headless/unit test runners do not register the native deep-link channel.
+    }
+    if (pendingUri.value == null && argsFallback != null) {
+      pendingUri.value = argsFallback;
     }
   }
 
@@ -69,6 +87,13 @@ class DeepLinkBridge {
   @visibleForTesting
   void resetForTesting() {
     pendingUri.value = null;
+    if (!kIsWeb && _initialized) {
+      try {
+        _channel.setMethodCallHandler(null);
+      } catch (_) {
+        // Ignore if test binding has not initialized services.
+      }
+    }
     _initialized = false;
   }
 }

@@ -698,10 +698,26 @@ abstract final class AndroidSafBridge {
             'Android document provider did not return a write handle',
           );
         }
-        await channel.invokeMethod<int>(
-          'writeDocumentStreamChunk',
-          <String, Object?>{'handleId': handleId, 'bytes': bytes},
-        );
+        final activeHandle = handleId;
+        if (bytes.isEmpty) {
+          await channel.invokeMethod<int>(
+            'writeDocumentStreamChunk',
+            <String, Object?>{'handleId': activeHandle, 'bytes': bytes},
+          );
+        } else {
+          var offset = 0;
+          while (offset < bytes.length) {
+            final end = (offset + kAndroidSafStreamChunkBytes) < bytes.length
+                ? (offset + kAndroidSafStreamChunkBytes)
+                : bytes.length;
+            final chunk = Uint8List.sublistView(bytes, offset, end);
+            await channel.invokeMethod<int>(
+              'writeDocumentStreamChunk',
+              <String, Object?>{'handleId': activeHandle, 'bytes': chunk},
+            );
+            offset = end;
+          }
+        }
         final closed = handleId;
         handleId = null;
         await channel.invokeMethod<bool>(
@@ -1026,6 +1042,63 @@ abstract final class AndroidSafBridge {
       rethrow;
     } finally {
       producedBytes?.fillRange(0, producedBytes.length, 0);
+    }
+  }
+
+  /// Streams a file produced by [produceLocalPath] into an already-selected
+  /// Android SAF [picked] document via `openDocumentWriteStream` ->
+  /// `writeDocumentStreamChunk` -> `closeDocumentWriteStream`.
+  ///
+  /// Invokes `abortDocumentWriteStream` with `deleteDocument: true` if
+  /// producing or streaming the file fails, and zero-scrubs + deletes the
+  /// produced temporary file in `finally`.
+  static Future<String?> streamProducedLocalFileToSafDocument({
+    required AndroidSafPickedDocument picked,
+    required Future<String> Function() produceLocalPath,
+  }) async {
+    int? handleId;
+    String? localPath;
+    try {
+      localPath = await produceLocalPath();
+      handleId = await channel.invokeMethod<int>(
+        'openDocumentWriteStream',
+        <String, Object?>{'uri': picked.uri},
+      );
+      if (handleId == null) {
+        throw StateError(
+          'Android document provider did not return a write handle',
+        );
+      }
+      final activeHandle = handleId;
+      await pumpLocalFileChunks(localPath, (chunk) async {
+        await channel.invokeMethod<int>(
+          'writeDocumentStreamChunk',
+          <String, Object?>{'handleId': activeHandle, 'bytes': chunk},
+        );
+      });
+      final closedHandle = handleId;
+      handleId = null;
+      await channel.invokeMethod<bool>(
+        'closeDocumentWriteStream',
+        <String, Object?>{'handleId': closedHandle},
+      );
+      return picked.displayName;
+    } catch (_) {
+      try {
+        await channel.invokeMethod<bool>(
+          'abortDocumentWriteStream',
+          <String, Object?>{
+            'handleId': handleId,
+            'uri': picked.uri,
+            'deleteDocument': true,
+          },
+        );
+      } catch (_) {}
+      rethrow;
+    } finally {
+      if (localPath != null && localPath.isNotEmpty) {
+        scrubAndDeleteLocalTempFileSync(localPath);
+      }
     }
   }
 }
