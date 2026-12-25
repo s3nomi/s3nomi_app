@@ -11,7 +11,7 @@ Copy-pasteable build, release, signing, and verification runbook for **`s3nomi_a
 | **Target environment** | Local sandbox (`http://127.0.0.1:18088` Web Vault, `http://127.0.0.1:18090` S3 gateway) | Invitation-only Hetzner Alpha (`https://app.s3nomi.net`, `https://s3.s3nomi.net`) + GitHub Releases | Production Mainnet (`https://app.s3nomi.net`, `https://s3.s3nomi.net`, `https://releases.s3nomi.net`) |
 | **Gateway backend mode** | Local `--devnet` (`x-s3nomi-devnet: 1`) | Remote `--devnet` (`x-s3nomi-devnet: 1`; automatic HTTPS `Range` + `committedUnverifiedNoUdp` fallback) | Mainnet Autonomi P2P (direct Out-of-Band QUIC / WebRTC Direct) |
 | **CI / Build trigger** | Local host builds only | Single `v*` tag push (quota-safe CI; routine `main` pushes skip multi-OS builds) | Single `v*` tag push + offline air-gapped release ceremony |
-| **Signing & loader policy** | Unsigned local build | Ad-hoc universal macOS `codesign --force --deep --sign -`; non-debug RSA-3072 Android APK keystore; Alpha `Ed25519 + ML-DSA-65` manifest signing | Air-gapped 2-token `Ed25519 + ML-DSA-65` root; `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` (`S3NOMI_REQUIRE_SIGNED_LIBS=1`); optional Apple Developer ID notarization & Windows Authenticode |
+| **Signing & loader policy** | Unsigned local build | Ad-hoc universal macOS `codesign --force --deep --sign -`; persistent Android release keystore (required on `refs/tags/v*`; ephemeral non-debug RSA-3072 fallback on non-tag `workflow_dispatch` only); Alpha `Ed25519 + ML-DSA-65` manifest signing | Air-gapped 2-token `Ed25519 + ML-DSA-65` root; `-DS3NOMI_OFFICIAL_SIGNED_RELEASE=ON` (`S3NOMI_REQUIRE_SIGNED_LIBS=1`); optional Apple Developer ID notarization & Windows Authenticode |
 | **Primary artifacts** | `web/pkg/`, `build/web/`, local Linux runner | `.AppImage`, universal `.dmg`, portable `.exe`, `.apk`, 3× `s3nomi-cli` archives, `SHA256SUMS` | All Path B artifacts + detached `.so.sig` / `.dll.sig`, `release-manifest.v1.json`, `latest.json`, `autonomi-pointer-witness.bin` |
 
 ---
@@ -42,7 +42,9 @@ grep -Fq 'fontFallbackBaseUrl' build/web/flutter_bootstrap.js
 ### 2.3 Stage Into Local Void VM
 ```bash
 cd ../s3nomi
-./deploy.sh vm-stage
+./deploy.sh update --fast --force
+# When publishing the Web Vault & signed manifest against the VM/target:
+# ./deploy.sh publish-release --version "v1.0.4" --monotonic-seq 1
 ```
 Verify the local Web Vault loads at `http://127.0.0.1:18088` (automatically defaulting the S3 endpoint to `http://127.0.0.1:18090`, where `x-s3nomi-devnet: 1` routes committed reads over loopback HTTP without dialing public Mainnet P2P).
 
@@ -52,13 +54,25 @@ Verify the local Web Vault loads at `http://127.0.0.1:18088` (automatically defa
 
 Routine pushes and PRs to `main`, `master`, or `develop` run only fast Linux checks (`rust-checks`, `wasm-verification`, `dart-analyze-and-test`) and skip Markdown-only commits (`paths-ignore: ['**.md', 'LICENSE*']`). Cross-platform packaging (`release-smoke-builds`) and `publish-github-release` run **only** on `v*` tags (or manual `workflow_dispatch` with `run_release_builds=true`).
 
-### 3.1 Local Pre-Tag Gate
-Ensure `rust/Cargo.toml` and `pubspec.yaml` share the exact target version (`1.0.0`), then verify formatting, Rust/WASM/Dart gates, and browser E2E locally:
+### 3.1 Local Pre-Tag Version-Bump Parity & `cargo sweep` Disk Hygiene
+Before tagging `v<VER>` (`<VER>+<BUILD>`), bump all lockstep version declarations to the exact same version:
+- `pubspec.yaml` (`version: <VER>+<BUILD>`)
+- `lib/src/utils/diagnostic_logger.dart` (`AppDiagnosticLogger.appVersion = '<VER>+<BUILD>'`)
+- `windows/runner/Runner.rc` (`VERSION_AS_NUMBER` and `VERSION_AS_STRING`)
+- `rust/Cargo.toml`, `rust/s3nomi_cli/Cargo.toml`, `rust/s3nomi_frb_stub/Cargo.toml`, `rust/s3nomi_inspection/Cargo.toml`, `rust/s3nomi_loader_verify/Cargo.toml`, and `rust/s3nomi_oob_wasm/Cargo.toml`
+
+Then rebuild WASM bundles (updating `web/pkg/package.json`, `web/pkg-oob/package.json`, and `web/web-assets-manifest.json`), rebuild `s3nomi-cli`, run formatting, CI, and browser E2E checks, and reclaim build artifacts with `cargo sweep`:
 ```bash
-./tool/dev.sh fmt --check
+./tool/dev.sh wasm
+cargo build --manifest-path rust/Cargo.toml --release --locked -p s3nomi_cli
+./tool/dev.sh fmt --check --all
 ./tool/dev.sh ci
 ./tool/dev.sh wasm-it
 ./tool/dev.sh web-e2e
+
+# Mandatory disk hygiene after local builds (remove sweep.timestamp markers):
+cargo sweep --maxsize 12GB rust && (cd rust && rm -f sweep.timestamp)
+cargo sweep --maxsize 2GB rust/s3nomi_oob_wasm && (cd rust/s3nomi_oob_wasm && rm -f sweep.timestamp)
 ```
 
 ### 3.2 Tag & Push Single Release Ref
@@ -74,35 +88,52 @@ The `publish-github-release` job in [`.github/workflows/ci.yml`](.github/workflo
 - `s3nomi-app-<VER>-linux-x86_64.AppImage` + `s3nomi-cli-<VER>-linux-x86_64.tar.gz`
 - `s3nomi-app-<VER>-macos-universal.dmg` + `s3nomi-cli-<VER>-macos-universal.tar.gz` (universal `x86_64` + `arm64`, ad-hoc signed with `codesign --force --deep --sign -` for Apple Silicon)
 - `s3nomi-app-<VER>-windows-x86_64.exe` + `s3nomi-cli-<VER>-windows-x86_64.zip`
-- `s3nomi-app-<VER>-android-universal.apk` (signed from GitHub Secrets `ANDROID_KEYSTORE_*` when configured, or a generated 10,000-day non-debug RSA-3072 keystore in Alpha mode)
+- `s3nomi-app-<VER>-android-universal.apk` — On `refs/tags/v*` release tags, [`.github/workflows/ci.yml`](.github/workflows/ci.yml) **fails closed (`exit 1`)** unless all four persistent GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, and `ANDROID_KEY_PASSWORD`) are configured, guaranteeing V2/V3 signing-certificate continuity across releases so Android `PackageInstaller` ([`android/app/src/main/kotlin/com/s3nomi/app/ApkUpdateInstaller.kt`](android/app/src/main/kotlin/com/s3nomi/app/ApkUpdateInstaller.kt)) accepts in-app sideloaded universal APK self-updates (`v1.0.x -> v1.0.y`) without `INSTALL_FAILED_UPDATE_INCOMPATIBLE` rejection. (The ephemeral 10,000-day non-debug RSA-3072 keystore fallback runs **only** on non-tag `workflow_dispatch` builds; store builds compiled with `S3NOMI_STORE_BUILD=1` disable direct APK self-update.)
 - `SHA256SUMS`
+
+> **Partial-Matrix Fallback (Hosted macOS Runner Unavailable):** If GitHub Actions fails to acquire a hosted macOS runner (`not acquired by Runner`), download the completed platform artifacts manually into a flat directory (looping single `-n` downloads with `-D .` so `gh run download` does not nest subdirectories) and publish the GitHub Release without waiting on macOS:
+> ```bash
+> VER="1.0.4"
+> RUN_ID="<WORKFLOW_RUN_ID>"
+> mkdir -p "/tmp/s3nomi-release-${VER}" && cd "/tmp/s3nomi-release-${VER}"
+> for a in release-dist-apk release-dist-linux release-dist-windows; do
+>   gh run download "${RUN_ID}" -n "${a}" -D .
+> done
+> LC_ALL=C sha256sum s3nomi-* | sort -k2 > SHA256SUMS
+> gh release create "v${VER}" s3nomi-* SHA256SUMS \
+>   --title "s3nomi v${VER}" \
+>   --notes "Partial-matrix Alpha release (macOS runner unavailable)"
+> ```
+> Companion download handler `` `../s3nomi_site/src/download.rs` `` probes asset URLs with `HEAD` live in Alpha mode and greys out unbuilt `.dmg` links automatically.
 
 > **Remote Devnet Alpha Behavior:** When connected to `https://s3.s3nomi.net` running `S3NOMI_DEVNET=true`, the gateway sends `x-s3nomi-devnet: 1`. Both Native ([`rust/src/transfer_engine/oob_router.rs`](rust/src/transfer_engine/oob_router.rs)) and Web ([`lib/src/utils/web_runtime_config.dart`](lib/src/utils/web_runtime_config.dart)) clients detect it automatically and fall back to authenticated HTTPS `GetObject` (`Range` + `If-Match`) and `committedUnverifiedNoUdp` without dialing public Mainnet P2P.
 
-### 3.4 Copy Checksums to `s3nomi_site` & Publish Web Vault + Signed Manifest
-1. Download `SHA256SUMS` from the GitHub Release and copy the pinned values into `s3nomi_site`'s `/etc/s3nomi/s3nomi_site.env` (via `` `../s3nomi/scripts/deploy/remote/sync_site_env.sh` ``):
+### 3.4 Automated In-RAM Signing & In-Place `s3nomi_site.env` Sync
+1. Run `` `./deploy.sh publish-release` `` from `` `../s3nomi` `` directly against the downloaded release artifacts directory (`--monotonic-seq` must strictly increment on every release):
    ```bash
-   S3NOMI_APP_VERSION="1.0.0"
-   S3NOMI_RELEASES_BASE_URL="https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0"
+   VER="1.0.4"
+   SEQ="1"
+   ARTIFACTS_DIR="/tmp/s3nomi-release-${VER}"
+
+   cd ../s3nomi
+   ./deploy.sh publish-release root@<host> \
+     --version "v${VER}" \
+     --monotonic-seq "${SEQ}" \
+     --artifacts-dir "${ARTIFACTS_DIR}"
+   ```
+   `publish-release` automatically unseals `` `../s3nomi/.secrets/release/release_signing_key.age` `` into volatile `/dev/shm` RAM (`0600`), builds `build/web` with `--no-web-resources-cdn`, signs `release-manifest.v1.json` + `latest.json` + `autonomi-pointer-witness.bin` locally (private signing keys never touch the remote host), stages `releases.s3nomi.net` (including the `.apk` for in-app Android self-updates) and `app.s3nomi.net`, shreds the `/dev/shm` key, and runs `s3nomi-cli audit-web`. Pass `--signing-key-file "$TMPK"` only when unsealing from an external air-gapped hardware token.
+2. Update `S3NOMI_APP_VERSION`, `S3NOMI_RELEASES_BASE_URL`, and `S3NOMI_SHA256_*` (from `SHA256SUMS`) in `/etc/s3nomi/s3nomi_site.env` and the matching local host secrets copy under `` `../s3nomi/.secrets/` ``, then restart `s3nomi_site` in place so `/run/s3nomi-secrets-site/alpha_invite_code.key` and `<ORDERS_FILE>.invites.used` single-use invites are never clobbered:
+   ```bash
+   S3NOMI_APP_VERSION="1.0.4"
+   S3NOMI_RELEASES_BASE_URL="https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.4"
    S3NOMI_SHA256_LINUX="<64-hex>"
    S3NOMI_SHA256_MACOS="<64-hex>"
    S3NOMI_SHA256_WINDOWS="<64-hex>"
    S3NOMI_SHA256_ANDROID="<64-hex>"
    S3NOMI_SHA256_CLI="<64-hex>"
-   ```
-2. Build `build/web/` (see §2.1), decrypt the release signing key into volatile RAM (`0600` `/dev/shm` with `shred -u`), and run `` `./deploy.sh publish-release` `` from `` `../s3nomi` `` to sign & stage `app.s3nomi.net` and `releases.s3nomi.net` (private signing keys never touch the remote host):
-   ```bash
-   TMPK="$(mktemp /dev/shm/s3nomi_relkey.XXXXXX.json)"
-   trap 'shred -u "$TMPK" 2>/dev/null || rm -f "$TMPK"' EXIT
-   chmod 0600 "$TMPK"
-   age -d -i /path/to/release_age_identity.key -o "$TMPK" ../s3nomi/.secrets/release/release_signing_key.age
 
-   cd ../s3nomi
-   ./deploy.sh publish-release root@<host> \
-     --version "v1.0.0" \
-     --monotonic-seq 1 \
-     --artifacts-dir /path/to/downloaded_release_assets \
-     --signing-key-file "$TMPK"
+   # On the remote host after updating /etc/s3nomi/s3nomi_site.env in place:
+   sv restart /etc/runit/runsvdir/current/s3nomi_site
    ```
 
 ---
