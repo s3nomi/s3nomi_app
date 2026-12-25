@@ -466,35 +466,13 @@ void main() {
         expect(find.textContaining('Devnet Active'), findsNothing);
         expect(find.text('Weak Passphrase'), findsOneWidget);
 
-        // Click "Forget Credentials" on ConnectionView -> wipes S3 keys in memory and TextEditingControllers!
+        // Forget Credentials buttons are removed while Lock Vault clears in-memory vault keys.
         await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
         await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
         await tester.pumpAndSettleAsync();
-        final forgetBtn = find.byKey(AppKeys.btnForgetCredentials);
-        await tester.ensureVisible(forgetBtn);
-        expect(tester.getSize(forgetBtn).height, greaterThanOrEqualTo(48.0));
-        await tester.tap(forgetBtn);
-        await tester.pumpAndSettleAsync();
-
-        expect(session1.getConfig().accessKey, isEmpty);
-        expect(session1.getConfig().secretKey, isEmpty);
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
-        await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
-        await tester.pumpAndSettleAsync();
-        expect(
-          tester
-              .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
-              .controller
-              ?.text,
-          isEmpty,
-        );
-        expect(
-          tester
-              .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
-              .controller
-              ?.text,
-          isEmpty,
-        );
+        expect(find.byKey(AppKeys.btnForgetCredentials), findsNothing);
+        expect(find.byKey(AppKeys.btnSettingsForgetCredentials), findsNothing);
+        expect(find.byKey(AppKeys.btnDeleteSealedLocalProfile), findsNothing);
 
         // Restart into a brand-new session: non-sensitive prefs restored, zero secret keys restored.
         final session2 = S3NomiSession(

@@ -1,7 +1,7 @@
 name: s3nomi_app
 description: "Zero-knowledge client application for s3nomi and the decentralized Autonomi storage network."
 publish_to: 'none'
-version: 1.0.3+4
+version: 1.0.4+5
 
 environment:
   sdk: ^3.13.0

@@ -4,7 +4,7 @@ default-members = ["."]
 
 [package]
 name = "rust_lib_s3nomi_app"
-version = "1.0.3"
+version = "1.0.4"
 authors = ["s3nomi Contributors <info@s3nomi.net>"]
 edition = "2021"
 license = "MIT OR Apache-2.0"

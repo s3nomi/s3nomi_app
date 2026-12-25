@@ -1438,12 +1438,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get lockVaultSemantic => '锁定保险库并从内存与系统钥匙串中擦除加密密钥';
 
   @override
-  String get forgetCredentialsButton => '清除已存凭据';
-
-  @override
-  String get forgetCredentialsSemantic => '从系统钥匙串和内存中彻底清除已保存的 S3 凭据与保险库密钥';
-
-  @override
   String get vaultLockedAnnouncement => '保险库已锁定，内存中的加密密钥已安全擦除。';
 
   @override
@@ -2509,16 +2503,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get onboardingOptionPairCodeTitle => '通过 12 位配对码配对';
 
   @override
-  String get onboardingQrInputLabel => '认领二维码载荷 (s3nomi://claim/v1#...)';
-
-  @override
-  String get onboardingQrInputHint => '扫描或粘贴 s3nomi://claim/v1#...';
-
-  @override
   String get onboardingPickQrFileButton => '加载二维码 SVG / 文件';
-
-  @override
-  String get onboardingUnlockFromQrButton => '验证并通过二维码解锁';
 
   @override
   String get pasteSetupTokenAndClearClipboardButton => '粘贴设置令牌并清除剪贴板';

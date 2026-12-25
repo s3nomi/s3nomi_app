@@ -673,16 +673,31 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
+        final qrPayloadTmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_qr_uri_file_'),
+        );
+        addTearDown(() async {
+          if (qrPayloadTmpDir != null && qrPayloadTmpDir.existsSync()) {
+            qrPayloadTmpDir.deleteSync(recursive: true);
+          }
+        });
+        final qrPayloadFile = File('${qrPayloadTmpDir!.path}/claim_qr.txt')
+          ..writeAsStringSync(bundle.claimQrUri);
+        final prevQrPicker = KeylessOnboardingCard.debugQrFilePickerOverride;
+        KeylessOnboardingCard.debugQrFilePickerOverride = () async =>
+            qrPayloadFile.path;
+        addTearDown(() {
+          KeylessOnboardingCard.debugQrFilePickerOverride = prevQrPicker;
+        });
+
         await tester.ensureVisible(find.byKey(AppKeys.btnOnboardingTabScanQr));
         await tester.tap(find.byKey(AppKeys.btnOnboardingTabScanQr));
         await tester.pumpAndSettleAsync();
 
-        await tester.enterText(
-          find.byKey(AppKeys.inputOnboardingQrPayload),
-          bundle.claimQrUri,
-        );
-        await tester.ensureVisible(find.byKey(AppKeys.btnSubmitOnboardingQr));
-        await tester.tap(find.byKey(AppKeys.btnSubmitOnboardingQr));
+        expect(find.byKey(AppKeys.inputOnboardingQrPayload), findsNothing);
+        expect(find.byKey(AppKeys.btnSubmitOnboardingQr), findsNothing);
+        await tester.ensureVisible(find.byKey(AppKeys.btnPickOnboardingQrFile));
+        await tester.tap(find.byKey(AppKeys.btnPickOnboardingQrFile));
         await tester.pumpAndSettleAsync();
 
         expect(qrTextConnected, equals(0));
@@ -697,6 +712,10 @@ void main() {
         );
         expect(find.byKey(AppKeys.badgeVisualVaultFingerprint), findsOneWidget);
         expect(find.textContaining(senderFp), findsOneWidget);
+        expect(
+          find.byKey(AppKeys.bannerRecoveryKitPlaintextNotice),
+          findsNothing,
+        );
         expect(
           find.byKey(AppKeys.bannerInitialProfileSealPrompt),
           findsOneWidget,
@@ -2365,7 +2384,7 @@ void main() {
     );
 
     testWidgets(
-      'default onboarding tab selects Import Kit on desktop and Scan Pairing QR on mobile',
+      'default onboarding tab selects Import Kit on desktop and web and Scan Pairing QR on native mobile',
       (tester) async {
         expect(
           KeylessOnboardingCard.resolveDefaultOnboardingOption(
@@ -2405,9 +2424,23 @@ void main() {
         expect(
           KeylessOnboardingCard.resolveDefaultOnboardingOption(
             platform: TargetPlatform.iOS,
-            isWeb: true,
+            isWeb: false,
           ),
           equals(KeylessOnboardingOption.scanQr),
+        );
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.android,
+            isWeb: true,
+          ),
+          equals(KeylessOnboardingOption.importKit),
+        );
+        expect(
+          KeylessOnboardingCard.resolveDefaultOnboardingOption(
+            platform: TargetPlatform.iOS,
+            isWeb: true,
+          ),
+          equals(KeylessOnboardingOption.importKit),
         );
         expect(
           KeylessOnboardingCard.resolveDefaultOnboardingOption(
@@ -2415,7 +2448,7 @@ void main() {
             isWeb: true,
             maxTouchPoints: 5,
           ),
-          equals(KeylessOnboardingOption.scanQr),
+          equals(KeylessOnboardingOption.importKit),
         );
 
         final prevPlatform = debugDefaultTargetPlatformOverride;
@@ -2445,6 +2478,7 @@ void main() {
             findsOneWidget,
           );
           expect(find.byKey(AppKeys.inputOnboardingQrPayload), findsNothing);
+          expect(find.byKey(AppKeys.btnSubmitOnboardingQr), findsNothing);
 
           debugDefaultTargetPlatformOverride = TargetPlatform.android;
           final mobileSess = S3NomiSession(
@@ -2467,7 +2501,10 @@ void main() {
             ),
           );
           await tester.pumpAndSettleAsync();
-          expect(find.byKey(AppKeys.inputOnboardingQrPayload), findsOneWidget);
+          expect(find.byKey(AppKeys.inputOnboardingQrPayload), findsNothing);
+          expect(find.byKey(AppKeys.btnSubmitOnboardingQr), findsNothing);
+          expect(find.byKey(AppKeys.btnPickOnboardingQrFile), findsOneWidget);
+          expect(find.byKey(AppKeys.btnScanOnboardingQrCamera), findsOneWidget);
           expect(
             find.byKey(AppKeys.btnPasteSetupTokenAndScrubClipboard),
             findsNothing,
@@ -2542,7 +2579,7 @@ void main() {
         );
         expect(
           find.byKey(AppKeys.bannerRecoveryKitPlaintextNotice),
-          findsWidgets,
+          findsNothing,
         );
         expect(
           find.byKey(AppKeys.bannerInitialProfileSealPrompt),

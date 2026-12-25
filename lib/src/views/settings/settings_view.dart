@@ -726,37 +726,6 @@ class _SettingsViewState extends State<SettingsView> {
     }
   }
 
-  Future<void> _handleSettingsForgetCredentials() async {
-    final targetSession = widget.session;
-    if (_isSecurityActionInFlight || targetSession.isDisposed) return;
-    _isSecurityActionInFlight = true;
-    _sessionEpoch++;
-    final opEpoch = _sessionEpoch;
-    try {
-      final msg = await VaultSessionActions.forgetCredentialsWithFeedback(
-        context: context,
-        session: targetSession,
-        shouldCommitUi: () =>
-            mounted &&
-            _sessionEpoch == opEpoch &&
-            identical(widget.session, targetSession),
-        onAfterPersistence: () => setState(() {
-          _objectPathEncryptionMode = _safeGetObjectPathEncryptionMode(
-            targetSession,
-          );
-        }),
-        onVaultLocked: widget.onVaultLocked,
-      );
-      if (msg == null || !mounted || _sessionEpoch != opEpoch) return;
-      widget.onThemeChanged?.call();
-      _handleClose();
-    } finally {
-      if (_sessionEpoch == opEpoch) {
-        _isSecurityActionInFlight = false;
-      }
-    }
-  }
-
   String _suggestedManifestFilename(
     S3NomiSession session,
     RecoveryManifestExportFormat format,
@@ -1418,7 +1387,6 @@ class _SettingsViewState extends State<SettingsView> {
       onBucketVersioningModeChanged: (mode) =>
           unawaited(_selectBucketVersioningMode(mode)),
       onLockVault: _handleSettingsLockVault,
-      onForgetCredentials: _handleSettingsForgetCredentials,
       onExportSealedManifest: () => unawaited(
         _handleExportRecoveryManifest(RecoveryManifestExportFormat.sealedV3),
       ),

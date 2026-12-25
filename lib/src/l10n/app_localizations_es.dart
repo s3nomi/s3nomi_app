@@ -1527,13 +1527,6 @@ class AppLocalizationsEs extends AppLocalizations {
       'Bloquear la bóveda y borrar la clave de cifrado de la memoria y del llavero';
 
   @override
-  String get forgetCredentialsButton => 'Olvidar credenciales';
-
-  @override
-  String get forgetCredentialsSemantic =>
-      'Eliminar credenciales S3 y clave de bóveda guardadas del llavero y la memoria';
-
-  @override
   String get vaultLockedAnnouncement =>
       'Bóveda bloqueada y clave de cifrado borrada de la memoria.';
 
@@ -2708,17 +2701,7 @@ class AppLocalizationsEs extends AppLocalizations {
       'Vincular con código de 12 caracteres';
 
   @override
-  String get onboardingQrInputLabel =>
-      'Carga útil QR de reclamo (s3nomi://claim/v1#...)';
-
-  @override
-  String get onboardingQrInputHint => 'Escanea o pega s3nomi://claim/v1#...';
-
-  @override
   String get onboardingPickQrFileButton => 'Cargar archivo / SVG de QR';
-
-  @override
-  String get onboardingUnlockFromQrButton => 'Verificar y desbloquear desde QR';
 
   @override
   String get pasteSetupTokenAndClearClipboardButton =>

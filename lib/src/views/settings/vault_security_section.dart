@@ -42,7 +42,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   final ValueChanged<bool>? onPrivacyProxyReadChanged;
   final ValueChanged<BucketVersioningMode>? onBucketVersioningModeChanged;
   final VoidCallback onLockVault;
-  final VoidCallback onForgetCredentials;
+  final VoidCallback? onForgetCredentials;
   final VoidCallback? onExportSealedManifest;
   final VoidCallback? onExportNdjsonManifest;
   final VoidCallback? onSaveCustomBootstrapSeeds;
@@ -87,7 +87,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     this.onPrivacyProxyReadChanged,
     this.onBucketVersioningModeChanged,
     required this.onLockVault,
-    required this.onForgetCredentials,
+    this.onForgetCredentials,
     this.onExportSealedManifest,
     this.onExportNdjsonManifest,
     this.onSaveCustomBootstrapSeeds,
@@ -1511,29 +1511,6 @@ class SettingsVaultSecuritySection extends StatelessWidget {
                         const Icon(Icons.lock_clock_outlined, size: 18),
                         const SizedBox(width: 8),
                         Flexible(child: Text(l10n.lockVaultButton)),
-                      ],
-                    ),
-                  ),
-                ),
-                Semantics(
-                  button: true,
-                  attributedLabel: AppAccessibility.attributed(
-                    context,
-                    l10n.forgetCredentialsSemantic,
-                  ),
-                  child: OutlinedButton(
-                    key: AppKeys.btnSettingsForgetCredentials,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(160, 48),
-                      foregroundColor: theme.colorScheme.error,
-                    ),
-                    onPressed: onForgetCredentials,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.delete_forever_outlined, size: 18),
-                        const SizedBox(width: 8),
-                        Flexible(child: Text(l10n.forgetCredentialsButton)),
                       ],
                     ),
                   ),

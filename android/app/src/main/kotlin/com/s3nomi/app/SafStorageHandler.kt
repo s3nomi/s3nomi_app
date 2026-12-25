@@ -64,7 +64,7 @@ internal interface SafPlatformEnv {
 }
 
 private class AndroidSafPlatformEnv(private val context: Context) : SafPlatformEnv {
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val contentResolver: ContentResolver
         get() = context.contentResolver
 
@@ -160,7 +160,7 @@ private class AndroidSafPlatformEnv(private val context: Context) : SafPlatformE
 
 internal class SafStorageHandler internal constructor(
     private val context: Context?,
-    private val env: SafPlatformEnv,
+    internal val env: SafPlatformEnv,
     private val ioExecutor: ExecutorService = Executors.newCachedThreadPool(),
 ) {
     constructor(context: Context) : this(context, AndroidSafPlatformEnv(context))

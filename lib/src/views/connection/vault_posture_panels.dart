@@ -1042,27 +1042,6 @@ class _ColdRecoveryKitPosturePanelState
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            Container(
-              key: AppKeys.bannerRecoveryKitPlaintextNotice,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: style.isDark
-                    ? const Color(0xFF2B210B)
-                    : const Color(0xFFFFFBEB),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: style.warningForeground),
-              ),
-              child: Text(
-                l10n.recoveryKitPlaintextKeyNotice,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: style.warningForeground,
-                  fontFamily: style.fontFamily,
-                ),
-              ),
-            ),
             const SizedBox(height: 14),
             Container(height: 1, color: dividerColor),
             const SizedBox(height: 12),
@@ -1250,6 +1229,7 @@ Widget buildSealedProfileWipeFeedbackBanner({
 class SealedLocalProfilePosturePanel extends StatefulWidget {
   final S3NomiSession session;
   final SealedLocalProfilePanelMode mode;
+  final bool showResealControls;
   final bool isBusy;
   final ValueListenable<bool> canSaveSealedProfileListenable;
   final bool allowLowEntropyTabletPin;
@@ -1269,6 +1249,7 @@ class SealedLocalProfilePosturePanel extends StatefulWidget {
     super.key,
     required this.session,
     this.mode = SealedLocalProfilePanelMode.full,
+    this.showResealControls = true,
     required this.isBusy,
     required this.canSaveSealedProfileListenable,
     required this.allowLowEntropyTabletPin,
@@ -1553,51 +1534,89 @@ class _SealedLocalProfilePosturePanelState
     final shieldIcon = style.isCupertino
         ? cupertino.CupertinoIcons.shield
         : (useFluent ? fluent.FluentIcons.shield : Icons.security_outlined);
+    final showResealControls =
+        widget.mode != SealedLocalProfilePanelMode.resealOnly ||
+        widget.showResealControls;
+    final showWipeButton =
+        widget.mode != SealedLocalProfilePanelMode.unlockOnly;
 
     return SecretScreenProtectionScope(
-      enabled: _showLocalPass,
+      enabled: showResealControls && _showLocalPass,
       child: Padding(
         padding: const EdgeInsets.only(top: 10, left: 6, right: 6, bottom: 4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            buildAdaptivePostureTextField(
-              context: context,
-              style: style,
-              useFluent: useFluent,
-              fieldKey: AppKeys.inputLocalUnlockPassphrase,
-              controller: _localPassCtrl,
-              enabled: !widget.isBusy,
-              obscureText: !_showLocalPass,
-              labelText: l10n.localUnlockPassphraseLabel,
-              hintText: l10n.localUnlockPassphraseHint,
-              materialIcon: Icons.password_outlined,
-              toggleKey: AppKeys.btnToggleLocalUnlockPassphraseVisibility,
-              onToggleVisibility: () =>
-                  setState(() => _showLocalPass = !_showLocalPass),
-              toggleTooltip: _showLocalPass
-                  ? l10n.hidePassphraseTooltip
-                  : l10n.showPassphraseTooltip,
-            ),
-            const SizedBox(height: 8),
-            buildAdaptivePostureSwitchRow(
-              context: context,
-              style: style,
-              useFluent: useFluent,
-              switchKey: AppKeys.switchAllowLowEntropyTabletPin,
-              title: l10n.allowLowEntropyTabletPinSwitchLabel,
-              value: widget.allowLowEntropyTabletPin,
-              onChanged: widget.isBusy
-                  ? null
-                  : widget.onAllowLowEntropyTabletPinChanged,
-            ),
-            if (widget.allowLowEntropyTabletPin ||
-                widget.lowEntropyPinWarningActive) ...[
-              const SizedBox(height: 6),
-              Semantics(
-                liveRegion: true,
-                child: Container(
-                  key: AppKeys.bannerLowEntropyTabletPinWarning,
+            if (showResealControls) ...[
+              buildAdaptivePostureTextField(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                fieldKey: AppKeys.inputLocalUnlockPassphrase,
+                controller: _localPassCtrl,
+                enabled: !widget.isBusy,
+                obscureText: !_showLocalPass,
+                labelText: l10n.localUnlockPassphraseLabel,
+                hintText: l10n.localUnlockPassphraseHint,
+                materialIcon: Icons.password_outlined,
+                toggleKey: AppKeys.btnToggleLocalUnlockPassphraseVisibility,
+                onToggleVisibility: () =>
+                    setState(() => _showLocalPass = !_showLocalPass),
+                toggleTooltip: _showLocalPass
+                    ? l10n.hidePassphraseTooltip
+                    : l10n.showPassphraseTooltip,
+              ),
+              const SizedBox(height: 8),
+              buildAdaptivePostureSwitchRow(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                switchKey: AppKeys.switchAllowLowEntropyTabletPin,
+                title: l10n.allowLowEntropyTabletPinSwitchLabel,
+                value: widget.allowLowEntropyTabletPin,
+                onChanged: widget.isBusy
+                    ? null
+                    : widget.onAllowLowEntropyTabletPinChanged,
+              ),
+              if (widget.allowLowEntropyTabletPin ||
+                  widget.lowEntropyPinWarningActive) ...[
+                const SizedBox(height: 6),
+                Semantics(
+                  liveRegion: true,
+                  child: Container(
+                    key: AppKeys.bannerLowEntropyTabletPinWarning,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: warnBg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: warnBorder),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(warnIcon, color: warnFg, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            l10n.lowEntropyTabletPinWarning,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: warnFg,
+                              fontFamily: style.fontFamily,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              if (isWebEnv &&
+                  widget.mode != SealedLocalProfilePanelMode.unlockOnly) ...[
+                const SizedBox(height: 8),
+                Container(
+                  key: AppKeys.bannerWebSealedProfileDisclosure,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: warnBg,
@@ -1607,11 +1626,11 @@ class _SealedLocalProfilePosturePanelState
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(warnIcon, color: warnFg, size: 18),
+                      Icon(shieldIcon, color: warnFg, size: 18),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          l10n.lowEntropyTabletPinWarning,
+                          l10n.webSealedProfileOptInDisclosure,
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1623,52 +1642,21 @@ class _SealedLocalProfilePosturePanelState
                     ],
                   ),
                 ),
-              ),
-            ],
-            if (isWebEnv &&
-                widget.mode != SealedLocalProfilePanelMode.unlockOnly) ...[
-              const SizedBox(height: 8),
-              Container(
-                key: AppKeys.bannerWebSealedProfileDisclosure,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: warnBg,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: warnBorder),
+                const SizedBox(height: 6),
+                buildAdaptivePostureSwitchRow(
+                  context: context,
+                  style: style,
+                  useFluent: useFluent,
+                  switchKey: AppKeys.switchWebSealedProfileOptIn,
+                  title: l10n.webSealedProfileOptInSwitchLabel,
+                  value: widget.webSealedProfileConsent,
+                  onChanged: widget.isBusy
+                      ? null
+                      : widget.onWebSealedProfileConsentChanged,
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(shieldIcon, color: warnFg, size: 18),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        l10n.webSealedProfileOptInDisclosure,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: warnFg,
-                          fontFamily: style.fontFamily,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              buildAdaptivePostureSwitchRow(
-                context: context,
-                style: style,
-                useFluent: useFluent,
-                switchKey: AppKeys.switchWebSealedProfileOptIn,
-                title: l10n.webSealedProfileOptInSwitchLabel,
-                value: widget.webSealedProfileConsent,
-                onChanged: widget.isBusy
-                    ? null
-                    : widget.onWebSealedProfileConsentChanged,
-              ),
+              ],
+              const SizedBox(height: 10),
             ],
-            const SizedBox(height: 10),
             ListenableBuilder(
               listenable: Listenable.merge(<Listenable>[
                 _hasPassText,
@@ -1684,6 +1672,7 @@ class _SealedLocalProfilePosturePanelState
                 final showUnlock =
                     widget.mode != SealedLocalProfilePanelMode.resealOnly;
                 final showSave =
+                    showResealControls &&
                     widget.mode != SealedLocalProfilePanelMode.unlockOnly;
                 return Wrap(
                   spacing: 10,
@@ -1715,20 +1704,21 @@ class _SealedLocalProfilePosturePanelState
                         onPressed: canSave ? _handleSave : null,
                         primary: !showUnlock,
                       ),
-                    buildAdaptivePostureButton(
-                      context: context,
-                      style: style,
-                      useFluent: useFluent,
-                      buttonKey: AppKeys.btnDeleteSealedLocalProfile,
-                      label: l10n.deleteSealedLocalProfileButton,
-                      materialIcon: Icons.delete_outline,
-                      cupertinoIcon: cupertino.CupertinoIcons.trash,
-                      fluentIcon: fluent.FluentIcons.delete,
-                      onPressed: widget.isBusy
-                          ? null
-                          : () => unawaited(_confirmAndWipeLocalProfile()),
-                      destructive: true,
-                    ),
+                    if (showWipeButton)
+                      buildAdaptivePostureButton(
+                        context: context,
+                        style: style,
+                        useFluent: useFluent,
+                        buttonKey: AppKeys.btnDeleteSealedLocalProfile,
+                        label: l10n.deleteSealedLocalProfileButton,
+                        materialIcon: Icons.delete_outline,
+                        cupertinoIcon: cupertino.CupertinoIcons.trash,
+                        fluentIcon: fluent.FluentIcons.delete,
+                        onPressed: widget.isBusy
+                            ? null
+                            : () => unawaited(_confirmAndWipeLocalProfile()),
+                        destructive: true,
+                      ),
                   ],
                 );
               },

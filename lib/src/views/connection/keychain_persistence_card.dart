@@ -24,11 +24,12 @@ export 'vault_posture_panels.dart'
 /// resealing / unlock card for `ConnectionView`.
 ///
 /// - When [isActiveSession] is `true`, shows Sealed Local Profile resealing
-///   controls (for any unlocked server session or decrypted offline manifest
-///   recovery session) plus Lock Vault / Exit Recovery / Forget Credentials.
+///   and wipe controls (for any unlocked server session or decrypted offline
+///   manifest recovery session; wipe-only for ciphertext-only manifest
+///   recovery) plus Lock Vault / Exit Recovery.
 /// - When [isActiveSession] is `false` (logged out / relocked), shows ONLY the
 ///   unlock-only Sealed Local Profile card if [hasSavedSealedProfile] is `true`,
-///   or a minimal wipe-feedback / typed-credentials action row otherwise.
+///   or a minimal wipe-feedback / Lock Vault row otherwise.
 class KeychainPersistenceCard extends StatelessWidget {
   @visibleForTesting
   static Future<PickedColdRecoveryKitFile?> Function()?
@@ -65,7 +66,7 @@ class KeychainPersistenceCard extends StatelessWidget {
   final VoidCallback? onJumpToRecovery;
   final VoidCallback? onExitOfflineRecovery;
   final VoidCallback onLockVault;
-  final VoidCallback onForgetCredentials;
+  final VoidCallback? onForgetCredentials;
 
   const KeychainPersistenceCard({
     super.key,
@@ -99,7 +100,7 @@ class KeychainPersistenceCard extends StatelessWidget {
     this.onJumpToRecovery,
     this.onExitOfflineRecovery,
     required this.onLockVault,
-    required this.onForgetCredentials,
+    this.onForgetCredentials,
   });
 
   Widget _buildSessionActions({
@@ -109,19 +110,14 @@ class KeychainPersistenceCard extends StatelessWidget {
     required AppLocalizations l10n,
   }) {
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[
-        hasPassphraseTextListenable,
-        hasCredentialTextListenable,
-      ]),
+      listenable: hasPassphraseTextListenable,
       builder: (context, _) {
         final sessionHasKey = !session.isDisposed && session.hasVaultKey();
         final canLockVault =
             isActiveSession ||
             sessionHasKey ||
             hasPassphraseTextListenable.value;
-        final canForgetCreds =
-            canLockVault || hasCredentialTextListenable.value;
-        if (!isActiveSession && !canLockVault && !canForgetCreds) {
+        if (!canLockVault) {
           return const SizedBox.shrink();
         }
         return Wrap(
@@ -153,21 +149,6 @@ class KeychainPersistenceCard extends StatelessWidget {
               cupertinoIcon: cupertino.CupertinoIcons.lock,
               fluentIcon: fluent.FluentIcons.lock,
               onPressed: (!canLockVault || isBusy) ? null : onLockVault,
-            ),
-            buildAdaptivePostureButton(
-              context: context,
-              style: style,
-              useFluent: useFluent,
-              buttonKey: AppKeys.btnForgetCredentials,
-              label: l10n.forgetCredentialsButton,
-              semanticLabel: l10n.forgetCredentialsSemantic,
-              materialIcon: Icons.delete_forever_outlined,
-              cupertinoIcon: cupertino.CupertinoIcons.trash,
-              fluentIcon: fluent.FluentIcons.delete,
-              onPressed: (!canForgetCreds || isBusy)
-                  ? null
-                  : onForgetCredentials,
-              destructive: true,
             ),
           ],
         );
@@ -203,16 +184,13 @@ class KeychainPersistenceCard extends StatelessWidget {
 
     if (!isActiveSession && !hasSavedSealedProfile) {
       return ListenableBuilder(
-        listenable: Listenable.merge(<Listenable>[
-          hasPassphraseTextListenable,
-          hasCredentialTextListenable,
-        ]),
+        listenable: hasPassphraseTextListenable,
         builder: (context, _) {
-          final hasTyped =
-              hasPassphraseTextListenable.value ||
-              hasCredentialTextListenable.value;
+          final sessionHasKey = !session.isDisposed && session.hasVaultKey();
+          final canLockVault =
+              sessionHasKey || hasPassphraseTextListenable.value;
           final hasFeedback = sealedProfileWipeMessage != null;
-          if (!hasTyped && !hasFeedback) {
+          if (!canLockVault && !hasFeedback) {
             return const SizedBox.shrink();
           }
           return Column(
@@ -227,9 +205,9 @@ class KeychainPersistenceCard extends StatelessWidget {
                   succeeded: sealedProfileWipeSucceeded,
                   onDismiss: onDismissSealedProfileWipeFeedback,
                 ),
-                if (hasTyped) const SizedBox(height: 12),
+                if (canLockVault) const SizedBox(height: 12),
               ],
-              if (hasTyped)
+              if (canLockVault)
                 _buildSessionActions(
                   context: context,
                   style: style,
@@ -323,13 +301,14 @@ class KeychainPersistenceCard extends StatelessWidget {
                 ],
               ),
             ),
-            if (isActiveSession ? sessionHasKey : hasSavedSealedProfile) ...[
+            if (isActiveSession || hasSavedSealedProfile) ...[
               const SizedBox(height: 8),
               SealedLocalProfilePosturePanel(
                 session: session,
                 mode: isActiveSession
                     ? SealedLocalProfilePanelMode.resealOnly
                     : SealedLocalProfilePanelMode.unlockOnly,
+                showResealControls: !isActiveSession || sessionHasKey,
                 isBusy: isBusy,
                 canSaveSealedProfileListenable: canSaveSealedProfileListenable,
                 allowLowEntropyTabletPin: allowLowEntropyTabletPin,

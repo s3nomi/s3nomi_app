@@ -1,9 +1,13 @@
 package com.s3nomi.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.PendingIntent
+import android.content.ContentResolver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -86,6 +90,131 @@ class ApkUpdateInstallerTest {
             ),
             perms,
         )
+    }
+
+    @Test
+    fun constructsActivityHandlersBeforeBaseContextIsAttachedAndResolvesAfterAttach() {
+        val tempFilesDir = tempRoot.resolve("files").toFile().apply { mkdirs() }
+        val tempExternalDownloadsDir = tempRoot.resolve("ext_downloads").toFile().apply { mkdirs() }
+        val fakeAppContext = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+
+            override fun getPackageName(): String = "com.s3nomi.app"
+
+            override fun getNoBackupFilesDir(): File = noBackupDir
+
+            override fun getPackageManager(): PackageManager? = null
+        }
+        val unattachedActivity = object : Activity() {
+            var attached = false
+
+            private fun requireAttached() {
+                if (!attached) {
+                    throw NullPointerException("Activity base context not attached yet")
+                }
+            }
+
+            override fun getApplicationContext(): Context {
+                requireAttached()
+                return fakeAppContext
+            }
+
+            override fun getPackageName(): String {
+                requireAttached()
+                return "com.s3nomi.app"
+            }
+
+            override fun getContentResolver(): ContentResolver? {
+                requireAttached()
+                return null
+            }
+
+            override fun getFilesDir(): File {
+                requireAttached()
+                return tempFilesDir
+            }
+
+            override fun getNoBackupFilesDir(): File {
+                requireAttached()
+                return noBackupDir
+            }
+
+            override fun getExternalFilesDir(type: String?): File {
+                requireAttached()
+                return tempExternalDownloadsDir
+            }
+
+            override fun getPackageManager(): PackageManager? {
+                requireAttached()
+                return null
+            }
+
+            override fun getSystemService(name: String): Any? {
+                requireAttached()
+                return null
+            }
+
+            override fun checkSelfPermission(permission: String): Int {
+                requireAttached()
+                return PackageManager.PERMISSION_DENIED
+            }
+        }
+
+        var permissionRequested = false
+        val activityApkInstaller = ApkUpdateInstaller(unattachedActivity)
+        val activitySafHandler = SafStorageHandler(unattachedActivity)
+        val activityKeepalive = TransferKeepaliveBridge(unattachedActivity)
+        val activityQrHandler = QrCameraHandler.forActivity(
+            unattachedActivity,
+            { permissionRequested = true },
+        )
+        val earlyTeardownInstaller = ApkUpdateInstaller(unattachedActivity)
+        try {
+            // Closing before attachBaseContext drops initialContext without retaining the Activity.
+            earlyTeardownInstaller.close()
+            var detachedThrew = false
+            try {
+                earlyTeardownInstaller.ensureStagingDirInternal()
+            } catch (_: IllegalStateException) {
+                detachedThrew = true
+            }
+            assertTrue(
+                "Expected IllegalStateException after pre-attach close dropped Activity context",
+                detachedThrew,
+            )
+
+            unattachedActivity.attached = true
+            val stagingDir = activityApkInstaller.ensureStagingDirInternal()
+            assertEquals(
+                File(noBackupDir, ApkUpdateInstaller.STAGING_DIR_NAME).canonicalPath,
+                stagingDir.canonicalPath,
+            )
+            assertTrue(stagingDir.isDirectory)
+
+            val safDownloadsPath = activitySafHandler.env.getAppDownloadsDirPath()
+            assertEquals(tempExternalDownloadsDir.absolutePath, safDownloadsPath)
+            assertTrue(safDownloadsPath.isNotEmpty())
+
+            val qrResult = RecordingResult()
+            activityQrHandler.handleMethodCall(
+                MethodCall(QrCameraHandler.METHOD_START_QR_SCAN_SESSION, null),
+                qrResult,
+            )
+            assertTrue("Expected camera permission request after attach", permissionRequested)
+            assertFalse(activityKeepalive.release(null))
+
+            // Detaching the Activity leaves the cached non-Activity applicationContext usable.
+            activityApkInstaller.close()
+            unattachedActivity.attached = false
+            val stagingAfterDetach = activityApkInstaller.ensureStagingDirInternal()
+            assertEquals(stagingDir.canonicalPath, stagingAfterDetach.canonicalPath)
+        } finally {
+            earlyTeardownInstaller.close()
+            activityKeepalive.releaseAll()
+            activityQrHandler.close()
+            activitySafHandler.close()
+            activityApkInstaller.close()
+        }
     }
 
     @Test

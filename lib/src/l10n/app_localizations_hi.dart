@@ -1513,13 +1513,6 @@ class AppLocalizationsHi extends AppLocalizations {
       'वॉल्ट लॉक करें और मेमोरी व कीचेन से एन्क्रिप्शन कुंजी मिटाएँ';
 
   @override
-  String get forgetCredentialsButton => 'क्रेडेंशियल भूलें';
-
-  @override
-  String get forgetCredentialsSemantic =>
-      'OS कीचेन और मेमोरी से सहेजे गए S3 क्रेडेंशियल और वॉल्ट कुंजी हटाएँ';
-
-  @override
   String get vaultLockedAnnouncement =>
       'वॉल्ट लॉक हो गया और मेमोरी से एन्क्रिप्शन कुंजी मिटा दी गई।';
 
@@ -2673,18 +2666,7 @@ class AppLocalizationsHi extends AppLocalizations {
   String get onboardingOptionPairCodeTitle => '12-अक्षर कोड से पेयर करें';
 
   @override
-  String get onboardingQrInputLabel => 'क्लेम QR पेलोड (s3nomi://claim/v1#...)';
-
-  @override
-  String get onboardingQrInputHint =>
-      's3nomi://claim/v1#... स्कैन करें या चिपकाएँ';
-
-  @override
   String get onboardingPickQrFileButton => 'QR SVG / फ़ाइल लोड करें';
-
-  @override
-  String get onboardingUnlockFromQrButton =>
-      'QR से सत्यापित करें और अनलॉक करें';
 
   @override
   String get pasteSetupTokenAndClearClipboardButton =>

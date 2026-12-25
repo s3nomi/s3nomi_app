@@ -636,7 +636,7 @@ void main() {
           ),
           findsOneWidget,
         );
-        // Keychain Lock Vault & Forget Credentials buttons dynamically enabled without full-form rebuild!
+        // Keychain Lock Vault button dynamically enabled without full-form rebuild; Forget Credentials removed!
         await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
         await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
         await tester.pumpAndSettleAsync();
@@ -646,12 +646,7 @@ void main() {
               .onPressed,
           isNotNull,
         );
-        expect(
-          tester
-              .widget<OutlinedButton>(find.byKey(AppKeys.btnForgetCredentials))
-              .onPressed,
-          isNotNull,
-        );
+        expect(find.byKey(AppKeys.btnForgetCredentials), findsNothing);
 
         // Connect to uninitialized bucket -> structural transition renders confirm field
         await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
@@ -787,31 +782,13 @@ void main() {
           isEmpty,
         );
 
-        // Navigate back to Settings and Forget Credentials -> S3 keys & legacy keychain wiped!
+        // Settings no longer exposes the removed Forget Credentials button.
         setHostState(() => activeIndex = 1);
         await tester.pumpAndSettleAsync();
-        final forgetBtn = find.byKey(AppKeys.btnSettingsForgetCredentials);
-        await tester.ensureVisible(forgetBtn);
-        await tester.tap(forgetBtn);
-        await tester.pumpAndSettleAsync();
-        expect(securityRevision, equals(2));
+        expect(find.byKey(AppKeys.btnSettingsForgetCredentials), findsNothing);
+        expect(find.byKey(AppKeys.btnSettingsLockVault), findsOneWidget);
+        expect(securityRevision, equals(1));
         expect(session.hasVaultKey(), isFalse);
-        expect(session.getConfig().accessKey, isEmpty);
-        expect(session.getConfig().secretKey, isEmpty);
-        expect(
-          tester
-              .widget<TextField>(find.byKey(AppKeys.inputAccessKey))
-              .controller
-              ?.text,
-          isEmpty,
-        );
-        expect(
-          tester
-              .widget<TextField>(find.byKey(AppKeys.inputSecretKey))
-              .controller
-              ?.text,
-          isEmpty,
-        );
       },
     );
 
@@ -914,12 +891,12 @@ void main() {
                 find.text(l10n.allowLowEntropyTabletPinSwitchLabel),
                 findsOneWidget,
               );
+              expect(find.byKey(AppKeys.btnForgetCredentials), findsNothing);
               for (final controlKey in const [
                 AppKeys.switchAllowLowEntropyTabletPin,
                 AppKeys.btnSaveSealedLocalProfile,
                 AppKeys.btnDeleteSealedLocalProfile,
                 AppKeys.btnLockVault,
-                AppKeys.btnForgetCredentials,
               ]) {
                 final ctrlFinder = find.byKey(controlKey);
                 expect(ctrlFinder, findsOneWidget);
@@ -1445,7 +1422,7 @@ void main() {
         final onboardingFinder = find.byKey(AppKeys.cardKeylessOnboarding);
         expect(
           find.byKey(AppKeys.bannerRecoveryKitPlaintextNotice),
-          findsOneWidget,
+          findsNothing,
         );
         expect(find.byKey(AppKeys.inputColdBip39Phrase), findsNothing);
         expect(find.byKey(AppKeys.btnUnlockWithBip39), findsNothing);
@@ -2056,7 +2033,32 @@ void main() {
           isFalse,
         );
 
-        // Wipe sealed local profile opens confirmation warning dialog first; Cancel preserves the file.
+        // While logged out on the unlock-only saved-profile panel, Wipe Sealed Local Profile is hidden.
+        expect(
+          find.byKey(AppKeys.panelUnlockSavedLocalProfile),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.btnDeleteSealedLocalProfile), findsNothing);
+        expect(File(profilePath).existsSync(), isTrue);
+
+        // From an active logged-in session, Wipe opens confirmation warning dialog first; Cancel preserves the file.
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session1,
+                isShellSessionAuthenticated: true,
+                enableDevServerOverride: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
           find.byKey(AppKeys.btnDeleteSealedLocalProfile),
         );
@@ -2099,29 +2101,7 @@ void main() {
           findsOneWidget,
         );
 
-        // After wiping while logged out, unlock panel hides while wipe feedback stays visible.
-        expect(find.byKey(AppKeys.panelUnlockSavedLocalProfile), findsNothing);
-        expect(find.byKey(AppKeys.btnDeleteSealedLocalProfile), findsNothing);
-
-        // From an active logged-in session, wiping again when already absent shows
-        // the distinct already-clean acknowledgement.
-        await tester.pumpWidget(
-          MaterialApp(
-            key: UniqueKey(),
-            theme: theme,
-            localizationsDelegates: s3nomiLocalizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(
-              body: ConnectionView(
-                session: session1,
-                isShellSessionAuthenticated: true,
-                enableDevServerOverride: false,
-                onConnected: () {},
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettleAsync();
+        // Wiping again when already absent shows the distinct already-clean acknowledgement.
         await tester.ensureVisible(
           find.byKey(AppKeys.btnDeleteSealedLocalProfile),
         );
@@ -2136,6 +2116,110 @@ void main() {
           ),
           findsOneWidget,
         );
+
+        // Active raw-ciphertext offline manifest recovery (sessionHasKey == false) hides reseal controls
+        // while keeping Wipe Sealed Local Profile visible.
+        final ciphertextManifestSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(ciphertextManifestSession.dispose);
+        expect(ciphertextManifestSession.hasVaultKey(), isFalse);
+        final passFlag = ValueNotifier<bool>(false);
+        final credFlag = ValueNotifier<bool>(false);
+        final saveFlag = ValueNotifier<bool>(false);
+        addTearDown(() {
+          passFlag.dispose();
+          credFlag.dispose();
+          saveFlag.dispose();
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: KeychainPersistenceCard(
+                  session: ciphertextManifestSession,
+                  unlockPosture: VaultUnlockPosture.sealedLocalProfile,
+                  isActiveSession: true,
+                  isManifestRecoveryActive: true,
+                  allowLowEntropyTabletPin: false,
+                  lowEntropyPinWarningActive: false,
+                  webSealedProfileConsent: false,
+                  hasSavedSealedProfile: false,
+                  isBusy: false,
+                  hasPassphraseTextListenable: passFlag,
+                  hasCredentialTextListenable: credFlag,
+                  canSaveSealedProfileListenable: saveFlag,
+                  onUnlockPostureChanged: (_) {},
+                  onAllowLowEntropyTabletPinChanged: (_) {},
+                  onWebSealedProfileConsentChanged: (_) {},
+                  onUnlockSealedProfile: (_) async {},
+                  onSealAndSaveLocalProfile: (_) async => false,
+                  onWipeSealedLocalProfile: () async {},
+                  onLockVault: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.btnDeleteSealedLocalProfile), findsOneWidget);
+        expect(find.byKey(AppKeys.inputLocalUnlockPassphrase), findsNothing);
+        expect(find.byKey(AppKeys.btnSaveSealedLocalProfile), findsNothing);
+        expect(
+          find.byKey(AppKeys.switchAllowLowEntropyTabletPin),
+          findsNothing,
+        );
+        expect(find.byKey(AppKeys.switchWebSealedProfileOptIn), findsNothing);
+        expect(
+          find.byKey(AppKeys.btnExitOfflineRecoveryFromConnection),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.btnForgetCredentials), findsNothing);
+
+        // Active decrypted offline manifest recovery (sessionHasKey == true) keeps both reseal
+        // controls and Wipe Sealed Local Profile visible.
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: KeychainPersistenceCard(
+                  session: session1,
+                  unlockPosture: VaultUnlockPosture.sealedLocalProfile,
+                  isActiveSession: true,
+                  isManifestRecoveryActive: true,
+                  allowLowEntropyTabletPin: false,
+                  lowEntropyPinWarningActive: false,
+                  webSealedProfileConsent: false,
+                  hasSavedSealedProfile: false,
+                  isBusy: false,
+                  hasPassphraseTextListenable: passFlag,
+                  hasCredentialTextListenable: credFlag,
+                  canSaveSealedProfileListenable: saveFlag,
+                  onUnlockPostureChanged: (_) {},
+                  onAllowLowEntropyTabletPinChanged: (_) {},
+                  onWebSealedProfileConsentChanged: (_) {},
+                  onUnlockSealedProfile: (_) async {},
+                  onSealAndSaveLocalProfile: (_) async => false,
+                  onWipeSealedLocalProfile: () async {},
+                  onLockVault: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.btnDeleteSealedLocalProfile), findsOneWidget);
+        expect(find.byKey(AppKeys.inputLocalUnlockPassphrase), findsOneWidget);
+        expect(find.byKey(AppKeys.btnSaveSealedLocalProfile), findsOneWidget);
+        expect(find.byKey(AppKeys.btnForgetCredentials), findsNothing);
 
         // Web Posture 2 opt-in disclosure blocks save until explicit switch consent is toggled on.
         final webPrefs = InMemoryPreferencesBackend();

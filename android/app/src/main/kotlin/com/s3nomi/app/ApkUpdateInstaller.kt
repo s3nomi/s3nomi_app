@@ -83,13 +83,41 @@ private class AndroidApkInstallerPlatformEnv(
     context: Context,
     activity: Activity? = context as? Activity,
 ) : ApkInstallerPlatformEnv {
-    private val appContext: Context = context.applicationContext ?: context
+    @Volatile
+    private var initialContext: Context? = context
+    @Volatile
+    private var cachedAppContext: Context? = null
     @Volatile
     private var hostActivity: Activity? = activity
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+
+    private val appContext: Context
+        get() {
+            cachedAppContext?.let { return it }
+            val seed = initialContext
+                ?: throw IllegalStateException("ApkInstallerPlatformEnv accessed without context")
+            val resolved = seed.applicationContext ?: seed
+            if (resolved !== seed) {
+                cachedAppContext = resolved
+                initialContext = null
+            }
+            return resolved
+        }
 
     override fun detachActivity() {
         hostActivity = null
+        val seed = initialContext
+        if (seed is Activity) {
+            val appCtx = try {
+                seed.applicationContext
+            } catch (_: RuntimeException) {
+                null
+            }
+            if (appCtx != null && appCtx !== seed) {
+                cachedAppContext = appCtx
+            }
+            initialContext = null
+        }
     }
 
     override fun sdkInt(): Int = Build.VERSION.SDK_INT

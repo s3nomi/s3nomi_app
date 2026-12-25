@@ -1513,13 +1513,6 @@ class AppLocalizationsRu extends AppLocalizations {
       'Заблокировать сейф и стереть ключ шифрования из памяти и связки ключей';
 
   @override
-  String get forgetCredentialsButton => 'Забыть ключи';
-
-  @override
-  String get forgetCredentialsSemantic =>
-      'Удалить сохранённые учётные данные S3 и ключ сейфа из связки ключей ОС и памяти';
-
-  @override
   String get vaultLockedAnnouncement =>
       'Сейф заблокирован, ключ шифрования стёрт из памяти.';
 
@@ -2684,18 +2677,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get onboardingOptionPairCodeTitle => 'Привязка по 12-символьному коду';
 
   @override
-  String get onboardingQrInputLabel =>
-      'Данные QR-заявки (s3nomi://claim/v1#...)';
-
-  @override
-  String get onboardingQrInputHint =>
-      'Сканируйте или вставьте s3nomi://claim/v1#...';
-
-  @override
   String get onboardingPickQrFileButton => 'Загрузить SVG / файл QR';
-
-  @override
-  String get onboardingUnlockFromQrButton => 'Проверить и разблокировать по QR';
 
   @override
   String get pasteSetupTokenAndClearClipboardButton =>

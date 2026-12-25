@@ -293,11 +293,11 @@ jobs:
             rust_targets: "x86_64-pc-windows-msvc"
             build_cmd: "flutter build windows --release"
           - target: macos
-            os: macos-15
+            os: macos-15-intel
             rust_targets: "aarch64-apple-darwin x86_64-apple-darwin"
             build_cmd: "flutter build macos --release"
           - target: ios
-            os: macos-15
+            os: macos-15-intel
             rust_targets: "aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
             build_cmd: "flutter build ios --release --no-codesign"
           - target: web

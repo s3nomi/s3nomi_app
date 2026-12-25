@@ -288,16 +288,8 @@ pub fn set_platform_downloads_dir_override(path: Option<String>) -> Result<(), S
     Ok(())
 }
 
-/// Pure helper resolving an Android app-scoped writable Downloads directory from `/proc/self/cmdline`
-/// and effective UID (`user_id = euid / 100_000`) so Android never falls back to read-only `/Downloads`.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn resolve_android_app_downloads_dir_from_proc(
-    cmdline_bytes: &[u8],
-    euid: u32,
-    external_storage_root: &std::path::Path,
-    data_user_root: &std::path::Path,
-    data_legacy_root: &std::path::Path,
-) -> Option<std::path::PathBuf> {
+pub(super) fn parse_android_package_from_cmdline(cmdline_bytes: &[u8]) -> Option<&str> {
     let raw_arg0 = cmdline_bytes.split(|&b| b == 0).next().unwrap_or(&[]);
     let proc_name = std::str::from_utf8(raw_arg0).ok()?.trim();
     // Strip optional Android `:process_suffix` (e.g. `com.s3nomi.app:background`).
@@ -313,6 +305,92 @@ pub fn resolve_android_app_downloads_dir_from_proc(
     {
         return None;
     }
+    Some(pkg)
+}
+
+/// Pure helper resolving an Android app-private internal `files/` directory from
+/// `/proc/self/cmdline` and effective UID (`user_id = euid / 100_000`).
+///
+/// Unlike [`resolve_android_app_downloads_dir_from_proc`], this never consults external FUSE
+/// storage (`/storage/emulated`) and canonicalizes OS app-data roots so ancestor symlinks such as
+/// `/data/user/0 -> /data/data` unwrap cleanly to the real symlink-free directory path.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_android_app_private_files_dir_from_proc(
+    cmdline_bytes: &[u8],
+    euid: u32,
+    data_legacy_root: &std::path::Path,
+    data_user_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let pkg = parse_android_package_from_cmdline(cmdline_bytes)?;
+    let user_id = euid / 100_000;
+    let user_dir = data_user_root.join(user_id.to_string());
+    let candidates: Vec<std::path::PathBuf> = if user_id == 0 {
+        vec![data_legacy_root.join(pkg), user_dir.join(pkg)]
+    } else {
+        vec![user_dir.join(pkg)]
+    };
+
+    let mut saw_existing = false;
+    for app_root in &candidates {
+        match app_root.symlink_metadata() {
+            Ok(_) => {
+                saw_existing = true;
+                let Ok(canon) = std::fs::canonicalize(app_root) else {
+                    continue;
+                };
+                let Ok(meta) = canon.symlink_metadata() else {
+                    continue;
+                };
+                if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+                    continue;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.uid() != euid {
+                        continue;
+                    }
+                }
+                return Some(canon.join("files"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                saw_existing = true;
+                continue;
+            }
+        }
+    }
+
+    if saw_existing {
+        return None;
+    }
+
+    let preferred_parent = if user_id == 0 {
+        if data_legacy_root.exists() {
+            data_legacy_root.to_path_buf()
+        } else if user_dir.exists() {
+            user_dir
+        } else {
+            data_legacy_root.to_path_buf()
+        }
+    } else {
+        user_dir
+    };
+    let resolved_parent = std::fs::canonicalize(&preferred_parent).unwrap_or(preferred_parent);
+    Some(resolved_parent.join(pkg).join("files"))
+}
+
+/// Pure helper resolving an Android app-scoped writable Downloads directory from `/proc/self/cmdline`
+/// and effective UID (`user_id = euid / 100_000`) so Android never falls back to read-only `/Downloads`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_android_app_downloads_dir_from_proc(
+    cmdline_bytes: &[u8],
+    euid: u32,
+    external_storage_root: &std::path::Path,
+    data_user_root: &std::path::Path,
+    data_legacy_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let pkg = parse_android_package_from_cmdline(cmdline_bytes)?;
 
     let user_id = euid / 100_000;
     let ext_app_root = external_storage_root
@@ -1019,6 +1097,137 @@ mod tests {
         )
         .unwrap();
         assert_eq!(folder_target, norm_tmp.join("sub/fin/invoice_fdp.exe"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn android_app_private_files_dir_unwraps_user_zero_symlink_and_ignores_external_storage() {
+        let tmp = std::env::temp_dir().join(format!(
+            "s3nomi_android_priv_dir_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let data_legacy = tmp.join("data/data");
+        let data_user = tmp.join("data/user");
+        let app_data = data_legacy.join("com.s3nomi.app");
+        let ext_downloads =
+            tmp.join("storage/emulated/0/Android/data/com.s3nomi.app/files/Downloads");
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::create_dir_all(&data_user).unwrap();
+        std::fs::create_dir_all(&ext_downloads).unwrap();
+        std::os::unix::fs::symlink(&data_legacy, data_user.join("0")).unwrap();
+        set_dir_tree_mode_0755(&tmp).unwrap();
+
+        let current_uid = unsafe { libc::geteuid() };
+        let user0_euid = current_uid % 100_000;
+        if user0_euid == current_uid {
+            let resolved = resolve_android_app_private_files_dir_from_proc(
+                b"com.s3nomi.app\0",
+                user0_euid,
+                &data_legacy,
+                &data_user,
+            )
+            .expect("expected internal files dir for user 0");
+            let expected = std::fs::canonicalize(&app_data).unwrap().join("files");
+            assert_eq!(resolved, expected);
+            assert!(!resolved.to_string_lossy().contains("storage/emulated"));
+            assert!(!resolved.to_string_lossy().contains("/data/user/0/"));
+
+            let s3nomi_dir = resolved.join("s3nomi");
+            super::super::ensure_secure_private_parent_dir(&s3nomi_dir)
+                .expect("resolved private s3nomi dir must pass symlink/permission enforcement");
+            super::super::verify_path_no_symlinks(&s3nomi_dir.join(".s3nomi-profile.v3"), true)
+                .expect("resolved private s3nomi dir must have zero symlink ancestors");
+
+            // Process suffix `:background` strips cleanly while resolving the same internal root.
+            let bg_resolved = resolve_android_app_private_files_dir_from_proc(
+                b"com.s3nomi.app:background\0",
+                user0_euid,
+                &data_legacy,
+                &data_user,
+            )
+            .expect("expected internal files dir for :background process");
+            assert_eq!(bg_resolved, expected);
+        }
+
+        // Secondary Android user (euid = 1_010_123 -> user_id = 10) resolves under data/user/10.
+        let user10_dir = data_user.join("10");
+        std::fs::create_dir_all(&user10_dir).unwrap();
+        set_dir_tree_mode_0755(&user10_dir).unwrap();
+        let secondary_resolved = resolve_android_app_private_files_dir_from_proc(
+            b"com.s3nomi.app\0",
+            1_010_123,
+            &data_legacy,
+            &data_user,
+        )
+        .expect("expected internal files dir for secondary Android user");
+        let expected_user10 = std::fs::canonicalize(&user10_dir)
+            .unwrap()
+            .join("com.s3nomi.app/files");
+        assert_eq!(secondary_resolved, expected_user10);
+
+        // An existing app dir owned by a different UID must be rejected.
+        let foreign_app = user10_dir.join("com.s3nomi.app");
+        std::fs::create_dir_all(&foreign_app).unwrap();
+        assert_ne!(current_uid, 1_010_123);
+        assert!(
+            resolve_android_app_private_files_dir_from_proc(
+                b"com.s3nomi.app\0",
+                1_010_123,
+                &data_legacy,
+                &data_user,
+            )
+            .is_none(),
+            "existing app root owned by another UID must be rejected"
+        );
+
+        // Traversal and malformed process names are rejected.
+        for bad in [
+            &b"../evil\0"[..],
+            &b"no_dot\0"[..],
+            &b".leading.dot\0"[..],
+            &b"trailing.dot.\0"[..],
+            &b"com..evil\0"[..],
+            &b"\0"[..],
+        ] {
+            assert!(
+                resolve_android_app_private_files_dir_from_proc(
+                    bad,
+                    user0_euid,
+                    &data_legacy,
+                    &data_user,
+                )
+                .is_none(),
+                "malformed cmdline {:?} must return None",
+                String::from_utf8_lossy(bad)
+            );
+        }
+
+        // Process suffix `:background` strips cleanly even if user 0 dirs do not yet exist.
+        let empty_legacy = tmp.join("empty_legacy");
+        let empty_user = tmp.join("empty_user");
+        std::fs::create_dir_all(&empty_legacy).unwrap();
+        std::fs::create_dir_all(&empty_user).unwrap();
+        assert_eq!(
+            resolve_android_app_private_files_dir_from_proc(
+                b"com.s3nomi.app:background\0",
+                0,
+                &empty_legacy,
+                &empty_user,
+            ),
+            Some(
+                std::fs::canonicalize(&empty_legacy)
+                    .unwrap()
+                    .join("com.s3nomi.app/files")
+            )
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

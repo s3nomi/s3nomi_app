@@ -1508,13 +1508,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Lock vault and wipe encryption key from memory and keychain';
 
   @override
-  String get forgetCredentialsButton => 'Forget Credentials';
-
-  @override
-  String get forgetCredentialsSemantic =>
-      'Forget saved S3 credentials and vault key from OS Keychain and memory';
-
-  @override
   String get vaultLockedAnnouncement =>
       'Vault locked and encryption key wiped from memory.';
 
@@ -2661,17 +2654,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get onboardingOptionPairCodeTitle => 'Pair via 12-Character Code';
 
   @override
-  String get onboardingQrInputLabel =>
-      'Claim QR Payload (s3nomi://claim/v1#...)';
-
-  @override
-  String get onboardingQrInputHint => 'Scan or paste s3nomi://claim/v1#...';
-
-  @override
   String get onboardingPickQrFileButton => 'Load QR SVG / File';
-
-  @override
-  String get onboardingUnlockFromQrButton => 'Verify & Unlock from QR';
 
   @override
   String get pasteSetupTokenAndClearClipboardButton =>

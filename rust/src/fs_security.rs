@@ -3328,15 +3328,21 @@ fn resolve_app_private_s3nomi_dir() -> Result<std::path::PathBuf, S3nomiError> {
     {
         let mut found = None;
         if let Ok(cmdline) = std::fs::read("/proc/self/cmdline") {
-            let euid = unsafe { libc::geteuid() };
-            if let Some(dl_dir) = downloads_dir::resolve_android_app_downloads_dir_from_proc(
-                &cmdline,
-                euid,
-                std::path::Path::new("/storage/emulated"),
-                std::path::Path::new("/data/user"),
-                std::path::Path::new("/data/data"),
-            ) {
-                found = dl_dir.parent().map(std::path::Path::to_path_buf);
+            if downloads_dir::parse_android_package_from_cmdline(&cmdline).is_some() {
+                let euid = unsafe { libc::geteuid() };
+                found = Some(
+                    downloads_dir::resolve_android_app_private_files_dir_from_proc(
+                        &cmdline,
+                        euid,
+                        std::path::Path::new("/data/data"),
+                        std::path::Path::new("/data/user"),
+                    )
+                    .ok_or_else(|| {
+                        S3nomiError::filesystem_security(
+                            "Refusing Android app-private configuration directory: failed ownership or symlink verification",
+                        )
+                    })?,
+                );
             }
         }
         let base_dir: Option<std::path::PathBuf> = found

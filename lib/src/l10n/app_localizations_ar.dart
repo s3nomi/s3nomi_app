@@ -1499,13 +1499,6 @@ class AppLocalizationsAr extends AppLocalizations {
       'قفل الخزنة ومسح مفتاح التعمية من الذاكرة وسلسلة المفاتيح';
 
   @override
-  String get forgetCredentialsButton => 'نسيان الاعتمادات';
-
-  @override
-  String get forgetCredentialsSemantic =>
-      'حذف بيانات اعتماد S3 ومفتاح الخزنة من سلسلة مفاتيح النظام والذاكرة';
-
-  @override
   String get vaultLockedAnnouncement =>
       'تم قفل الخزنة ومسح مفتاح التعمية من الذاكرة.';
 
@@ -2654,17 +2647,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get onboardingOptionPairCodeTitle => 'الإقران عبر رمز من 12 حرفًا';
 
   @override
-  String get onboardingQrInputLabel =>
-      'حمولة QR للمطالبة (s3nomi://claim/v1#...)';
-
-  @override
-  String get onboardingQrInputHint => 'امسح أو الصق s3nomi://claim/v1#...';
-
-  @override
   String get onboardingPickQrFileButton => 'تحميل ملف / SVG لرمز QR';
-
-  @override
-  String get onboardingUnlockFromQrButton => 'التحقق وفتح القفل من QR';
 
   @override
   String get pasteSetupTokenAndClearClipboardButton =>

@@ -965,27 +965,6 @@ class _InitialProfileSealPromptBannerState
                 ],
               ),
               const SizedBox(height: 12),
-              Container(
-                key: AppKeys.bannerRecoveryKitPlaintextNotice,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: style.isDark
-                      ? const Color(0xFF1E293B)
-                      : const Color(0xFFFFFFFF),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: warnBorder),
-                ),
-                child: Text(
-                  l10n.recoveryKitPlaintextKeyNotice,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: warnFg,
-                    fontFamily: style.fontFamily,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
               _buildPassphraseInput(
                 context: context,
                 style: style,
@@ -1876,18 +1855,18 @@ class KeylessOnboardingCard extends StatefulWidget {
   final ValueNotifier<KeylessOnboardingOption>? optionNotifier;
 
   /// Selects the initial onboarding tab by device class:
-  /// - Mobile (`Android`, `iOS`, or iPadOS desktop-mode Safari on Web): [KeylessOnboardingOption.scanQr].
-  /// - Desktop (`Linux`, `macOS`, `Windows`, `Fuchsia`, including Desktop Web): [KeylessOnboardingOption.importKit].
+  /// - Native mobile (`Android`, `iOS`): [KeylessOnboardingOption.scanQr].
+  /// - Web (including mobile/iPadOS Web where camera access is disabled) and
+  ///   Desktop (`Linux`, `macOS`, `Windows`, `Fuchsia`): [KeylessOnboardingOption.importKit].
   static KeylessOnboardingOption resolveDefaultOnboardingOption({
     required TargetPlatform platform,
     required bool isWeb,
     int maxTouchPoints = 0,
   }) {
-    final isMobilePlatform =
-        platform == TargetPlatform.android || platform == TargetPlatform.iOS;
-    final isIpadDesktopWeb =
-        isWeb && platform == TargetPlatform.macOS && maxTouchPoints > 1;
-    return (isMobilePlatform || isIpadDesktopWeb)
+    final isNativeMobile =
+        !isWeb &&
+        (platform == TargetPlatform.android || platform == TargetPlatform.iOS);
+    return isNativeMobile
         ? KeylessOnboardingOption.scanQr
         : KeylessOnboardingOption.importKit;
   }
@@ -1931,8 +1910,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
       resolveDefaultPairingRelayOrigin(isWeb: kIsWeb);
 
   late KeylessOnboardingOption _selectedOption;
-  bool _hasQrPayloadText = false;
-  final TextEditingController _qrPayloadCtrl = TextEditingController();
   final TextEditingController _kitTokenCtrl = TextEditingController();
   final TextEditingController _relayOriginCtrl = TextEditingController(
     text: _defaultPairingSiteOrigin,
@@ -1950,20 +1927,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
                 maxTouchPoints: getWebNavigatorMaxTouchPoints(),
               ));
     widget.optionNotifier?.addListener(_onExternalOptionChanged);
-    _qrPayloadCtrl.addListener(_onQrPayloadChanged);
   }
 
   void _onExternalOptionChanged() {
     final next = widget.optionNotifier?.value;
     if (next != null && next != _selectedOption && mounted) {
       setState(() => _selectedOption = next);
-    }
-  }
-
-  void _onQrPayloadChanged() {
-    final hasText = _qrPayloadCtrl.text.trim().isNotEmpty;
-    if (hasText != _hasQrPayloadText && mounted) {
-      setState(() => _hasQrPayloadText = hasText);
     }
   }
 
@@ -1987,8 +1956,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
   @override
   void dispose() {
     widget.optionNotifier?.removeListener(_onExternalOptionChanged);
-    _qrPayloadCtrl.removeListener(_onQrPayloadChanged);
-    _qrPayloadCtrl.dispose();
     _kitTokenCtrl.dispose();
     _relayOriginCtrl.dispose();
     super.dispose();
@@ -2120,11 +2087,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
       final payload = await _pickQrPayloadText();
       if (payload == null || payload.trim().isEmpty || !mounted) return;
       await widget.onImportClaimQr(payload);
-      if (mounted &&
-          !widget.session.isDisposed &&
-          widget.session.hasVaultKey()) {
-        _qrPayloadCtrl.clear();
-      }
     } catch (e, st) {
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
@@ -2146,7 +2108,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     final cancelToken = QrScanCancellationToken();
     var errorHandledInsideFrame = false;
     try {
-      final scanned = await QrCameraBridge.scanQrWithLiveViewfinder(
+      await QrCameraBridge.scanQrWithLiveViewfinder(
         labels: viewfinderLabels,
         cancelToken: cancelToken,
         onFrame: (frame) async {
@@ -2165,9 +2127,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           return true;
         },
       );
-      if (scanned && mounted && !cancelToken.isCancelled) {
-        _qrPayloadCtrl.clear();
-      }
     } on QrCameraException catch (e, st) {
       if (e.kind == QrCameraFailureKind.cancelled) {
         return;
@@ -2199,15 +2158,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
         }
       }
-    }
-  }
-
-  Future<void> _handleSubmitQrText() async {
-    if (widget.isBusy || widget.session.isDisposed) return;
-    final payload = _qrPayloadCtrl.text;
-    await widget.onImportClaimQr(payload);
-    if (mounted && !widget.session.isDisposed && widget.session.hasVaultKey()) {
-      _qrPayloadCtrl.clear();
     }
   }
 
@@ -2594,28 +2544,12 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     required AdaptiveShellStyle style,
     required bool useFluent,
   }) {
+    final hasCameraScan =
+        QrCameraBridge.isSupported && widget.onImportClaimQrLumaFrame != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Directionality(
-          textDirection: TextDirection.ltr,
-          child: _buildOnboardingTextField(
-            context: context,
-            style: style,
-            useFluent: useFluent,
-            fieldKey: AppKeys.inputOnboardingQrPayload,
-            controller: _qrPayloadCtrl,
-            enabled: !widget.isBusy,
-            minLines: 1,
-            maxLines: 3,
-            labelText: l10n.onboardingQrInputLabel,
-            hintText: l10n.onboardingQrInputHint,
-            materialIcon: Icons.qr_code_scanner_outlined,
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (QrCameraBridge.isSupported &&
-            widget.onImportClaimQrLumaFrame != null) ...[
+        if (hasCameraScan) ...[
           buildAdaptivePostureButton(
             context: context,
             style: style,
@@ -2637,24 +2571,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           context: context,
           style: style,
           useFluent: useFluent,
-          buttonKey: AppKeys.btnSubmitOnboardingQr,
-          label: l10n.onboardingUnlockFromQrButton,
-          materialIcon: Icons.verified_user_outlined,
-          cupertinoIcon: cupertino.CupertinoIcons.qrcode_viewfinder,
-          fluentIcon: fluent.FluentIcons.permissions,
-          onPressed: widget.isBusy
-              ? null
-              : () => unawaited(_handleSubmitQrText()),
-          primary:
-              !(QrCameraBridge.isSupported &&
-                  widget.onImportClaimQrLumaFrame != null),
-          fullWidth: true,
-        ),
-        const SizedBox(height: 8),
-        buildAdaptivePostureButton(
-          context: context,
-          style: style,
-          useFluent: useFluent,
           buttonKey: AppKeys.btnPickOnboardingQrFile,
           label: l10n.onboardingPickQrFileButton,
           materialIcon: Icons.file_open_outlined,
@@ -2663,6 +2579,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           onPressed: widget.isBusy
               ? null
               : () => unawaited(_handlePickAndUnlockQrFile()),
+          primary: !hasCameraScan,
           fullWidth: true,
         ),
       ],
@@ -2789,28 +2706,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
                 : () => unawaited(_handleImportGuardianClaim()),
           ),
         ],
-        const SizedBox(height: 12),
-        Container(
-          key: AppKeys.bannerRecoveryKitPlaintextNotice,
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF2B210B) : const Color(0xFFFFFBEB),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
-            ),
-          ),
-          child: Text(
-            l10n.recoveryKitPlaintextKeyNotice,
-            softWrap: true,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: isDark ? const Color(0xFFFDE68A) : const Color(0xFF78350F),
-              fontFamily: style.fontFamily,
-            ),
-          ),
-        ),
       ],
     );
   }
@@ -3227,7 +3122,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     final protectScreen = switch (_selectedOption) {
       KeylessOnboardingOption.pairCode => widget.activePairingInfo != null,
       KeylessOnboardingOption.importKit => true,
-      KeylessOnboardingOption.scanQr => _hasQrPayloadText,
+      KeylessOnboardingOption.scanQr => false,
     };
 
     return SecretScreenProtectionScope(

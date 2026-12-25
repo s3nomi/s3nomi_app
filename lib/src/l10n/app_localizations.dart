@@ -2317,18 +2317,6 @@ abstract class AppLocalizations {
   /// **'Lock vault and wipe encryption key from memory and keychain'**
   String get lockVaultSemantic;
 
-  /// Button caption that erases saved S3 credentials and derived vault keys from keychain and memory.
-  ///
-  /// In en, this message translates to:
-  /// **'Forget Credentials'**
-  String get forgetCredentialsButton;
-
-  /// Accessibility label for the Forget Credentials button describing full credential and key removal.
-  ///
-  /// In en, this message translates to:
-  /// **'Forget saved S3 credentials and vault key from OS Keychain and memory'**
-  String get forgetCredentialsSemantic;
-
   /// Status and screen-reader announcement confirming the vault was locked and encryption keys wiped.
   ///
   /// In en, this message translates to:
@@ -4164,29 +4152,11 @@ abstract class AppLocalizations {
   /// **'Pair via 12-Character Code'**
   String get onboardingOptionPairCodeTitle;
 
-  /// Text field label for entering or scanning a s3nomi://claim/v1# URI payload.
-  ///
-  /// In en, this message translates to:
-  /// **'Claim QR Payload (s3nomi://claim/v1#...)'**
-  String get onboardingQrInputLabel;
-
-  /// Hint text inside the claim QR payload input field.
-  ///
-  /// In en, this message translates to:
-  /// **'Scan or paste s3nomi://claim/v1#...'**
-  String get onboardingQrInputHint;
-
   /// Button label to load a pairing QR code from an SVG or image file.
   ///
   /// In en, this message translates to:
   /// **'Load QR SVG / File'**
   String get onboardingPickQrFileButton;
-
-  /// Primary action button label to verify a claim QR payload and unlock the vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Verify & Unlock from QR'**
-  String get onboardingUnlockFromQrButton;
 
   /// Button label to paste a setup token from the OS clipboard into RAM and immediately clear the clipboard.
   ///
