@@ -526,9 +526,9 @@ class QrCameraHandlerTest {
         // 4x4 uniform-quadrant image with cropPercent=100, maxDimension=2 -> each 2x2 block averages to one pixel.
         val plane = byteArrayOf(
             10, 20, 100, 120,
-            30, 40, 140, 160,
-            50, 50, 200, 200,
-            70, 70, 220, 240,
+            30, 40, 140.toByte(), 160.toByte(),
+            50, 50, 200.toByte(), 200.toByte(),
+            70, 70, 220.toByte(), 240.toByte(),
         )
         val extracted = QrCameraHandler.extractCenterSquareLumaFromYPlane(
             yBytes = plane,

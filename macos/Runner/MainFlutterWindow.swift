@@ -621,9 +621,15 @@ final class S3nomiMacQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
       if let startCb = startCb {
         startCb(FlutterError(code: "camera_cancelled", message: "QR scan session was cancelled", details: nil))
       } else if shouldEmit, let reason = reason {
+        var closedArgs: [String: Any] = ["reason": reason]
+        if let message = message {
+          closedArgs["message"] = message
+        } else {
+          closedArgs["message"] = NSNull()
+        }
         self?.channel.invokeMethod(
           Self.eventOnQrScanClosed,
-          arguments: ["reason": reason, "message": message ?? NSNull()]
+          arguments: closedArgs
         )
       }
     }
@@ -826,13 +832,14 @@ final class S3nomiMacQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
           self.releaseLiveFrameFlag(sessionId: liveSessionId)
           return
         }
+        let frameArgs: [String: Any] = [
+          "luma": lumaBuffer.makeFlutterTypedData(),
+          "width": outW,
+          "height": outH,
+        ]
         self.channel.invokeMethod(
           Self.eventOnQrLumaFrame,
-          arguments: [
-            "luma": lumaBuffer.makeFlutterTypedData(),
-            "width": outW,
-            "height": outH,
-          ]
+          arguments: frameArgs
         ) { [weak self] response in
           lumaBuffer.scrub()
           guard let self = self else { return }
@@ -923,11 +930,12 @@ final class S3nomiMacQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
       self?.stopAndReleaseSession()
     }
     DispatchQueue.main.async {
-      callback([
+      let framePayload: [String: Any] = [
         "luma": FlutterStandardTypedData(bytes: lumaData),
         "width": outW,
         "height": outH,
-      ])
+      ]
+      callback(framePayload)
     }
   }
 

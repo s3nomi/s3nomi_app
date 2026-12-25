@@ -624,13 +624,13 @@ class ApkUpdateInstallerTest {
         // Verify handleMethodCall dispatches known APK methods and returns false for unrelated methods.
         val canInstallRes = RecordingResult()
         assertTrue(
-            installer.handleMethodCall(MethodCall("canRequestPackageInstalls"), canInstallRes) {},
+            installer.handleMethodCall(MethodCall("canRequestPackageInstalls", null), canInstallRes) {},
         )
         assertEquals(true, canInstallRes.awaitSuccess())
 
         val unknownRes = RecordingResult()
         assertFalse(
-            installer.handleMethodCall(MethodCall("unrelatedMethod"), unknownRes) {},
+            installer.handleMethodCall(MethodCall("unrelatedMethod", null), unknownRes) {},
         )
         assertFalse(unknownRes.isCompleted())
     }
