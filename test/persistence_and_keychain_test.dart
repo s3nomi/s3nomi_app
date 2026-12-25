@@ -67,6 +67,16 @@ void main() {
       );
       expect(
         firstStartSnap.vaultUnlockPosture,
+        equals(VaultUnlockPosture.sealedLocalProfile),
+      );
+
+      final webService = AppPersistenceService(
+        prefs: InMemoryPreferencesBackend(),
+        forceWebMode: true,
+      );
+      final webFirstStartSnap = await webService.loadSnapshot();
+      expect(
+        webFirstStartSnap.vaultUnlockPosture,
         equals(VaultUnlockPosture.ephemeralRamOnly),
       );
 
@@ -101,7 +111,7 @@ void main() {
       final restored = await service.restoreIntoSession(s2);
       expect(
         restored.vaultUnlockPosture,
-        equals(VaultUnlockPosture.coldKitOrGuardian),
+        equals(VaultUnlockPosture.sealedLocalProfile),
       );
       expect(s2.getDesignSystem(), equals(AppDesignSystem.fluent));
       expect(s2.getThemeMode(), equals(AppThemeMode.dark));
@@ -114,19 +124,67 @@ void main() {
       expect(s2.isFastMode(), isFalse);
       expect(
         s2.getUnlockPosture(),
-        equals(VaultUnlockPosture.coldKitOrGuardian),
+        equals(VaultUnlockPosture.sealedLocalProfile),
+      );
+
+      // Explicit ephemeralRamOnly selection round-trips on Native without being coerced back to sealedLocalProfile.
+      await service.persistVaultUnlockPosture(
+        VaultUnlockPosture.ephemeralRamOnly,
+      );
+      final ephSnap = await service.loadSnapshot();
+      expect(
+        ephSnap.vaultUnlockPosture,
+        equals(VaultUnlockPosture.ephemeralRamOnly),
       );
 
       final cfg2 = s2.getConfig();
       expect(cfg2.endpoint, equals(mockServer.endpoint));
-      expect(cfg2.tenant, equals('tenant-alpha'));
-      expect(cfg2.bucket, equals('vault_primary'));
+      // Advanced Entry privacy: tenant and bucket are never persisted or pre-filled on startup.
+      expect(cfg2.tenant, isEmpty);
+      expect(cfg2.bucket, isEmpty);
+      expect(
+        rawPrefs.containsKey(AppPersistenceService.prefKeyTenant),
+        isFalse,
+      );
+      expect(
+        rawPrefs.containsKey(AppPersistenceService.prefKeyBucket),
+        isFalse,
+      );
       // Zero OS Keychain secret hydration on restart:
       expect(cfg2.accessKey, isEmpty);
       expect(cfg2.secretKey, isEmpty);
       expect(cfg2.passphrase, isEmpty);
       expect(s2.hasVaultKey(), isFalse);
       expect(s2.isGatewaySessionActive(), isFalse);
+
+      // persistActiveBucket must never write prefKeyBucket into SharedPreferences.
+      await service.persistActiveBucket('vault_primary');
+      expect(
+        rawPrefs.containsKey(AppPersistenceService.prefKeyBucket),
+        isFalse,
+      );
+
+      // Sealed-profile tenant hint is stored solely for KDF unlock (never pre-fills session config)
+      // and is removed completely by wipeSealedLocalProfileStrict.
+      await service.saveSealedProfileTenantHint('tenant-alpha');
+      expect(
+        await service.loadSealedProfileTenantHint(),
+        equals('tenant-alpha'),
+      );
+      final sHint = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(sHint.dispose);
+      await service.restoreIntoSession(sHint);
+      expect(sHint.getConfig().tenant, isEmpty);
+      expect(sHint.getConfig().bucket, isEmpty);
+      await service.wipeSealedLocalProfileStrict();
+      expect(
+        rawPrefs.containsKey(AppPersistenceService.prefKeyTenant),
+        isFalse,
+      );
+      expect(
+        rawPrefs.containsKey(AppPersistenceService.prefKeyBucket),
+        isFalse,
+      );
 
       // Tamper SharedPreferences with SSRF metadata IP, reserved tenant, and traversal bucket -> rejected safely
       await rawPrefs.setString(
@@ -200,18 +258,18 @@ void main() {
 
       await webService.persistConnectionSuccess(session: s1);
 
-      // Non-sensitive preferences ARE saved on Web, but ZERO secrets touch prefs!
+      // Non-sensitive UI/endpoint preferences ARE saved on Web, while tenant, bucket & secrets stay off disk.
       expect(
         prefs.debugEntries[AppPersistenceService.prefKeyEndpoint],
         equals(mockServer.endpoint),
       );
       expect(
-        prefs.debugEntries[AppPersistenceService.prefKeyTenant],
-        equals('web-tenant'),
+        prefs.debugEntries.containsKey(AppPersistenceService.prefKeyTenant),
+        isFalse,
       );
       expect(
-        prefs.debugEntries[AppPersistenceService.prefKeyBucket],
-        equals('web-bucket'),
+        prefs.debugEntries.containsKey(AppPersistenceService.prefKeyBucket),
+        isFalse,
       );
       expect(
         prefs.debugEntries[AppPersistenceService.prefKeyThemeMode],
@@ -291,7 +349,8 @@ void main() {
         expect(session1.getConfig().accessKey, isEmpty);
         expect(session1.getConfig().secretKey, isEmpty);
         expect(session1.hasVaultKey(), isFalse);
-        expect(find.byKey(AppKeys.noticeKeychainUnavailable), findsOneWidget);
+        expect(find.byKey(AppKeys.noticeKeychainUnavailable), findsNothing);
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsNothing);
         expect(find.byKey(AppKeys.switchRememberCredentials), findsNothing);
         expect(find.byKey(AppKeys.switchRememberVaultKey), findsNothing);
 

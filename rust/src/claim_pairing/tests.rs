@@ -581,16 +581,452 @@ fn test_qr_byte_and_alphanumeric_encode_decode_single_path_svg_and_extractor() {
         minted.shares[0].qr_uri
     );
 
-    // 6. 1-module bit flip in data area fails RS parity verification.
-    let mut corrupted = matrix_claim.clone();
-    let data_bit_idx = (corrupted.size - 1) * corrupted.size + (corrupted.size - 1);
-    corrupted.modules[data_bit_idx] = !corrupted.modules[data_bit_idx];
-    assert!(decode_qr_matrix(&corrupted).is_err());
+    // 6. Single-module flip in data area is corrected by GF(2^8)[0x11D] Reed-Solomon.
+    let mut single_flip = matrix_claim.clone();
+    let data_bit_idx = (single_flip.size - 1) * single_flip.size + (single_flip.size - 1);
+    single_flip.modules[data_bit_idx] = !single_flip.modules[data_bit_idx];
+    assert_eq!(
+        decode_qr_matrix(&single_flip)
+            .expect("single data module flip must be corrected by Reed-Solomon")
+            .as_str(),
+        claim_uri.as_str()
+    );
 
-    // 7. 1-module bit flip in function/alignment area also fails verification.
-    let mut corrupted_fn = matrix_claim.clone();
-    corrupted_fn.modules[0] = !corrupted_fn.modules[0];
-    assert!(decode_qr_matrix(&corrupted_fn).is_err());
+    // 7. Single-module flip in function area is tolerated (<= 12% mismatch); massive corruption fails.
+    let mut single_fn = matrix_claim.clone();
+    single_fn.modules[0] = !single_fn.modules[0];
+    assert_eq!(
+        decode_qr_matrix(&single_fn)
+            .expect("single function module flip must be tolerated")
+            .as_str(),
+        claim_uri.as_str()
+    );
+    let mut heavily_corrupted_fn = matrix_claim.clone();
+    for r in 0..7 {
+        for c in 0..7 {
+            heavily_corrupted_fn.modules[r * heavily_corrupted_fn.size + c] =
+                !heavily_corrupted_fn.modules[r * heavily_corrupted_fn.size + c];
+        }
+    }
+    for r in 0..7 {
+        for c in (heavily_corrupted_fn.size - 7)..heavily_corrupted_fn.size {
+            heavily_corrupted_fn.modules[r * heavily_corrupted_fn.size + c] =
+                !heavily_corrupted_fn.modules[r * heavily_corrupted_fn.size + c];
+        }
+    }
+    assert!(decode_qr_matrix(&heavily_corrupted_fn).is_err());
+}
+
+#[test]
+fn dense_claim_and_guardian_qrs_recover_multi_byte_rs_corruption_and_glare_patches() {
+    use crate::guardian_recovery::qr_sheet::{build_qr_function_skeleton, QR_ECC_M_SPECS};
+
+    // Build realistic dense Version 14-18 `s3nomi://claim/v1#...` payloads (`m: claim` & `m: conn`)
+    // plus a Guardian share QR.
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3-eu-west-primary-gateway-01.s3nomi.example:8443".to_string(),
+        tenant: "family-archive-production-tenant-north".to_string(),
+        bucket: "encrypted-family-vault-bucket-2026".to_string(),
+        access_key: "S3NOMIAK_DENSE_CLAIM_KEY_0123456789ABCDEF".to_string(),
+        secret_key: "S3NOMISK_DENSE_CLAIM_SECRET_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".to_string(),
+        vault_key: Some([0x7Eu8; 32]),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: "https://s3-us-east-primary-gateway-01.s3nomi.example:8443".to_string(),
+        tenant: "enterprise-passphrase-tenant-with-long-id".to_string(),
+        bucket: "passphrase-vault-bucket-production-01".to_string(),
+        access_key: "S3NOMIAK_DENSE_CONN_KEY_9876543210FEDCBA".to_string(),
+        secret_key: "S3NOMISK_DENSE_CONN_SECRET_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
+    };
+    let minted = mint_guardian_share_set(
+        &GuardianClaimPayloadV1 {
+            endpoint: "https://s3-eu-west.s3nomi.example".to_string(),
+            tenant: "guardian-dense-tenant-01".to_string(),
+            bucket: "guardian-dense-bucket-01".to_string(),
+            access_key: "GUARDIAN_AK_DENSE_999".to_string(),
+            secret_key: "GUARDIAN_SK_DENSE_888_EXTRA_LONG".to_string(),
+            vault_key: [0xA5u8; 32],
+            keyless_vault_key: None,
+            path_mode: GuardianPathMode::Siv,
+        },
+        2,
+        3,
+    )
+    .expect("mint dense guardian set");
+
+    let claim_uri = claim_kit.to_claim_qr_uri().expect("claim uri");
+    let conn_uri = conn_kit.to_claim_qr_uri().expect("conn uri");
+
+    for (label, uri) in [
+        ("claim", claim_uri.as_str()),
+        ("conn", conn_uri.as_str()),
+        ("guardian", minted.shares[0].qr_uri.as_str()),
+    ] {
+        let matrix = encode_qr_matrix(uri).expect("encode dense qr");
+        assert!(
+            matrix.version >= 8,
+            "{label} QR expected dense version >= 8, got V{}",
+            matrix.version
+        );
+        let spec = QR_ECC_M_SPECS[usize::from(matrix.version) - 1];
+        let (_, _, is_func) = build_qr_function_skeleton(spec);
+
+        // Corrupt 8 distinct interleaved codeword bytes (all within RS correction bound) in data area.
+        let mut cw_corrupted = matrix.clone();
+        let mut flips = 0usize;
+        let size = cw_corrupted.size;
+        let mut col_is_right = size as isize - 1;
+        let mut going_up = true;
+        let mut bit_idx = 0usize;
+        let total_bits = spec.total_codewords * 8;
+        let mut corrupted_byte_indices = Vec::new();
+        while col_is_right > 0 {
+            if col_is_right == 6 {
+                col_is_right -= 1;
+            }
+            for step in 0..size {
+                let row = if going_up { size - 1 - step } else { step };
+                for dc in 0..=1usize {
+                    let col = (col_is_right - dc as isize) as usize;
+                    if !is_func[row * size + col] && bit_idx < total_bits {
+                        let byte_pos = bit_idx / 8;
+                        let bit_in_byte = bit_idx % 8;
+                        if byte_pos < 8 && bit_in_byte == 3 {
+                            cw_corrupted.modules[row * size + col] =
+                                !cw_corrupted.modules[row * size + col];
+                            flips += 1;
+                            corrupted_byte_indices.push(byte_pos);
+                        }
+                        bit_idx += 1;
+                    }
+                }
+            }
+            col_is_right -= 2;
+            going_up = !going_up;
+        }
+        assert_eq!(flips, 8, "{label}: flipped 8 distinct bytes");
+        assert_eq!(
+            decode_qr_matrix(&cw_corrupted)
+                .expect("RS must recover 8 corrupted bytes across blocks")
+                .as_str(),
+            uri
+        );
+
+        // Simulate a camera glare patch covering data + timing/alignment modules.
+        let mut glared = matrix.clone();
+        let pr0 = size / 2 - 2;
+        let pc0 = 5; // overlaps vertical timing column 6 + surrounding data modules
+        for r in pr0..(pr0 + 5) {
+            for c in pc0..(pc0 + 4) {
+                glared.modules[r * size + c] = false;
+            }
+        }
+        assert_eq!(
+            decode_qr_matrix(&glared)
+                .expect("glare patch over data and timing column must recover")
+                .as_str(),
+            uri
+        );
+
+        // Verify live-frame decoding with glare patch survives full camera pipeline.
+        let frame_dim = (size as u32) * 6 + 60;
+        let frame = render_qr_matrix_to_synthetic_camera_frame(
+            &glared,
+            SyntheticCameraFrameOpts {
+                frame_w: frame_dim,
+                frame_h: frame_dim,
+                scale: 5.5,
+                angle_rad: 0.04,
+                perspective_shear_x: 0.0,
+                uneven_lighting: true,
+                noise_amp: 6,
+            },
+        );
+        let decoded = try_decode_qr_from_grayscale_frame(&frame, frame_dim, frame_dim)
+            .expect("frame decode succeeds")
+            .expect("glared dense QR decoded from frame");
+        assert_eq!(decoded.as_str(), uri);
+    }
+
+    // Also explicitly verify Version 14-18 multi-byte error recovery per RS block (8 bytes per block).
+    let long_claim = format!("{}&pad={}", claim_uri.as_str(), "A".repeat(100));
+    let v_dense = encode_qr_matrix(&long_claim).expect("encode dense V14+ claim");
+    assert!(
+        (14..=20).contains(&v_dense.version),
+        "expected V14..=20 for padded claim URI, got V{}",
+        v_dense.version
+    );
+    let spec = QR_ECC_M_SPECS[usize::from(v_dense.version) - 1];
+    assert!(
+        spec.ecc_per_block >= 20,
+        "dense ECC-M block should correct >= 10 byte errors"
+    );
+    let (_, _, is_func) = build_qr_function_skeleton(spec);
+    let mut corrupted = v_dense.clone();
+    let size = corrupted.size;
+    let total_blocks = spec.total_blocks();
+    let target_bytes_to_corrupt = total_blocks * 8; // 8 corrupted bytes per RS block
+    let mut col_is_right = size as isize - 1;
+    let mut going_up = true;
+    let mut bit_idx = 0usize;
+    let total_bits = spec.total_codewords * 8;
+    let mut corrupted_count = 0usize;
+    while col_is_right > 0 {
+        if col_is_right == 6 {
+            col_is_right -= 1;
+        }
+        for step in 0..size {
+            let row = if going_up { size - 1 - step } else { step };
+            for dc in 0..=1usize {
+                let col = (col_is_right - dc as isize) as usize;
+                if !is_func[row * size + col] && bit_idx < total_bits {
+                    let byte_pos = bit_idx / 8;
+                    if byte_pos < target_bytes_to_corrupt && (bit_idx % 8 == 2 || bit_idx % 8 == 5)
+                    {
+                        corrupted.modules[row * size + col] = !corrupted.modules[row * size + col];
+                        if bit_idx % 8 == 2 {
+                            corrupted_count += 1;
+                        }
+                    }
+                    bit_idx += 1;
+                }
+            }
+        }
+        col_is_right -= 2;
+        going_up = !going_up;
+    }
+    assert_eq!(corrupted_count, target_bytes_to_corrupt);
+    assert_eq!(
+        decode_qr_matrix(&corrupted)
+            .expect("V14+ RS decoder must correct 8 byte errors in every block")
+            .as_str(),
+        long_claim.as_str()
+    );
+}
+
+#[test]
+fn qr_decoder_recovers_bch_format_and_golay_version_bit_errors_up_to_distance_three() {
+    let claim_kit = sample_claim_kit(ProfilePathMode::Siv);
+    let uri = format!(
+        "{}&pad={}",
+        claim_kit.to_claim_qr_uri().expect("uri").as_str(),
+        "B".repeat(120)
+    );
+    let matrix = encode_qr_matrix(&uri).expect("encode V7+ QR");
+    assert!(matrix.version >= 7, "expected V7+, got V{}", matrix.version);
+    let size = matrix.size;
+
+    // Flip 3 bits in BOTH BCH(15,5) format info copies.
+    let mut fmt_corrupted = matrix.clone();
+    for c in [0usize, 2, 4] {
+        fmt_corrupted.modules[8 * size + c] = !fmt_corrupted.modules[8 * size + c];
+    }
+    for k in [0usize, 2, 4] {
+        fmt_corrupted.modules[(size - 1 - k) * size + 8] =
+            !fmt_corrupted.modules[(size - 1 - k) * size + 8];
+    }
+    assert_eq!(
+        decode_qr_matrix(&fmt_corrupted)
+            .expect("BCH(15,5) must correct 3 bit errors in both format copies")
+            .as_str(),
+        uri.as_str()
+    );
+
+    // Flip 3 bits in BOTH Golay(18,6) version info copies.
+    let mut ver_corrupted = matrix.clone();
+    for k in [1usize, 7, 14] {
+        let a = k / 3;
+        let b = k % 3;
+        ver_corrupted.modules[a * size + (size - 11 + b)] =
+            !ver_corrupted.modules[a * size + (size - 11 + b)];
+        ver_corrupted.modules[(size - 11 + b) * size + a] =
+            !ver_corrupted.modules[(size - 11 + b) * size + a];
+    }
+    assert_eq!(
+        decode_qr_matrix(&ver_corrupted)
+            .expect("Golay(18,6) must correct 3 bit errors in both version copies")
+            .as_str(),
+        uri.as_str()
+    );
+
+    // Flip 4 bits in BOTH version info copies -> exceeds distance 3 and fails closed.
+    let mut ver_unrecoverable = ver_corrupted;
+    let k = 17usize;
+    let a = k / 3;
+    let b = k % 3;
+    ver_unrecoverable.modules[a * size + (size - 11 + b)] =
+        !ver_unrecoverable.modules[a * size + (size - 11 + b)];
+    ver_unrecoverable.modules[(size - 11 + b) * size + a] =
+        !ver_unrecoverable.modules[(size - 11 + b) * size + a];
+    assert!(
+        decode_qr_matrix(&ver_unrecoverable).is_err(),
+        "4 bit errors in both version copies must fail closed"
+    );
+
+    // Single bit flip on the mandatory dark module (size - 8, 8) must still decode.
+    let mut dark_flipped = matrix;
+    dark_flipped.modules[(size - 8) * size + 8] = false;
+    assert_eq!(
+        decode_qr_matrix(&dark_flipped)
+            .expect("single flip on dark module should be tolerated")
+            .as_str(),
+        uri.as_str()
+    );
+}
+
+#[test]
+fn qr_frame_decoder_recovers_dark_mode_inverted_and_distinguishes_empty_vs_non_s3nomi_frames() {
+    let claim_kit = sample_claim_kit(ProfilePathMode::Siv);
+    let uri = claim_kit.to_claim_qr_uri().expect("claim uri");
+    let m_claim = encode_qr_matrix(&uri).expect("encode claim");
+    let frame_normal = render_qr_matrix_to_synthetic_camera_frame(
+        &m_claim,
+        SyntheticCameraFrameOpts {
+            frame_w: 560,
+            frame_h: 520,
+            scale: 6.0,
+            angle_rad: -0.05,
+            perspective_shear_x: 0.0,
+            uneven_lighting: false,
+            noise_amp: 3,
+        },
+    );
+    let frame_inverted: Vec<u8> = frame_normal.iter().map(|&px| 255u8 - px).collect();
+    assert_eq!(
+        decode_qr_from_grayscale_frame(&frame_inverted, 560, 520)
+            .expect("dark-mode inverted QR must decode")
+            .as_str(),
+        uri.as_str()
+    );
+    assert_eq!(
+        try_decode_qr_from_grayscale_frame(&frame_inverted, 560, 520)
+            .expect("try decode succeeds")
+            .expect("inverted QR found")
+            .as_str(),
+        uri.as_str()
+    );
+
+    // Blank/low-contrast frame returns Ok(None) (not Err).
+    assert!(
+        try_decode_qr_from_grayscale_frame(&[128u8; 128 * 128], 128, 128)
+            .expect("blank frame returns Ok")
+            .is_none()
+    );
+
+    // Random desk-noise frame without finder patterns returns Ok(None).
+    let mut noise = vec![0u8; 160 * 160];
+    let mut rng: u32 = 0xDE5C_4015;
+    for px in &mut noise {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        *px = (rng & 0xFF) as u8;
+    }
+    assert!(try_decode_qr_from_grayscale_frame(&noise, 160, 160)
+        .expect("noise frame returns Ok")
+        .is_none());
+
+    // Invalid dimensions return Err even for try_decode.
+    assert!(try_decode_qr_from_grayscale_frame(&[0u8; 100], 32, 32).is_err());
+
+    // Valid non-s3nomi QR (`https://example.com`) returns Ok(Some("https://example.com")).
+    let m_other = encode_qr_matrix("https://example.com").expect("encode non-s3nomi qr");
+    let frame_other = render_qr_matrix_to_synthetic_camera_frame(
+        &m_other,
+        SyntheticCameraFrameOpts {
+            frame_w: 240,
+            frame_h: 240,
+            scale: 6.0,
+            angle_rad: 0.0,
+            perspective_shear_x: 0.0,
+            uneven_lighting: false,
+            noise_amp: 0,
+        },
+    );
+    assert_eq!(
+        try_decode_qr_from_grayscale_frame(&frame_other, 240, 240)
+            .expect("valid non-s3nomi QR decodes cleanly")
+            .expect("non-s3nomi QR is Some")
+            .as_str(),
+        "https://example.com"
+    );
+}
+
+#[test]
+fn qr_frame_decoder_prefers_inverted_dark_mode_s3nomi_qr_over_normal_non_s3nomi_qr() {
+    let claim_kit = sample_claim_kit(ProfilePathMode::Siv);
+    let claim_uri = claim_kit.to_claim_qr_uri().expect("claim uri");
+    let m_claim = encode_qr_matrix(&claim_uri).expect("encode claim");
+    let m_other = encode_qr_matrix("https://example.com").expect("encode non-s3nomi qr");
+
+    // Place a normal-polarity non-s3nomi QR on the left and an inverted dark-mode s3nomi QR on
+    // the right inside the same camera frame.
+    let other_w = 220u32;
+    let claim_w = 480u32;
+    let frame_h = 480u32;
+    let other_img = render_qr_matrix_to_synthetic_camera_frame(
+        &m_other,
+        SyntheticCameraFrameOpts {
+            frame_w: other_w,
+            frame_h,
+            scale: 5.0,
+            angle_rad: 0.0,
+            perspective_shear_x: 0.0,
+            uneven_lighting: false,
+            noise_amp: 0,
+        },
+    );
+    let claim_img_inv: Vec<u8> = render_qr_matrix_to_synthetic_camera_frame(
+        &m_claim,
+        SyntheticCameraFrameOpts {
+            frame_w: claim_w,
+            frame_h,
+            scale: 5.0,
+            angle_rad: 0.0,
+            perspective_shear_x: 0.0,
+            uneven_lighting: false,
+            noise_amp: 0,
+        },
+    )
+    .into_iter()
+    .map(|px| 255u8 - px)
+    .collect();
+
+    let combined_w = (other_w + claim_w) as usize;
+    let mut combined = vec![235u8; combined_w * (frame_h as usize)];
+    for y in 0..(frame_h as usize) {
+        let dst_row = y * combined_w;
+        let o_row = y * (other_w as usize);
+        combined[dst_row..dst_row + (other_w as usize)]
+            .copy_from_slice(&other_img[o_row..o_row + (other_w as usize)]);
+        let c_row = y * (claim_w as usize);
+        combined[dst_row + (other_w as usize)..dst_row + combined_w]
+            .copy_from_slice(&claim_img_inv[c_row..c_row + (claim_w as usize)]);
+    }
+
+    assert_eq!(
+        try_decode_qr_from_grayscale_frame(&combined, other_w + claim_w, frame_h)
+            .expect("combined frame decode succeeds")
+            .expect("inverted s3nomi QR decoded")
+            .as_str(),
+        claim_uri.as_str(),
+        "inverted dark-mode s3nomi QR must take priority over normal-polarity non-s3nomi QR"
+    );
+
+    // When only the normal-polarity non-s3nomi QR is present, it is still returned so callers can
+    // reject it explicitly instead of treating the frame as empty.
+    assert_eq!(
+        try_decode_qr_from_grayscale_frame(&other_img, other_w, frame_h)
+            .expect("non-s3nomi only frame returns Ok")
+            .expect("non-s3nomi QR preserved")
+            .as_str(),
+        "https://example.com"
+    );
 }
 
 #[test]

@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
+import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/semantics.dart';
@@ -16,6 +19,8 @@ import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
 import 'package:s3nomi_app/src/shells/fluent_shell.dart';
 import 'package:s3nomi_app/src/shells/material_shell.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
+import 'package:s3nomi_app/src/utils/deep_link_bridge.dart';
+import 'package:s3nomi_app/src/utils/diagnostic_logger.dart';
 import 'package:s3nomi_app/src/utils/folder_transfer_workers_io.dart';
 import 'package:s3nomi_app/src/utils/qr_camera_bridge.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
@@ -910,16 +915,20 @@ void main() {
         expect(writtenClipboard, equals(const <String>['']));
         expect(connSplitConnected, equals(0));
         expect(connSplitSession.hasVaultKey(), isFalse);
-        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
         expect(
-          find.descendant(
-            of: find.byKey(AppKeys.statusBanner),
-            matching: find.textContaining('.s3nomi-vault-canary.v3'),
-          ),
+          find.byKey(AppKeys.cardSaveCompleteRecoveryKitGate),
+          findsNothing,
+        );
+        expect(
+          find.byKey(AppKeys.cardConnVaultPassphraseSetup),
           findsOneWidget,
         );
+        expect(
+          find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
+          findsNothing,
+        );
 
-        // 5. "m": "conn" on fresh empty account/bucket -> mandatory Save Complete Recovery Kit Gate
+        // 5. "m": "conn" on fresh empty account/bucket -> inline Vault Passphrase setup with confirm + auto profile seal
         final freshConnServer = await tester.runAsync(
           () => MockS3Server.start(),
         );
@@ -939,6 +948,10 @@ void main() {
           'sk': 'SK_KEYLESS_PRIMARY',
           'pm': 'siv',
         });
+        final connGateProfilePath =
+            '${tmpDir.path}/conn-setup-auto.s3nomi-profile.v3';
+        ConnectionAuthController.debugCustomSealedProfilePathOverride =
+            connGateProfilePath;
         final connGateSession = S3NomiSession(
           config: ConnectionConfig.defaultConfig(),
         );
@@ -971,35 +984,42 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         expect(connGateConnected, equals(0));
-        expect(connGateSession.isRecoveryKitBackupRequired(), isTrue);
+        expect(connGateSession.isRecoveryKitBackupRequired(), isFalse);
         expect(
           find.byKey(AppKeys.cardSaveCompleteRecoveryKitGate),
+          findsNothing,
+        );
+        expect(
+          find.byKey(AppKeys.cardConnVaultPassphraseSetup),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
           findsOneWidget,
         );
 
-        await tester.ensureVisible(
-          find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved),
+        const freshConnPassphrase = 'Amber-Bridge-Timber-Compass-84!';
+        await tester.enterText(
+          find.byKey(AppKeys.inputConnVaultPassphrase),
+          freshConnPassphrase,
         );
-        await tester.tap(find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved));
-        await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnConfirmAndUnlockUploads),
+        await tester.enterText(
+          find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
+          freshConnPassphrase,
         );
-        await tester.tap(find.byKey(AppKeys.btnConfirmAndUnlockUploads));
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSubmitConnVaultPassphrase),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSubmitConnVaultPassphrase));
         await tester.pumpAndSettleAsync();
 
-        expect(connGateConnected, equals(0));
+        expect(connGateConnected, equals(1));
         expect(connGateSession.isRecoveryKitBackupRequired(), isFalse);
         expect(
           find.byKey(AppKeys.bannerInitialProfileSealPrompt),
-          findsOneWidget,
+          findsNothing,
         );
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnSkipInitialProfileSeal),
-        );
-        await tester.tap(find.byKey(AppKeys.btnSkipInitialProfileSeal));
-        await tester.pumpAndSettleAsync();
-        expect(connGateConnected, equals(1));
+        expect(File(connGateProfilePath).existsSync(), isTrue);
         expect(
           await freshConnServer.getStoredObjectBytes(
             freshConnBucket,
@@ -2178,7 +2198,8 @@ void main() {
         Uint8List? deliveredLuma;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
-              expect(call.method, equals('captureQrLumaFrame'));
+              if (call.method == 'stopQrScanSession') return true;
+              expect(call.method, equals('startQrScanSession'));
               cameraCalls++;
               if (denyNext) {
                 throw PlatformException(
@@ -2187,11 +2208,38 @@ void main() {
                 );
               }
               deliveredLuma = Uint8List.fromList(sourceLuma);
-              return <String, Object>{
-                'luma': deliveredLuma!,
-                'width': frameW,
-                'height': frameH,
-              };
+              unawaited(
+                Future<void>.microtask(() async {
+                  const codec = StandardMethodCodec();
+                  final data = codec.encodeMethodCall(
+                    MethodCall('onQrLumaFrame', <String, Object>{
+                      'luma': deliveredLuma!,
+                      'width': frameW,
+                      'height': frameH,
+                    }),
+                  );
+                  final replyCompleter = Completer<Object?>();
+                  unawaited(
+                    TestDefaultBinaryMessengerBinding
+                        .instance
+                        .defaultBinaryMessenger
+                        .handlePlatformMessage(
+                          QrCameraBridge.channel.name,
+                          data,
+                          (ByteData? reply) {
+                            replyCompleter.complete(
+                              reply == null
+                                  ? null
+                                  : codec.decodeEnvelope(reply),
+                            );
+                          },
+                        ),
+                  );
+                  final accepted = await replyCompleter.future;
+                  expect(accepted, isTrue);
+                }),
+              );
+              return true;
             });
 
         final targetSess = S3NomiSession(
@@ -2431,7 +2479,7 @@ void main() {
     );
 
     testWidgets(
-      'picking a recovery kit file defaults to cold-kit posture and connects without initial seal prompt',
+      'picking a recovery kit file respects sealedLocalProfile default and shows initial seal prompt',
       (tester) async {
         const kitBucket = 'picked-kit-cold-posture-bkt';
         final sender = await tester.runAsync(
@@ -2481,23 +2529,31 @@ void main() {
         );
         await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
-        // Trigger file picker by tapping the Import Kit button with empty text field.
-        await tester.ensureVisible(
-          find.text('Import .s3nomi-kit / Token').last,
-        );
-        await tester.tap(find.text('Import .s3nomi-kit / Token').last);
+        // Trigger file picker by tapping the Import Setup Token or Kit button with empty text field.
+        await tester.ensureVisible(find.text('Import Setup Token or Kit').last);
+        await tester.tap(find.text('Import Setup Token or Kit').last);
         await tester.pumpAndSettleAsync();
 
-        expect(connectedCount, equals(1));
+        expect(connectedCount, equals(0));
         expect(kitSession.hasVaultKey(), isTrue);
         expect(
           kitSession.getUnlockPosture(),
-          equals(VaultUnlockPosture.coldKitOrGuardian),
+          equals(VaultUnlockPosture.sealedLocalProfile),
+        );
+        expect(
+          find.byKey(AppKeys.bannerRecoveryKitPlaintextNotice),
+          findsWidgets,
         );
         expect(
           find.byKey(AppKeys.bannerInitialProfileSealPrompt),
-          findsNothing,
+          findsOneWidget,
         );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSkipInitialProfileSeal),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSkipInitialProfileSeal));
+        await tester.pumpAndSettleAsync();
+        expect(connectedCount, equals(1));
       },
     );
 
@@ -2680,12 +2736,31 @@ void main() {
 
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
-              expect(call.method, equals('captureQrLumaFrame'));
-              return <String, Object>{
-                'luma': unmodifiableFrameBytes,
-                'width': 8,
-                'height': 8,
-              };
+              if (call.method == 'stopQrScanSession') return true;
+              expect(call.method, equals('startQrScanSession'));
+              unawaited(
+                Future<void>.microtask(() async {
+                  const codec = StandardMethodCodec();
+                  final data = codec.encodeMethodCall(
+                    MethodCall('onQrLumaFrame', <String, Object>{
+                      'luma': unmodifiableFrameBytes,
+                      'width': 8,
+                      'height': 8,
+                    }),
+                  );
+                  unawaited(
+                    TestDefaultBinaryMessengerBinding
+                        .instance
+                        .defaultBinaryMessenger
+                        .handlePlatformMessage(
+                          QrCameraBridge.channel.name,
+                          data,
+                          (_) {},
+                        ),
+                  );
+                }),
+              );
+              return true;
             });
 
         final sess = S3NomiSession(config: ConnectionConfig.defaultConfig());
@@ -2736,5 +2811,1201 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    test('live camera viewfinder streams empty frame then accepts valid frame and treats user cancel without error', () async {
+      QrCameraBridge.debugIsSupportedOverride = true;
+      addTearDown(() {
+        QrCameraBridge.debugIsSupportedOverride = null;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(QrCameraBridge.channel, null);
+      });
+
+      Future<Object?> sendNative(String method, Object? args) async {
+        const codec = StandardMethodCodec();
+        final data = codec.encodeMethodCall(MethodCall(method, args));
+        final completer = Completer<Object?>();
+        unawaited(
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .handlePlatformMessage(QrCameraBridge.channel.name, data, (
+                ByteData? reply,
+              ) {
+                if (reply == null) {
+                  completer.complete(null);
+                  return;
+                }
+                completer.complete(codec.decodeEnvelope(reply));
+              }),
+        );
+        return completer.future;
+      }
+
+      var stopCalls = 0;
+      final frameReplies = <Object?>[];
+      final framesObserved = <QrLumaFrame>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            if (call.method == 'stopQrScanSession') {
+              stopCalls++;
+              return true;
+            }
+            expect(call.method, equals('startQrScanSession'));
+            unawaited(
+              Future<void>.microtask(() async {
+                final f1 = Uint8List.fromList(List<int>.filled(16, 128));
+                final r1 = await sendNative('onQrLumaFrame', <String, Object>{
+                  'luma': f1,
+                  'width': 4,
+                  'height': 4,
+                });
+                frameReplies.add(r1);
+                final f2 = Uint8List.fromList(List<int>.filled(16, 64));
+                final r2 = await sendNative('onQrLumaFrame', <String, Object>{
+                  'luma': f2,
+                  'width': 4,
+                  'height': 4,
+                });
+                frameReplies.add(r2);
+              }),
+            );
+            return true;
+          });
+
+      var callIdx = 0;
+      final accepted = await QrCameraBridge.scanQrWithLiveViewfinder(
+        onFrame: (frame) async {
+          framesObserved.add(frame);
+          callIdx++;
+          return callIdx == 2;
+        },
+      );
+      expect(accepted, isTrue);
+      expect(frameReplies, equals(<Object?>[false, true]));
+      expect(framesObserved.length, equals(2));
+      for (final f in framesObserved) {
+        expect(f.luma.every((b) => b == 0), isTrue);
+      }
+      expect(stopCalls, equals(1));
+
+      // User cancellation closes cleanly with false and zero diagnostic errors.
+      AppDiagnosticLogger.instance.clear();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            if (call.method == 'stopQrScanSession') return true;
+            unawaited(
+              Future<void>.microtask(() async {
+                await sendNative('onQrScanClosed', <String, Object>{
+                  'reason': 'cancelled',
+                });
+              }),
+            );
+            return true;
+          });
+      final cancelledResult = await QrCameraBridge.scanQrWithLiveViewfinder(
+        onFrame: (_) async => false,
+      );
+      expect(cancelledResult, isFalse);
+      expect(AppDiagnosticLogger.instance.listEntries(), isEmpty);
+
+      // Error thrown by onFrame stops the session and propagates cleanly.
+      stopCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            if (call.method == 'stopQrScanSession') {
+              stopCalls++;
+              return true;
+            }
+            unawaited(
+              Future<void>.microtask(() async {
+                await sendNative('onQrLumaFrame', <String, Object>{
+                  'luma': Uint8List.fromList(List<int>.filled(16, 42)),
+                  'width': 4,
+                  'height': 4,
+                });
+              }),
+            );
+            return true;
+          });
+      await expectLater(
+        QrCameraBridge.scanQrWithLiveViewfinder(
+          onFrame: (_) async => throw const FormatException('not s3nomi'),
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      expect(stopCalls, equals(1));
+
+      // Concurrent second scan fails cleanly without disrupting the active scan.
+      stopCalls = 0;
+      final scanStarted = Completer<void>();
+      final allowFrameDelivery = Completer<void>();
+      final frameReplyCompleter = Completer<Object?>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            if (call.method == 'stopQrScanSession') {
+              stopCalls++;
+              return true;
+            }
+            expect(call.method, equals('startQrScanSession'));
+            final args = call.arguments as Map;
+            expect(args['promptText'], equals('Align QR code inside frame'));
+            expect(args['cancelLabel'], equals('Cancel'));
+            if (!scanStarted.isCompleted) {
+              scanStarted.complete();
+            }
+            unawaited(
+              allowFrameDelivery.future.then((_) async {
+                final r = await sendNative('onQrLumaFrame', <String, Object>{
+                  'luma': Uint8List.fromList(List<int>.filled(16, 99)),
+                  'width': 4,
+                  'height': 4,
+                });
+                frameReplyCompleter.complete(r);
+              }),
+            );
+            return true;
+          });
+
+      final firstScan = QrCameraBridge.scanQrWithLiveViewfinder(
+        onFrame: (_) async => true,
+      );
+      await scanStarted.future;
+
+      await expectLater(
+        QrCameraBridge.scanQrWithLiveViewfinder(onFrame: (_) async => false),
+        throwsA(
+          isA<QrCameraException>().having(
+            (e) => e.kind,
+            'kind',
+            QrCameraFailureKind.unavailable,
+          ),
+        ),
+      );
+      expect(stopCalls, equals(0));
+
+      allowFrameDelivery.complete();
+      expect(await frameReplyCompleter.future, isTrue);
+      expect(await firstScan, isTrue);
+      expect(stopCalls, equals(1));
+
+      // Cancelling while onFrame is suspended marks cancelToken cancelled,
+      // keeps concurrent scans blocked until in-flight decode settles, and
+      // suppresses post-cancel completion callbacks.
+      final cancelToken = QrScanCancellationToken();
+      final frameEntered = Completer<void>();
+      final frameDecodeGate = Completer<void>();
+      var postCancelConnected = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            if (call.method == 'stopQrScanSession') return true;
+            unawaited(
+              Future<void>.microtask(() async {
+                unawaited(
+                  sendNative('onQrLumaFrame', <String, Object>{
+                    'luma': Uint8List.fromList(List<int>.filled(16, 77)),
+                    'width': 4,
+                    'height': 4,
+                  }),
+                );
+                await frameEntered.future;
+                await sendNative('onQrScanClosed', <String, Object>{
+                  'reason': 'cancelled',
+                });
+              }),
+            );
+            return true;
+          });
+
+      final cancelledScan = QrCameraBridge.scanQrWithLiveViewfinder(
+        cancelToken: cancelToken,
+        onFrame: (_) async {
+          if (!frameEntered.isCompleted) {
+            frameEntered.complete();
+          }
+          await frameDecodeGate.future;
+          if (!cancelToken.isCancelled) {
+            postCancelConnected = true;
+            return true;
+          }
+          return false;
+        },
+      );
+      await frameEntered.future;
+      // Give onQrScanClosed('cancelled') a microtask to flip cancelToken.
+      await Future<void>.delayed(Duration.zero);
+      expect(cancelToken.isCancelled, isTrue);
+
+      // Concurrent scan MUST remain blocked until frameDecodeGate completes.
+      await expectLater(
+        QrCameraBridge.scanQrWithLiveViewfinder(onFrame: (_) async => false),
+        throwsA(
+          isA<QrCameraException>().having(
+            (e) => e.kind,
+            'kind',
+            QrCameraFailureKind.unavailable,
+          ),
+        ),
+      );
+
+      frameDecodeGate.complete();
+      expect(await cancelledScan, isFalse);
+      expect(postCancelConnected, isFalse);
+
+      // Once in-flight frame settles, lock is released for a fresh scan.
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            if (call.method == 'stopQrScanSession') return true;
+            unawaited(
+              Future<void>.microtask(() async {
+                await sendNative('onQrScanClosed', <String, Object>{
+                  'reason': 'cancelled',
+                });
+              }),
+            );
+            return true;
+          });
+      expect(
+        await QrCameraBridge.scanQrWithLiveViewfinder(
+          onFrame: (_) async => false,
+        ),
+        isFalse,
+      );
+
+      // Native camera_busy rejection must NOT stop another active native session.
+      stopCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
+            if (call.method == 'stopQrScanSession') {
+              stopCalls++;
+              return true;
+            }
+            throw PlatformException(
+              code: 'camera_busy',
+              message: 'Another camera session is active',
+            );
+          });
+      await expectLater(
+        QrCameraBridge.scanQrWithLiveViewfinder(onFrame: (_) async => false),
+        throwsA(
+          isA<QrCameraException>().having(
+            (e) => e.kind,
+            'kind',
+            QrCameraFailureKind.unavailable,
+          ),
+        ),
+      );
+      expect(stopCalls, equals(0));
+    });
+
+    test('tryImportOnboardingClaimQrLumaFrame returns true before remote vault probe finishes and clears probing state when done', () async {
+      final probeGate = Completer<BucketVaultStatus>();
+      final session = _PendingProbeConnSession(probeGate: probeGate);
+      final controller = ConnectionAuthController(
+        session: session,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+
+      final frame = QrLumaFrame(
+        luma: Uint8List.fromList(List<int>.filled(16, 128)),
+        width: 4,
+        height: 4,
+      );
+      final accepted = await controller.tryImportOnboardingClaimQrLumaFrame(
+        frame: frame,
+        resolveL10n: () => AppLocalizationsEn(),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () {},
+      );
+
+      // Must resolve true immediately while probeBucketVaultStatus() is pending.
+      expect(accepted, isTrue);
+      expect(controller.awaitingConnVaultPassphrase, isTrue);
+      expect(controller.isProbingConnVaultStatus, isTrue);
+
+      probeGate.complete(BucketVaultStatus.verifiedExistingVault);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.isProbingConnVaultStatus, isFalse);
+      expect(
+        controller.connVaultProbeStatus,
+        equals(BucketVaultStatus.verifiedExistingVault),
+      );
+    });
+
+    test('tryImportOnboardingClaimQrLumaFrame keeps controller busy while ephemeral claim verifyAndConnect runs', () async {
+      final prevInstance = AppPersistenceService.instance;
+      AppPersistenceService.debugSetInstance(
+        AppPersistenceService(
+          prefs: InMemoryPreferencesBackend(),
+          forceWebMode: false,
+        ),
+      );
+      addTearDown(() => AppPersistenceService.debugSetInstance(prevInstance));
+
+      final verifyGate = Completer<ConnectionStatus>();
+      final session = _EphemeralClaimBusySession(verifyGate: verifyGate);
+      final controller = ConnectionAuthController(
+        session: session,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+      controller.setUnlockPosture(VaultUnlockPosture.ephemeralRamOnly);
+
+      var connectedCalls = 0;
+      final frame = QrLumaFrame(
+        luma: Uint8List.fromList(List<int>.filled(16, 44)),
+        width: 4,
+        height: 4,
+      );
+      final accepted = await controller.tryImportOnboardingClaimQrLumaFrame(
+        frame: frame,
+        resolveL10n: () => AppLocalizationsEn(),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () => connectedCalls++,
+      );
+
+      expect(accepted, isTrue);
+      expect(controller.isBusy, isTrue);
+      expect(connectedCalls, equals(0));
+
+      verifyGate.complete(
+        const ConnectionStatus(isConnected: true, message: 'ok'),
+      );
+      for (var i = 0; i < 6 && controller.isBusy; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(controller.isBusy, isFalse);
+      expect(connectedCalls, equals(1));
+    });
+
+    test('cancelling live claim QR decode while already unlocked restores prior session config and derived key', () async {
+      final decodeGate = Completer<void>();
+      final priorKeyHex = List<String>.filled(64, 'a').join();
+      final session = _UnlockedRollbackSession(
+        priorKeyHex: priorKeyHex,
+        decodeGate: decodeGate,
+      );
+      final controller = ConnectionAuthController(
+        session: session,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+
+      var cancelled = false;
+      final frame = QrLumaFrame(
+        luma: Uint8List.fromList(List<int>.filled(16, 55)),
+        width: 4,
+        height: 4,
+      );
+      final importFuture = controller.tryImportOnboardingClaimQrLumaFrame(
+        frame: frame,
+        resolveL10n: () => AppLocalizationsEn(),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () {},
+        isCancelled: () => cancelled,
+      );
+
+      // Simulate user cancelling while Rust decode overwrote session config & key.
+      await session.decodeEntered.future;
+      cancelled = true;
+      decodeGate.complete();
+
+      final accepted = await importFuture;
+      expect(accepted, isFalse);
+      expect(session.stashCalls, equals(1));
+      expect(session.lastCheckpointRestore, isTrue);
+      expect(session.config.accessKey, equals('AKIA_PRIOR'));
+      expect(session.config.tenant, equals('prior-tenant'));
+      expect(session.config.bucket, equals('prior-bucket'));
+      expect(session.currentKeyHex, equals(priorKeyHex));
+      expect(session.hasKey, isTrue);
+    });
+
+    test(
+      'DeepLinkBridge accepts guardian share deep links case-insensitively',
+      () {
+        expect(
+          DeepLinkBridge.isSupportedS3nomiDeepLink('s3nomi://guardian/v1#abc'),
+          isTrue,
+        );
+        expect(
+          DeepLinkBridge.isSupportedS3nomiDeepLink('S3NOMI://GUARDIAN/V1/xyz'),
+          isTrue,
+        );
+        expect(
+          DeepLinkBridge.isSupportedS3nomiDeepLink(
+            'https://evil.example/guardian',
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'inline vault passphrase setup card renders without overflow across all three shells at 375x812 and 2x text scale',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final preset = getPresetDetails(preset: AppColorPreset.oceanBlue);
+        final shellSystems = <AppDesignSystem>[
+          AppDesignSystem.material,
+          AppDesignSystem.cupertino,
+          AppDesignSystem.fluent,
+        ];
+        for (final locale in const [Locale('en'), Locale('ar')]) {
+          for (final system in shellSystems) {
+            for (final brightness in Brightness.values) {
+              final sess = S3NomiSession(
+                config: ConnectionConfig.defaultConfig(),
+              );
+              sess.setDesignSystem(system: system);
+              sess.setThemeMode(
+                mode: brightness == Brightness.dark
+                    ? AppThemeMode.dark
+                    : AppThemeMode.light,
+              );
+              addTearDown(sess.dispose);
+
+              final theme = ThemeColors.buildMaterialTheme(preset, brightness);
+              final fluentTheme = ThemeColors.buildFluentTheme(
+                preset,
+                brightness,
+              );
+
+              final card = ConnVaultPassphraseSetupCard(
+                session: sess,
+                bucket: 'family-photos',
+                endpoint: 'https://s3.example.test',
+                unlockPosture: VaultUnlockPosture.sealedLocalProfile,
+                allowLowEntropyTabletPin: false,
+                saveProfile: true,
+                isProbing: false,
+                probeStatus: BucketVaultStatus.uninitializedEmptyVault,
+                probeFailed: false,
+                isBusy: false,
+                onAllowLowEntropyTabletPinChanged: (_) {},
+                onSaveProfileChanged: (_) {},
+                onSubmit: (_, _) async => true,
+                onCancel: () {},
+              );
+
+              await tester.pumpWidget(
+                MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(375, 812),
+                    textScaler: TextScaler.linear(2.0),
+                  ),
+                  child: MaterialApp(
+                    key: UniqueKey(),
+                    locale: locale,
+                    theme: theme,
+                    localizationsDelegates: const [
+                      fluent.FluentLocalizations.delegate,
+                      cupertino.DefaultCupertinoLocalizations.delegate,
+                      ...s3nomiLocalizationsDelegates,
+                    ],
+                    supportedLocales: AppLocalizations.supportedLocales,
+                    home: fluent.FluentTheme(
+                      data: fluentTheme,
+                      child: Scaffold(body: SingleChildScrollView(child: card)),
+                    ),
+                  ),
+                ),
+              );
+              await tester.pumpAndSettleAsync();
+              expect(
+                tester.takeException(),
+                isNull,
+                reason:
+                    'ConnVaultPassphraseSetupCard overflowed on ${locale.languageCode}/${system.name}/${brightness.name}',
+              );
+              expect(
+                find.byKey(AppKeys.cardConnVaultPassphraseSetup),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.inputConnVaultPassphrase),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.switchConnVaultSaveProfile),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.switchConnVaultLowEntropyPin),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.btnSubmitConnVaultPassphrase),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(AppKeys.btnCancelConnVaultPassphrase),
+                findsOneWidget,
+              );
+            }
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'passphrase setup card defaults to Save Profile and click-warns before switching to Ephemeral across all three shells',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final preset = getPresetDetails(preset: AppColorPreset.oceanBlue);
+        for (final locale in const [Locale('en'), Locale('ar')]) {
+          for (final system in const [
+            AppDesignSystem.material,
+            AppDesignSystem.cupertino,
+            AppDesignSystem.fluent,
+          ]) {
+            final sess = S3NomiSession(
+              config: ConnectionConfig.defaultConfig(),
+            );
+            sess.setDesignSystem(system: system);
+            addTearDown(sess.dispose);
+            var saveProfile = true;
+            final theme = ThemeColors.buildMaterialTheme(
+              preset,
+              Brightness.light,
+            );
+            final fluentTheme = ThemeColors.buildFluentTheme(
+              preset,
+              Brightness.light,
+            );
+
+            await tester.pumpWidget(
+              MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(375, 812),
+                  textScaler: TextScaler.linear(2.0),
+                ),
+                child: MaterialApp(
+                  key: UniqueKey(),
+                  locale: locale,
+                  theme: theme,
+                  localizationsDelegates: const [
+                    fluent.FluentLocalizations.delegate,
+                    cupertino.DefaultCupertinoLocalizations.delegate,
+                    ...s3nomiLocalizationsDelegates,
+                  ],
+                  supportedLocales: AppLocalizations.supportedLocales,
+                  home: StatefulBuilder(
+                    builder: (context, setLocalState) => fluent.FluentTheme(
+                      data: fluentTheme,
+                      child: Scaffold(
+                        body: SingleChildScrollView(
+                          child: ConnVaultPassphraseSetupCard(
+                            session: sess,
+                            bucket: 'family-vault',
+                            endpoint: 'https://s3.example.test',
+                            unlockPosture: saveProfile
+                                ? VaultUnlockPosture.sealedLocalProfile
+                                : VaultUnlockPosture.ephemeralRamOnly,
+                            allowLowEntropyTabletPin: false,
+                            saveProfile: saveProfile,
+                            isProbing: false,
+                            probeStatus:
+                                BucketVaultStatus.verifiedExistingVault,
+                            probeFailed: false,
+                            isBusy: false,
+                            onAllowLowEntropyTabletPinChanged: (_) {},
+                            onSaveProfileChanged: (next) =>
+                                setLocalState(() => saveProfile = next),
+                            onSubmit: (_, _) async => true,
+                            onCancel: () {},
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettleAsync();
+            expect(saveProfile, isTrue);
+            expect(
+              find.byKey(AppKeys.switchConnVaultLowEntropyPin),
+              findsOneWidget,
+            );
+
+            // Toggle Save Profile -> Ephemeral: must show warning dialog first.
+            final toggle = find.byKey(AppKeys.switchConnVaultSaveProfile);
+            await tester.ensureVisible(toggle);
+            await tester.tap(toggle);
+            await tester.pumpAndSettleAsync();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason:
+                  'Ephemeral click-warn dialog overflowed on ${locale.languageCode}/${system.name}',
+            );
+            expect(
+              find.byKey(AppKeys.dialogConfirmConnEphemeralMode),
+              findsOneWidget,
+            );
+
+            // Cancel preserves Save Profile = true.
+            final cancelBtn = find.byKey(AppKeys.btnCancelConnEphemeralMode);
+            await tester.ensureVisible(cancelBtn);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(cancelBtn);
+            await tester.pumpAndSettleAsync();
+            expect(saveProfile, isTrue);
+            expect(
+              find.byKey(AppKeys.switchConnVaultLowEntropyPin),
+              findsOneWidget,
+            );
+
+            // Toggle again and Confirm -> switches to Ephemeral and hides PIN toggle.
+            await tester.ensureVisible(toggle);
+            await tester.tap(toggle);
+            await tester.pumpAndSettleAsync();
+            final confirmBtn = find.byKey(AppKeys.btnConfirmConnEphemeralMode);
+            await tester.ensureVisible(confirmBtn);
+            await tester.pumpAndSettleAsync();
+            await tester.tap(confirmBtn);
+            await tester.pumpAndSettleAsync();
+            expect(saveProfile, isFalse);
+            expect(
+              find.byKey(AppKeys.switchConnVaultLowEntropyPin),
+              findsNothing,
+            );
+
+            // Toggling back Ephemeral -> Save Profile requires no warning dialog.
+            await tester.ensureVisible(toggle);
+            await tester.tap(toggle);
+            await tester.pumpAndSettleAsync();
+            expect(
+              find.byKey(AppKeys.dialogConfirmConnEphemeralMode),
+              findsNothing,
+            );
+            expect(saveProfile, isTrue);
+          }
+        }
+      },
+    );
+
+    test('submitConnVaultPassphraseSetup persists Web consent and saves sealed profile when Save Profile is enabled on Web', () async {
+      final prevInstance = AppPersistenceService.instance;
+      final webPrefs = InMemoryPreferencesBackend();
+      final webService = AppPersistenceService(
+        prefs: webPrefs,
+        forceWebMode: true,
+      );
+      AppPersistenceService.debugSetInstance(webService);
+      addTearDown(() => AppPersistenceService.debugSetInstance(prevInstance));
+
+      final session = _WebConnSealSession();
+      final controller = ConnectionAuthController(
+        session: session,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+      expect(controller.connSaveProfile, isTrue);
+
+      var connectedCalls = 0;
+      final ok = await controller.submitConnVaultPassphraseSetup(
+        passphrase: 'Strong-Web-Save-Profile-Passphrase!2026',
+        confirmPassphrase: '',
+        resolveL10n: () => AppLocalizationsEn(),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () => connectedCalls++,
+      );
+
+      expect(ok, isTrue);
+      expect(connectedCalls, equals(1));
+      expect(controller.hasAuthenticatedGatewaySession, isTrue);
+      expect(await webService.loadWebOptInSealedProfileBytes(), isNotNull);
+      expect(
+        await webPrefs.getBool(
+          AppPersistenceService.prefKeyWebSealedProfileConsent,
+        ),
+        isTrue,
+      );
+    });
+
+    test('submitConnVaultPassphraseSetup leaves Web sealed-profile consent unset when verifyAndConnect fails', () async {
+      final prevInstance = AppPersistenceService.instance;
+      final webPrefs = InMemoryPreferencesBackend();
+      final webService = AppPersistenceService(
+        prefs: webPrefs,
+        forceWebMode: true,
+      );
+      AppPersistenceService.debugSetInstance(webService);
+      addTearDown(() => AppPersistenceService.debugSetInstance(prevInstance));
+
+      final session = _WebConnSealSession(
+        connectStatus: const ConnectionStatus(
+          isConnected: false,
+          message: 'authentication failed',
+        ),
+      );
+      final controller = ConnectionAuthController(
+        session: session,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+      expect(controller.connSaveProfile, isTrue);
+
+      var connectedCalls = 0;
+      final ok = await controller.submitConnVaultPassphraseSetup(
+        passphrase: 'Strong-Web-Save-Profile-Passphrase!2026',
+        confirmPassphrase: '',
+        resolveL10n: () => AppLocalizationsEn(),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () => connectedCalls++,
+      );
+
+      expect(ok, isFalse);
+      expect(connectedCalls, equals(0));
+      expect(controller.hasAuthenticatedGatewaySession, isFalse);
+      expect(await webService.loadWebOptInSealedProfileBytes(), isNull);
+      expect(
+        await webPrefs.getBool(
+          AppPersistenceService.prefKeyWebSealedProfileConsent,
+        ),
+        isNot(isTrue),
+      );
+    });
   });
+}
+
+class _PendingProbeConnSession implements S3NomiSession {
+  final Completer<BucketVaultStatus> probeGate;
+  ConnectionConfig config = const ConnectionConfig(
+    endpoint: 'https://s3.example.test',
+    tenant: 'probe-tenant',
+    bucket: 'probe-bucket',
+    accessKey: 'AKIA_PROBE',
+    secretKey: 'SECRET_PROBE',
+    passphrase: '',
+  );
+
+  _PendingProbeConnSession({required this.probeGate});
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  ConnectionConfig getConfig() => config;
+
+  @override
+  String currentBucket() => config.bucket;
+
+  @override
+  LocalServerInfo? getSpawnedServer() => null;
+
+  @override
+  bool hasVaultKey() => false;
+
+  @override
+  bool isRecoveryKitBackupRequired() => false;
+
+  @override
+  VaultUnlockPosture getUnlockPosture() => VaultUnlockPosture.ephemeralRamOnly;
+
+  @override
+  void setUnlockPosture({required VaultUnlockPosture posture}) {}
+
+  @override
+  ObjectPathEncryptionMode getObjectPathEncryptionMode() =>
+      ObjectPathEncryptionMode.encryptedSiv;
+
+  @override
+  void setObjectPathEncryptionMode({required ObjectPathEncryptionMode mode}) {}
+
+  @override
+  void updateConfig({required ConnectionConfig config}) {
+    this.config = config;
+  }
+
+  @override
+  Future<UnlockedProfileSummary?> tryImportClaimQrLumaFrame({
+    required List<int> luma,
+    required int width,
+    required int height,
+    required VaultUnlockPosture posture,
+  }) async => UnlockedProfileSummary(
+    endpoint: config.endpoint,
+    tenant: config.tenant,
+    bucket: config.bucket,
+    accessKey: config.accessKey,
+    pathMode: KeylessPathMode.siv,
+    posture: posture,
+    requiresRecoveryKitBackup: false,
+    requiresVaultPassphrase: true,
+    vaultFingerprint: 'fp-probe',
+    upgradedSecurityEpoch: false,
+    lowEntropyPinWarning: false,
+  );
+
+  @override
+  Future<BucketVaultStatus> probeBucketVaultStatus() => probeGate.future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _WebConnSealSession implements S3NomiSession {
+  final ConnectionStatus connectStatus;
+  ConnectionConfig config = const ConnectionConfig(
+    endpoint: 'https://web.example.test',
+    tenant: 'web-tenant',
+    bucket: 'web-bucket',
+    accessKey: 'AKIA_WEB',
+    secretKey: 'SECRET_WEB',
+    passphrase: '',
+  );
+  bool hasKey = false;
+  VaultUnlockPosture posture = VaultUnlockPosture.ephemeralRamOnly;
+
+  _WebConnSealSession({
+    this.connectStatus = const ConnectionStatus(
+      isConnected: true,
+      message: 'ok',
+    ),
+  });
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  ConnectionConfig getConfig() => config;
+
+  @override
+  String currentBucket() => config.bucket;
+
+  @override
+  LocalServerInfo? getSpawnedServer() => null;
+
+  @override
+  bool hasVaultKey() => hasKey;
+
+  @override
+  bool isGatewaySessionActive() => hasKey;
+
+  @override
+  bool isOobRecoveryOnly() => false;
+
+  @override
+  bool isRecoveryKitBackupRequired() => false;
+
+  @override
+  VaultUnlockPosture getUnlockPosture() => posture;
+
+  @override
+  void setUnlockPosture({required VaultUnlockPosture posture}) {
+    this.posture = posture;
+  }
+
+  @override
+  ObjectPathEncryptionMode getObjectPathEncryptionMode() =>
+      ObjectPathEncryptionMode.encryptedSiv;
+
+  @override
+  void setObjectPathEncryptionMode({required ObjectPathEncryptionMode mode}) {}
+
+  @override
+  AppDesignSystem getDesignSystem() => AppDesignSystem.material;
+
+  @override
+  AppThemeMode getThemeMode() => AppThemeMode.system;
+
+  @override
+  AppColorPreset getColorPreset() => AppColorPreset.oceanBlue;
+
+  @override
+  AppScreenLayoutPreference getScreenLayoutPreference() =>
+      AppScreenLayoutPreference.auto;
+
+  @override
+  bool isFastMode() => false;
+
+  @override
+  bool allowEnterpriseOsRoots() => false;
+
+  @override
+  bool privacyProxyRead() => false;
+
+  @override
+  void updateConfig({required ConnectionConfig config}) {
+    this.config = config;
+  }
+
+  @override
+  Future<BucketVaultStatus> probeBucketVaultStatus() async =>
+      BucketVaultStatus.verifiedExistingVault;
+
+  @override
+  Future<U8Array32> warmVaultKey() async {
+    hasKey = true;
+    return U8Array32(Uint8List(32));
+  }
+
+  @override
+  Future<ConnectionStatus> verifyAndConnect() async {
+    hasKey = connectStatus.isConnected;
+    return connectStatus;
+  }
+
+  @override
+  Future<Uint8List> sealSessionToProfileBytes({
+    required String localPassphrase,
+    required bool allowLowEntropyTabletPin,
+    int? minSecurityEpoch,
+  }) async {
+    final buf = Uint8List(69);
+    buf.setRange(
+      0,
+      AppPersistenceService.sealedProfileMagic.length,
+      AppPersistenceService.sealedProfileMagic,
+    );
+    return buf;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _EphemeralClaimBusySession implements S3NomiSession {
+  final Completer<ConnectionStatus> verifyGate;
+  ConnectionConfig config = const ConnectionConfig(
+    endpoint: 'https://s3.example.test',
+    tenant: 'claim-tenant',
+    bucket: 'claim-bucket',
+    accessKey: 'AKIA_CLAIM',
+    secretKey: 'SECRET_CLAIM',
+    passphrase: '',
+  );
+
+  _EphemeralClaimBusySession({required this.verifyGate});
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  ConnectionConfig getConfig() => config;
+
+  @override
+  String currentBucket() => config.bucket;
+
+  @override
+  LocalServerInfo? getSpawnedServer() => null;
+
+  @override
+  bool hasVaultKey() => false;
+
+  @override
+  bool isRecoveryKitBackupRequired() => false;
+
+  @override
+  VaultUnlockPosture getUnlockPosture() => VaultUnlockPosture.ephemeralRamOnly;
+
+  @override
+  void setUnlockPosture({required VaultUnlockPosture posture}) {}
+
+  @override
+  ObjectPathEncryptionMode getObjectPathEncryptionMode() =>
+      ObjectPathEncryptionMode.encryptedSiv;
+
+  @override
+  void setObjectPathEncryptionMode({required ObjectPathEncryptionMode mode}) {}
+
+  @override
+  void updateConfig({required ConnectionConfig config}) {
+    this.config = config;
+  }
+
+  @override
+  Future<UnlockedProfileSummary?> tryImportClaimQrLumaFrame({
+    required List<int> luma,
+    required int width,
+    required int height,
+    required VaultUnlockPosture posture,
+  }) async => UnlockedProfileSummary(
+    endpoint: config.endpoint,
+    tenant: config.tenant,
+    bucket: config.bucket,
+    accessKey: config.accessKey,
+    pathMode: KeylessPathMode.siv,
+    posture: posture,
+    requiresRecoveryKitBackup: false,
+    requiresVaultPassphrase: false,
+    vaultFingerprint: 'fp-claim',
+    upgradedSecurityEpoch: false,
+    lowEntropyPinWarning: false,
+  );
+
+  @override
+  AppDesignSystem getDesignSystem() => AppDesignSystem.material;
+
+  @override
+  AppThemeMode getThemeMode() => AppThemeMode.system;
+
+  @override
+  AppColorPreset getColorPreset() => AppColorPreset.oceanBlue;
+
+  @override
+  AppScreenLayoutPreference getScreenLayoutPreference() =>
+      AppScreenLayoutPreference.auto;
+
+  @override
+  bool isFastMode() => false;
+
+  @override
+  bool allowEnterpriseOsRoots() => false;
+
+  @override
+  bool privacyProxyRead() => false;
+
+  @override
+  void stashQrScanRollbackCheckpoint() {}
+
+  @override
+  void restoreOrDiscardQrScanRollbackCheckpoint({required bool restore}) {}
+
+  @override
+  Future<ConnectionStatus> verifyAndConnect() => verifyGate.future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _UnlockedRollbackSession implements S3NomiSession {
+  final String priorKeyHex;
+  final Completer<void> decodeEntered = Completer<void>();
+  final Completer<void> decodeGate;
+  ConnectionConfig config = const ConnectionConfig(
+    endpoint: 'https://prior.example.test',
+    tenant: 'prior-tenant',
+    bucket: 'prior-bucket',
+    accessKey: 'AKIA_PRIOR',
+    secretKey: 'SECRET_PRIOR',
+    passphrase: '',
+  );
+  bool hasKey = true;
+  late String currentKeyHex = priorKeyHex;
+  ConnectionConfig? _stashedConfig;
+  bool? _stashedHasKey;
+  String? _stashedKeyHex;
+  int stashCalls = 0;
+  bool? lastCheckpointRestore;
+
+  _UnlockedRollbackSession({
+    required this.priorKeyHex,
+    required this.decodeGate,
+  });
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  ConnectionConfig getConfig() => config;
+
+  @override
+  String currentBucket() => config.bucket;
+
+  @override
+  LocalServerInfo? getSpawnedServer() => null;
+
+  @override
+  bool hasVaultKey() => hasKey;
+
+  @override
+  bool isRecoveryKitBackupRequired() => false;
+
+  @override
+  VaultUnlockPosture getUnlockPosture() => VaultUnlockPosture.ephemeralRamOnly;
+
+  @override
+  void setUnlockPosture({required VaultUnlockPosture posture}) {}
+
+  @override
+  ObjectPathEncryptionMode getObjectPathEncryptionMode() =>
+      ObjectPathEncryptionMode.encryptedSiv;
+
+  @override
+  void setObjectPathEncryptionMode({required ObjectPathEncryptionMode mode}) {}
+
+  @override
+  void stashQrScanRollbackCheckpoint() {
+    stashCalls++;
+    _stashedConfig = config;
+    _stashedHasKey = hasKey;
+    _stashedKeyHex = currentKeyHex;
+  }
+
+  @override
+  void restoreOrDiscardQrScanRollbackCheckpoint({required bool restore}) {
+    lastCheckpointRestore = restore;
+    if (restore && _stashedConfig != null) {
+      config = _stashedConfig!;
+      hasKey = _stashedHasKey ?? false;
+      currentKeyHex = _stashedKeyHex ?? '';
+    }
+    _stashedConfig = null;
+    _stashedHasKey = null;
+    _stashedKeyHex = null;
+  }
+
+  @override
+  void updateConfig({required ConnectionConfig config}) {
+    this.config = config;
+  }
+
+  @override
+  Future<UnlockedProfileSummary?> tryImportClaimQrLumaFrame({
+    required List<int> luma,
+    required int width,
+    required int height,
+    required VaultUnlockPosture posture,
+  }) async {
+    if (!decodeEntered.isCompleted) {
+      decodeEntered.complete();
+    }
+    await decodeGate.future;
+    // Simulate Rust overwriting config & vault key before cancellation check.
+    config = const ConnectionConfig(
+      endpoint: 'https://intruder.example.test',
+      tenant: 'intruder-tenant',
+      bucket: 'intruder-bucket',
+      accessKey: 'AKIA_INTRUDER',
+      secretKey: 'SECRET_INTRUDER',
+      passphrase: '',
+    );
+    hasKey = true;
+    currentKeyHex = List<String>.filled(64, 'b').join();
+    return UnlockedProfileSummary(
+      endpoint: config.endpoint,
+      tenant: config.tenant,
+      bucket: config.bucket,
+      accessKey: config.accessKey,
+      pathMode: KeylessPathMode.siv,
+      posture: posture,
+      requiresRecoveryKitBackup: false,
+      requiresVaultPassphrase: false,
+      vaultFingerprint: 'fp-intruder',
+      upgradedSecurityEpoch: false,
+      lowEntropyPinWarning: false,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

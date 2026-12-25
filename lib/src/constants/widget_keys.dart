@@ -148,6 +148,81 @@ abstract final class AppKeys {
   static const Key btnConfirmAndUnlockUploads = Key(
     'btn_confirm_and_unlock_uploads',
   );
+  static const Key bannerRecoveryKitPlaintextNotice = Key(
+    'banner_recovery_kit_plaintext_notice',
+  );
+  static const Key cardConnVaultPassphraseSetup = Key(
+    'card_conn_vault_passphrase_setup',
+  );
+  static const Key inputConnVaultPassphrase = Key(
+    'input_conn_vault_passphrase',
+  );
+  static const Key btnToggleConnVaultPassphraseVisibility = Key(
+    'btn_toggle_conn_vault_passphrase_visibility',
+  );
+  static const Key inputConnVaultConfirmPassphrase = Key(
+    'input_conn_vault_confirm_passphrase',
+  );
+  static const Key btnToggleConnVaultConfirmPassphraseVisibility = Key(
+    'btn_toggle_conn_vault_confirm_passphrase_visibility',
+  );
+  static const Key switchConnVaultLowEntropyPin = Key(
+    'switch_conn_vault_low_entropy_pin',
+  );
+  static const Key btnSubmitConnVaultPassphrase = Key(
+    'btn_submit_conn_vault_passphrase',
+  );
+  static const Key btnCancelConnVaultPassphrase = Key(
+    'btn_cancel_conn_vault_passphrase',
+  );
+  static const Key dialogConfirmWipeSealedLocalProfile = Key(
+    'dialog_confirm_wipe_sealed_local_profile',
+  );
+  static const Key btnCancelWipeSealedLocalProfile = Key(
+    'btn_cancel_wipe_sealed_local_profile',
+  );
+  static const Key btnConfirmWipeSealedLocalProfile = Key(
+    'btn_confirm_wipe_sealed_local_profile',
+  );
+  static const Key bannerSealedProfileWipeFeedback = Key(
+    'banner_sealed_profile_wipe_feedback',
+  );
+  static const Key btnDismissSealedProfileWipeFeedback = Key(
+    'btn_dismiss_sealed_profile_wipe_feedback',
+  );
+  static const Key dialogConfirmOfflineCiphertextMode = Key(
+    'dialog_confirm_offline_ciphertext_mode',
+  );
+  static const Key btnCancelOfflineCiphertextMode = Key(
+    'btn_cancel_offline_ciphertext_mode',
+  );
+  static const Key btnConfirmOfflineCiphertextMode = Key(
+    'btn_confirm_offline_ciphertext_mode',
+  );
+  static const Key panelAutodetectedOobRecovery = Key(
+    'panel_autodetected_oob_recovery',
+  );
+  static const Key badgeAutodetectedOobSummary = Key(
+    'badge_autodetected_oob_summary',
+  );
+  static const Key btnUseAutodetectedOobFiles = Key(
+    'btn_use_autodetected_oob_files',
+  );
+  static const Key btnSwitchToAdvancedOobRecovery = Key(
+    'btn_switch_to_advanced_oob_recovery',
+  );
+  static const Key btnBackToAutodetectedOobFiles = Key(
+    'btn_back_to_autodetected_oob_files',
+  );
+  static const Key inputAutodetectedOobPassphrase = Key(
+    'input_autodetected_oob_passphrase',
+  );
+  static const Key btnToggleAutodetectedOobPassphraseVisibility = Key(
+    'btn_toggle_autodetected_oob_passphrase_visibility',
+  );
+  static const Key inputAutodetectedOobTenant = Key(
+    'input_autodetected_oob_tenant',
+  );
 
   // ── Storage Explorer ───────────────────────────────────────────────────────
   static const Key focusStorageExplorer = Key('focus_storage_explorer');
@@ -938,4 +1013,25 @@ abstract final class AppKeys {
   static const Key btnShareablePrefAsk = Key('btn_shareable_pref_ask');
   static const Key btnShareablePrefAlways = Key('btn_shareable_pref_always');
   static const Key btnShareablePrefNever = Key('btn_shareable_pref_never');
+
+  // ConnVaultPassphraseSetupCard Save Profile / Ephemeral slider & active session view
+  static const Key switchConnVaultSaveProfile = Key(
+    'switch_conn_vault_save_profile',
+  );
+  static const Key dialogConfirmConnEphemeralMode = Key(
+    'dialog_confirm_conn_ephemeral_mode',
+  );
+  static const Key btnCancelConnEphemeralMode = Key(
+    'btn_cancel_conn_ephemeral_mode',
+  );
+  static const Key btnConfirmConnEphemeralMode = Key(
+    'btn_confirm_conn_ephemeral_mode',
+  );
+  static const Key btnExitOfflineRecoveryFromConnection = Key(
+    'btn_exit_offline_recovery_from_connection',
+  );
+  static const Key panelActiveVaultSession = Key('panel_active_vault_session');
+  static const Key panelUnlockSavedLocalProfile = Key(
+    'panel_unlock_saved_local_profile',
+  );
 }

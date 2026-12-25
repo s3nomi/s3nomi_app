@@ -180,16 +180,21 @@ impl fmt::Debug for SealedProfilePayload {
 }
 
 impl SealedProfilePayload {
-    /// Validates transport security, tenant, bucket, S3 credentials, and key consistency.
+    /// Validates transport security, tenant, bucket, S3 credentials (allowing all-empty offline
+    /// recovery profiles), and key consistency.
     pub fn validate(&self) -> Result<(), S3nomiError> {
-        if self.endpoint.trim() != self.endpoint
-            || self.endpoint.chars().any(has_forbidden_cred_char)
-        {
-            return Err(S3nomiError::invalid_endpoint(
-                "Endpoint cannot have leading/trailing whitespace or control characters",
-            ));
+        let has_any_s3_cfg =
+            !self.endpoint.is_empty() || !self.access_key.is_empty() || !self.secret_key.is_empty();
+        if has_any_s3_cfg {
+            if self.endpoint.trim() != self.endpoint
+                || self.endpoint.chars().any(has_forbidden_cred_char)
+            {
+                return Err(S3nomiError::invalid_endpoint(
+                    "Endpoint cannot have leading/trailing whitespace or control characters",
+                ));
+            }
+            ensure_endpoint_secure_transport(&self.endpoint)?;
         }
-        ensure_endpoint_secure_transport(&self.endpoint)?;
 
         if self.tenant.trim() != self.tenant {
             return Err(S3nomiError::invalid_tenant_name(
@@ -207,7 +212,9 @@ impl SealedProfilePayload {
             validate_bucket_name(&self.bucket)?;
         }
 
-        validate_s3_credential_pair(&self.access_key, &self.secret_key)?;
+        if has_any_s3_cfg {
+            validate_s3_credential_pair(&self.access_key, &self.secret_key)?;
+        }
 
         if ct_eq_bytes(&self.master_key, &[0u8; 32]) {
             return Err(S3nomiError::missing_vault_key(

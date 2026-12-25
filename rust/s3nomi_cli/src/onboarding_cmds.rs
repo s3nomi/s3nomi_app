@@ -1,5 +1,6 @@
 use crate::auth::{
-    ensure_safe_non_symlink_dir, load_recovery_kit_file, resolve_local_profile_passphrase,
+    ensure_safe_non_symlink_dir, has_explicit_local_profile_passphrase, load_recovery_kit_file,
+    resolve_local_profile_passphrase, resolve_vault_passphrase,
     write_atomic_private_file_with_overwrite, CliStateStore, ResolvedCliConfig,
 };
 use crate::cli::GlobalArgs;
@@ -236,6 +237,48 @@ fn finalize_claimed_session(
         };
     }
 
+    let mut fallback_vault_passphrase: Option<Zeroizing<String>> = None;
+    if summary.requires_vault_passphrase {
+        if export_complete_kit.is_some() {
+            return Err(S3nomiError::missing_vault_key(
+                "Setup kits/tokens (\"m\": \"conn\") use a Vault Passphrase rather than a baked-in keyless vault key (vk), so --export-complete-kit is unavailable; provide a Vault Passphrase and use --seal-profile <PATH> to save an encrypted .s3nomi-profile.v3 instead",
+            ));
+        }
+        let vp = resolve_vault_passphrase(args, "Vault Passphrase: ")?;
+        let mut cfg = session.get_config();
+        cfg.passphrase = vp.to_string();
+        session.update_config(cfg);
+        let derived_mk = Zeroizing::new(session.derive_vault_key()?);
+        summary.vault_fingerprint =
+            rust_lib_s3nomi_app::local_profile::compute_vault_fingerprint(&derived_mk);
+        summary.requires_vault_passphrase = false;
+        fallback_vault_passphrase = Some(vp);
+    }
+
+    let seal_profile_passphrase = if seal_profile.is_some() {
+        let lp = if let Some(vp) = fallback_vault_passphrase {
+            if has_explicit_local_profile_passphrase(args) {
+                resolve_local_profile_passphrase(
+                    args,
+                    None,
+                    "New Local Profile Unlock Passphrase: ",
+                )?
+            } else {
+                vp
+            }
+        } else {
+            resolve_local_profile_passphrase(args, None, "New Local Profile Unlock Passphrase: ")?
+        };
+        // Validate profile passphrase strength BEFORE mutating remote vault state (canary init).
+        let low_warn = rust_lib_s3nomi_app::api::client::validate_local_unlock_passphrase(
+            lp.to_string(),
+            allow_low_entropy_pin,
+        )?;
+        Some((lp, low_warn))
+    } else {
+        None
+    };
+
     let exported_kit_path = if let Some(kit_out) = export_complete_kit {
         let bundle = session.export_complete_recovery_kit_bundle()?;
         let written =
@@ -251,7 +294,7 @@ fn finalize_claimed_session(
         session.verify_and_connect()?;
         if session.is_recovery_kit_backup_required() {
             eprintln!(
-                "NOTE: Complete Recovery Kit backup is still pending for this 'conn' setup kit; re-run with --export-complete-kit <PATH> to unlock uploads and initialize .s3nomi-vault-canary.v3."
+                "NOTE: Complete Recovery Kit backup is still pending; re-run with --export-complete-kit <PATH> to unlock uploads and initialize .s3nomi-vault-canary.v3."
             );
             false
         } else if session.current_bucket().trim().is_empty() {
@@ -266,9 +309,9 @@ fn finalize_claimed_session(
         false
     };
 
-    let sealed_profile_path = if let Some(profile_out) = seal_profile {
-        let lp =
-            resolve_local_profile_passphrase(args, None, "New Local Profile Unlock Passphrase: ")?;
+    let sealed_profile_path = if let (Some(profile_out), Some((lp, low_warn))) =
+        (seal_profile, seal_profile_passphrase)
+    {
         let min_epoch = state.profile_min_security_epoch();
         let sealed_bytes = Zeroizing::new(session.seal_session_to_profile_bytes(
             lp.to_string(),
@@ -281,11 +324,6 @@ fn finalize_claimed_session(
             &summary.tenant,
             COMPILED_SECURITY_EPOCH,
         )?;
-        let low_warn = rust_lib_s3nomi_app::api::client::validate_local_unlock_passphrase(
-            lp.to_string(),
-            allow_low_entropy_pin,
-        )
-        .unwrap_or(false);
         summary.low_entropy_pin_warning |= low_warn;
         Some(written)
     } else {

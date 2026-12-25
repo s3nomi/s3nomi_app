@@ -31,8 +31,10 @@ class ConnectionView extends StatefulWidget {
   final S3NomiSession session;
   final VoidCallback onConnected;
   final VoidCallback? onOfflineRecoveryMounted;
+  final VoidCallback? onExitOfflineRecovery;
   final VoidCallback? onVaultLocked;
   final int securityRevision;
+  final bool isShellSessionAuthenticated;
   final bool? enableDevServerOverride;
   final bool? initialAdvancedManualExpanded;
   final ConnectionTab? initialTab;
@@ -113,8 +115,10 @@ class ConnectionView extends StatefulWidget {
     required this.session,
     required this.onConnected,
     this.onOfflineRecoveryMounted,
+    this.onExitOfflineRecovery,
     this.onVaultLocked,
     this.securityRevision = 0,
+    this.isShellSessionAuthenticated = false,
     this.enableDevServerOverride,
     this.initialAdvancedManualExpanded,
     this.initialTab,
@@ -219,6 +223,24 @@ class _ConnectionViewState extends State<ConnectionView> {
             isMounted: () => mounted,
             announce: _announceIfMounted,
             onConnected: widget.onConnected,
+          ),
+        );
+      }
+    } else if (lower.startsWith('s3nomi://guardian/')) {
+      final consumed = DeepLinkBridge.instance.consumePendingUri();
+      if (consumed != null) {
+        setState(() {
+          _selectedTab = ConnectionTab.recovery;
+        });
+        unawaited(
+          _auth.stageGuardianShareText(
+            rawShareText: consumed,
+            resolveL10n: () => context.l10n,
+            isMounted: () => mounted,
+            announce: _announceIfMounted,
+            onConnected: widget.onConnected,
+            onOfflineRecoveryMounted:
+                widget.onOfflineRecoveryMounted ?? widget.onConnected,
           ),
         );
       }
@@ -1161,15 +1183,6 @@ class _ConnectionViewState extends State<ConnectionView> {
                   const SizedBox(height: 8),
                   _buildPqMarginBadge(strengthCtx, l10n, style, rawPassphrase),
                 ],
-                const SizedBox(height: 6),
-                Text(
-                  l10n.zeroKnowledgeNotice,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontStyle: FontStyle.italic,
-                    color: mutedText,
-                  ),
-                ),
               ],
             );
           },
@@ -1447,6 +1460,79 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
+  static bool _safeIsGatewaySessionActive(S3NomiSession s) {
+    if (s.isDisposed) return false;
+    try {
+      return s.isGatewaySessionActive();
+    } on NoSuchMethodError {
+      return false;
+    }
+  }
+
+  static bool _safeIsOobRecoveryOnly(S3NomiSession s) {
+    if (s.isDisposed) return false;
+    try {
+      return s.isOobRecoveryOnly();
+    } on NoSuchMethodError {
+      return false;
+    }
+  }
+
+  Widget _buildKeychainPersistenceCard({
+    required BuildContext context,
+    required bool isActiveSession,
+    required bool isManifestRecoveryActive,
+  }) {
+    return KeychainPersistenceCard(
+      session: widget.session,
+      unlockPosture: _auth.unlockPosture,
+      isActiveSession: isActiveSession,
+      isManifestRecoveryActive: isManifestRecoveryActive,
+      allowLowEntropyTabletPin: _auth.allowLowEntropyTabletPin,
+      lowEntropyPinWarningActive: _auth.lowEntropyPinWarningActive,
+      webSealedProfileConsent: _auth.webSealedProfileConsent,
+      hasSavedSealedProfile: _auth.hasSavedSealedProfile,
+      sealedProfileWipeMessage: _auth.sealedProfileWipeMessage,
+      sealedProfileWipeSucceeded: _auth.sealedProfileWipeSucceeded,
+      onDismissSealedProfileWipeFeedback: _auth.clearSealedProfileWipeFeedback,
+      isBusy: _auth.isBusy,
+      hasPassphraseTextListenable: _auth.hasPassphraseTextListenable,
+      hasCredentialTextListenable: _auth.hasCredentialTextListenable,
+      canSaveSealedProfileListenable: _auth.canSaveSealedProfileListenable,
+      onUnlockPostureChanged: _auth.setUnlockPosture,
+      onAllowLowEntropyTabletPinChanged: _auth.setAllowLowEntropyTabletPin,
+      onWebSealedProfileConsentChanged: (consented) =>
+          unawaited(_auth.setWebSealedProfileConsent(consented)),
+      onJumpToImportKit: () =>
+          _onboardingOptionNotifier.value = KeylessOnboardingOption.importKit,
+      onJumpToRecovery: () => _selectTab(ConnectionTab.recovery),
+      onExitOfflineRecovery: widget.onExitOfflineRecovery,
+      onUnlockSealedProfile: (localPassphrase) =>
+          _auth.unlockSealedLocalProfile(
+            localPassphrase: localPassphrase,
+            resolveL10n: () => context.l10n,
+            isMounted: () => mounted,
+            announce: _announceIfMounted,
+            onConnected: widget.onConnected,
+          ),
+      onSealAndSaveLocalProfile: (localPassphrase) =>
+          _auth.sealAndSaveLocalProfile(
+            localPassphrase: localPassphrase,
+            resolveL10n: () => context.l10n,
+            isMounted: () => mounted,
+            announce: _announceIfMounted,
+          ),
+      onWipeSealedLocalProfile: () => _auth.wipeSealedLocalProfile(
+        resolveL10n: () => context.l10n,
+        announce: _announceIfMounted,
+      ),
+      onLockVault: () =>
+          _auth.lockVault(context, onVaultLocked: widget.onVaultLocked),
+      onForgetCredentials: () =>
+          _auth.forgetCredentials(context, onVaultLocked: widget.onVaultLocked),
+    );
+  }
+
   Widget _buildSignInTab({
     required BuildContext context,
     required AppLocalizations l10n,
@@ -1454,133 +1540,133 @@ class _ConnectionViewState extends State<ConnectionView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        KeylessOnboardingCard(
-          session: widget.session,
-          isBusy: _auth.isBusy,
-          isStartingPairing: _auth.isStartingPairing,
-          isPollingPairing: _auth.isPollingPairing,
-          activePairingInfo: _auth.activePairingInfo,
-          pairingRemainingSeconds: _auth.pairingRemainingSeconds,
-          clipboardScrubbedNoticeVisible: _auth.clipboardScrubbedNoticeVisible,
-          onImportClaimQr: (rawQrInput) => _auth.importOnboardingClaimQr(
-            rawQrInput: rawQrInput,
-            resolveL10n: () => context.l10n,
-            isMounted: () => mounted,
-            announce: _announceIfMounted,
-            onConnected: widget.onConnected,
+        if (_auth.awaitingConnVaultPassphrase)
+          ConnVaultPassphraseSetupCard(
+            session: widget.session,
+            bucket: _auth.connImportedBucket,
+            endpoint: _auth.connImportedEndpoint,
+            unlockPosture: _auth.unlockPosture,
+            allowLowEntropyTabletPin: _auth.allowLowEntropyTabletPin,
+            saveProfile: _auth.connSaveProfile,
+            isProbing: _auth.isProbingConnVaultStatus,
+            probeStatus: _auth.connVaultProbeStatus,
+            probeFailed: _auth.connVaultProbeFailed,
+            isBusy: _auth.isBusy,
+            onAllowLowEntropyTabletPinChanged:
+                _auth.setAllowLowEntropyTabletPin,
+            onSaveProfileChanged: _auth.setConnSaveProfile,
+            onSubmit: (passphrase, confirmPassphrase) =>
+                _auth.submitConnVaultPassphraseSetup(
+                  passphrase: passphrase,
+                  confirmPassphrase: confirmPassphrase,
+                  resolveL10n: () => context.l10n,
+                  isMounted: () => mounted,
+                  announce: _announceIfMounted,
+                  onConnected: widget.onConnected,
+                ),
+            onCancel: _auth.cancelConnVaultPassphraseSetup,
+          )
+        else ...[
+          KeylessOnboardingCard(
+            session: widget.session,
+            isBusy: _auth.isBusy,
+            isStartingPairing: _auth.isStartingPairing,
+            isPollingPairing: _auth.isPollingPairing,
+            activePairingInfo: _auth.activePairingInfo,
+            pairingRemainingSeconds: _auth.pairingRemainingSeconds,
+            clipboardScrubbedNoticeVisible:
+                _auth.clipboardScrubbedNoticeVisible,
+            onImportClaimQr: (rawQrInput) => _auth.importOnboardingClaimQr(
+              rawQrInput: rawQrInput,
+              resolveL10n: () => context.l10n,
+              isMounted: () => mounted,
+              announce: _announceIfMounted,
+              onConnected: widget.onConnected,
+            ),
+            onImportClaimQrLumaFrame: (frame) =>
+                _auth.importOnboardingClaimQrLumaFrame(
+                  frame: frame,
+                  resolveL10n: () => context.l10n,
+                  isMounted: () => mounted,
+                  announce: _announceIfMounted,
+                  onConnected: widget.onConnected,
+                ),
+            onTryImportClaimQrLumaFrame: (frame, {isCancelled}) =>
+                _auth.tryImportOnboardingClaimQrLumaFrame(
+                  frame: frame,
+                  resolveL10n: () => context.l10n,
+                  isMounted: () => mounted,
+                  announce: _announceIfMounted,
+                  onConnected: widget.onConnected,
+                  isCancelled: isCancelled,
+                ),
+            onImportKitPath: (kitPath) => _auth.importOnboardingKitPath(
+              kitPath: kitPath,
+              resolveL10n: () => context.l10n,
+              isMounted: () => mounted,
+              announce: _announceIfMounted,
+              onConnected: widget.onConnected,
+            ),
+            onImportKitBytes: (kitBytes) => _auth.importOnboardingKitFileBytes(
+              kitBytes: kitBytes,
+              resolveL10n: () => context.l10n,
+              isMounted: () => mounted,
+              announce: _announceIfMounted,
+              onConnected: widget.onConnected,
+            ),
+            onPasteSetupTokenBytes: (tokenBytes) =>
+                _auth.importOnboardingPastedTokenBytes(
+                  kitBytes: tokenBytes,
+                  resolveL10n: () => context.l10n,
+                  isMounted: () => mounted,
+                  announce: _announceIfMounted,
+                  onConnected: widget.onConnected,
+                ),
+            onImportGuardianClaimBytes: (claimBytes) =>
+                _auth.importGuardianClaimBytes(
+                  claimBytes: claimBytes,
+                  resolveL10n: () => context.l10n,
+                  isMounted: () => mounted,
+                  announce: _announceIfMounted,
+                  onConnected: widget.onConnected,
+                ),
+            onUnlockWithBip39: (phrase) => _auth.unlockWithBip39(
+              bip39Phrase: phrase,
+              resolveL10n: () => context.l10n,
+              isMounted: () => mounted,
+              announce: _announceIfMounted,
+              onConnected: widget.onConnected,
+            ),
+            onStartPairingSession: (siteOrigin) =>
+                _auth.startPairingCodeSession(
+                  siteOrigin: siteOrigin,
+                  resolveL10n: () => context.l10n,
+                  isMounted: () => mounted,
+                  announce: _announceIfMounted,
+                  onConnected: widget.onConnected,
+                ),
+            onPollPairingNow: () => _auth.pollPairingSlotNow(
+              resolveL10n: () => context.l10n,
+              isMounted: () => mounted,
+              announce: _announceIfMounted,
+              onConnected: widget.onConnected,
+            ),
+            onCancelPairingSession: () => _auth.cancelPairingCodeSession(
+              resolveL10n: () => context.l10n,
+              announce: _announceIfMounted,
+            ),
+            onClipboardScrubbed: _auth.markClipboardScrubbedNotice,
+            onLocalError: (msg) =>
+                _auth.reportPostureError(msg, _announceIfMounted),
+            optionNotifier: _onboardingOptionNotifier,
           ),
-          onImportClaimQrLumaFrame: (frame) =>
-              _auth.importOnboardingClaimQrLumaFrame(
-                frame: frame,
-                resolveL10n: () => context.l10n,
-                isMounted: () => mounted,
-                announce: _announceIfMounted,
-                onConnected: widget.onConnected,
-              ),
-          onImportKitPath: (kitPath) => _auth.importOnboardingKitPath(
-            kitPath: kitPath,
-            resolveL10n: () => context.l10n,
-            isMounted: () => mounted,
-            announce: _announceIfMounted,
-            onConnected: widget.onConnected,
+          const SizedBox(height: 16),
+          _buildKeychainPersistenceCard(
+            context: context,
+            isActiveSession: false,
+            isManifestRecoveryActive: false,
           ),
-          onImportKitBytes: (kitBytes) => _auth.importOnboardingKitFileBytes(
-            kitBytes: kitBytes,
-            resolveL10n: () => context.l10n,
-            isMounted: () => mounted,
-            announce: _announceIfMounted,
-            onConnected: widget.onConnected,
-          ),
-          onPasteSetupTokenBytes: (tokenBytes) =>
-              _auth.importOnboardingPastedTokenBytes(
-                kitBytes: tokenBytes,
-                resolveL10n: () => context.l10n,
-                isMounted: () => mounted,
-                announce: _announceIfMounted,
-                onConnected: widget.onConnected,
-              ),
-          onImportGuardianClaimBytes: (claimBytes) =>
-              _auth.importGuardianClaimBytes(
-                claimBytes: claimBytes,
-                resolveL10n: () => context.l10n,
-                isMounted: () => mounted,
-                announce: _announceIfMounted,
-                onConnected: widget.onConnected,
-              ),
-          onUnlockWithBip39: (phrase) => _auth.unlockWithBip39(
-            bip39Phrase: phrase,
-            resolveL10n: () => context.l10n,
-            isMounted: () => mounted,
-            announce: _announceIfMounted,
-            onConnected: widget.onConnected,
-          ),
-          onStartPairingSession: (siteOrigin) => _auth.startPairingCodeSession(
-            siteOrigin: siteOrigin,
-            resolveL10n: () => context.l10n,
-            isMounted: () => mounted,
-            announce: _announceIfMounted,
-            onConnected: widget.onConnected,
-          ),
-          onPollPairingNow: () => _auth.pollPairingSlotNow(
-            resolveL10n: () => context.l10n,
-            isMounted: () => mounted,
-            announce: _announceIfMounted,
-            onConnected: widget.onConnected,
-          ),
-          onCancelPairingSession: () => _auth.cancelPairingCodeSession(
-            resolveL10n: () => context.l10n,
-            announce: _announceIfMounted,
-          ),
-          onClipboardScrubbed: _auth.markClipboardScrubbedNotice,
-          onLocalError: (msg) =>
-              _auth.reportPostureError(msg, _announceIfMounted),
-          optionNotifier: _onboardingOptionNotifier,
-        ),
-        const SizedBox(height: 16),
-        KeychainPersistenceCard(
-          session: widget.session,
-          unlockPosture: _auth.unlockPosture,
-          allowLowEntropyTabletPin: _auth.allowLowEntropyTabletPin,
-          lowEntropyPinWarningActive: _auth.lowEntropyPinWarningActive,
-          webSealedProfileConsent: _auth.webSealedProfileConsent,
-          hasSavedSealedProfile: _auth.hasSavedSealedProfile,
-          isBusy: _auth.isBusy,
-          hasPassphraseTextListenable: _auth.hasPassphraseTextListenable,
-          hasCredentialTextListenable: _auth.hasCredentialTextListenable,
-          canSaveSealedProfileListenable: _auth.canSaveSealedProfileListenable,
-          onUnlockPostureChanged: _auth.setUnlockPosture,
-          onAllowLowEntropyTabletPinChanged: _auth.setAllowLowEntropyTabletPin,
-          onWebSealedProfileConsentChanged: (consented) =>
-              unawaited(_auth.setWebSealedProfileConsent(consented)),
-          onJumpToImportKit: () => _onboardingOptionNotifier.value =
-              KeylessOnboardingOption.importKit,
-          onJumpToRecovery: () => _selectTab(ConnectionTab.recovery),
-          onUnlockSealedProfile: (localPassphrase) =>
-              _auth.unlockSealedLocalProfile(
-                localPassphrase: localPassphrase,
-                resolveL10n: () => context.l10n,
-                isMounted: () => mounted,
-                announce: _announceIfMounted,
-                onConnected: widget.onConnected,
-              ),
-          onSealAndSaveLocalProfile: (localPassphrase) =>
-              _auth.sealAndSaveLocalProfile(
-                localPassphrase: localPassphrase,
-                resolveL10n: () => context.l10n,
-                isMounted: () => mounted,
-                announce: _announceIfMounted,
-              ),
-          onWipeSealedLocalProfile: () => _auth.wipeSealedLocalProfile(
-            resolveL10n: () => context.l10n,
-            announce: _announceIfMounted,
-          ),
-          onLockVault: () =>
-              _auth.lockVault(context, onVaultLocked: widget.onVaultLocked),
-          onForgetCredentials: () => _auth.forgetCredentials(
-            context,
-            onVaultLocked: widget.onVaultLocked,
-          ),
-        ),
+        ],
       ],
     );
   }
@@ -1913,6 +1999,7 @@ class _ConnectionViewState extends State<ConnectionView> {
         OfflineOobRecoveryCard(
           session: widget.session,
           isBusy: _auth.isBusy,
+          hasSavedSealedProfile: _auth.hasSavedSealedProfile,
           onRecoveryMounted:
               widget.onOfflineRecoveryMounted ?? widget.onConnected,
         ),
@@ -2087,41 +2174,74 @@ class _ConnectionViewState extends State<ConnectionView> {
                     ],
                     _buildStatusBanner(context, l10n),
                     const SizedBox(height: 20),
-                    _buildConnectionTabBar(
-                      context: context,
-                      l10n: l10n,
-                      style: style,
-                    ),
-                    const SizedBox(height: 16),
-                    KeyedSubtree(
-                      key: AppKeys.connectionTabContent(_selectedTab),
-                      child: switch (_selectedTab) {
-                        ConnectionTab.signIn => _buildSignInTab(
-                          context: context,
-                          l10n: l10n,
-                        ),
-                        ConnectionTab.advanced => _buildAdvancedTab(
-                          context: context,
-                          l10n: l10n,
-                          style: style,
-                          useFluent: useFluent,
-                        ),
-                        ConnectionTab.recovery => _buildRecoveryTab(
-                          context: context,
-                          l10n: l10n,
-                          style: style,
-                          useFluent: useFluent,
-                        ),
-                        ConnectionTab.sharedLink =>
-                          (kIsWeb ||
-                                  (!widget.session.isSharesEligible() &&
-                                      _pendingShareDeepLink == null))
-                              ? const SizedBox.shrink()
-                              : OpenSharedLinkCard(
-                                  session: widget.session,
-                                  isBusy: _auth.isBusy,
-                                  initialShareLink: _pendingShareDeepLink,
+                    Builder(
+                      builder: (context) {
+                        final isAuthenticatedGatewaySession =
+                            (widget.isShellSessionAuthenticated ||
+                                _auth.hasAuthenticatedGatewaySession) &&
+                            _safeIsGatewaySessionActive(widget.session);
+                        final isManifestRecoveryLoggedIn =
+                            _safeIsOobRecoveryOnly(widget.session);
+                        final hasBlockingPostUnlockGate =
+                            _auth.awaitingRecoveryKitBackup ||
+                            _auth.awaitingInitialProfileSeal ||
+                            _auth.resealProfileAfterRotationRecommended ||
+                            _auth.awaitingConnVaultPassphrase;
+                        final showActiveLoggedInVaultView =
+                            (isAuthenticatedGatewaySession ||
+                                isManifestRecoveryLoggedIn) &&
+                            !hasBlockingPostUnlockGate;
+                        if (showActiveLoggedInVaultView) {
+                          return _buildKeychainPersistenceCard(
+                            context: context,
+                            isActiveSession: true,
+                            isManifestRecoveryActive:
+                                isManifestRecoveryLoggedIn,
+                          );
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildConnectionTabBar(
+                              context: context,
+                              l10n: l10n,
+                              style: style,
+                            ),
+                            const SizedBox(height: 16),
+                            KeyedSubtree(
+                              key: AppKeys.connectionTabContent(_selectedTab),
+                              child: switch (_selectedTab) {
+                                ConnectionTab.signIn => _buildSignInTab(
+                                  context: context,
+                                  l10n: l10n,
                                 ),
+                                ConnectionTab.advanced => _buildAdvancedTab(
+                                  context: context,
+                                  l10n: l10n,
+                                  style: style,
+                                  useFluent: useFluent,
+                                ),
+                                ConnectionTab.recovery => _buildRecoveryTab(
+                                  context: context,
+                                  l10n: l10n,
+                                  style: style,
+                                  useFluent: useFluent,
+                                ),
+                                ConnectionTab.sharedLink =>
+                                  (kIsWeb ||
+                                          (!widget.session.isSharesEligible() &&
+                                              _pendingShareDeepLink == null))
+                                      ? const SizedBox.shrink()
+                                      : OpenSharedLinkCard(
+                                          session: widget.session,
+                                          isBusy: _auth.isBusy,
+                                          initialShareLink:
+                                              _pendingShareDeepLink,
+                                        ),
+                              },
+                            ),
+                          ],
+                        );
                       },
                     ),
                   ],

@@ -28,6 +28,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   String selectedBucket = '';
   int connectionRevision = 0;
   int explorerRevision = 0;
+  bool isShellSessionAuthenticated = false;
   ObjectMetadata? inspectingItem;
   bool _isDeletingBucket = false;
 
@@ -65,6 +66,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   void handleOfflineOobRecoveryMounted() {
     if (!mounted) return;
     setState(() {
+      isShellSessionAuthenticated = true;
       inspectingItem = null;
       selectedBucket = shellSession.currentBucket();
       explorerRevision++;
@@ -77,6 +79,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     scrubPlatformOobWebCaches();
     var needsPersistenceHydration = false;
     if (!shellSession.isDisposed) {
+      AppPersistenceService.clearGatewaySessionAuthenticated(shellSession);
       shellSession.exitOfflineManifestRecovery();
       needsPersistenceHydration = shellSession
           .getConfig()
@@ -85,6 +88,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           .isEmpty;
     }
     setState(() {
+      isShellSessionAuthenticated = false;
       inspectingItem = null;
       selectedBucket = shellSession.isDisposed
           ? ''
@@ -122,10 +126,12 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   void handleShellVaultLocked() {
     if (!mounted) return;
     scrubPlatformOobWebCaches();
+    AppPersistenceService.clearGatewaySessionAuthenticated(shellSession);
     final needsPersistenceHydration =
         !shellSession.isDisposed &&
         shellSession.getConfig().endpoint.trim().isEmpty;
     setState(() {
+      isShellSessionAuthenticated = false;
       inspectingItem = null;
       selectedBucket = shellSession.isDisposed
           ? ''
@@ -163,16 +169,27 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
         : (buckets.contains(current) ? current : buckets.first);
   }
 
+  bool _isSessionAuthenticatedForShell(S3NomiSession session) {
+    if (session.isDisposed) return false;
+    return session.isOobRecoveryOnly() ||
+        (AppPersistenceService.isGatewaySessionAuthenticated(session) &&
+            session.isGatewaySessionActive());
+  }
+
   @override
   void initState() {
     super.initState();
     selectedBucket = shellSession.currentBucket();
+    isShellSessionAuthenticated = _isSessionAuthenticatedForShell(shellSession);
   }
 
   void syncShellSessionOnUpdate(S3NomiSession oldSession) {
     final sessionChanged = !identical(oldSession, shellSession);
     if (sessionChanged) {
       connectionRevision++;
+      isShellSessionAuthenticated = _isSessionAuthenticatedForShell(
+        shellSession,
+      );
     }
     if (sessionChanged ||
         !shellSession.listBuckets().contains(selectedBucket)) {
@@ -242,10 +259,14 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
         ConnectionView(
           session: shellSession,
           securityRevision: connectionRevision,
+          isShellSessionAuthenticated: isShellSessionAuthenticated,
           onVaultLocked: handleShellVaultLocked,
           onOfflineRecoveryMounted: handleOfflineOobRecoveryMounted,
+          onExitOfflineRecovery: handleExitOfflineOobRecovery,
           onConnected: () {
+            AppPersistenceService.markGatewaySessionAuthenticated(shellSession);
             setState(() {
+              isShellSessionAuthenticated = true;
               inspectingItem = null;
               selectedBucket = shellSession.currentBucket();
               connectionRevision++;

@@ -6,8 +6,8 @@ use crate::errors::S3nomiError;
 use crate::guardian_recovery::qr_sheet::{
     append_qr_svg_path_runs, build_qr_function_skeleton, build_rs_generator_poly_0x11d,
     compute_rs_ecc_block, escape_xml_text, finalize_qr_matrix_from_data_codewords, mask_bit,
-    pad_qr_data_codewords, qr_alphanumeric_index, BitWriter, QR_ALPHANUMERIC_ALPHABET,
-    QR_ECC_M_SPECS, QR_QUIET_ZONE_MODULES,
+    pad_qr_data_codewords, qr_alphanumeric_index, qr_gf256_mul_0x11d, BitWriter,
+    QR_ALPHANUMERIC_ALPHABET, QR_ECC_M_SPECS, QR_QUIET_ZONE_MODULES,
 };
 use crate::guardian_recovery::{
     decode_guardian_share_input, encode_qr_alphanumeric_m, QrCodeMatrix,
@@ -187,9 +187,248 @@ impl<'a> BitReader<'a> {
     }
 }
 
+const MAX_FUNCTION_MODULE_MISMATCH_PCT: usize = 12;
+
+fn build_gf256_tables_0x11d() -> ([u8; 256], [u8; 256]) {
+    let mut exp = [0u8; 256];
+    let mut log = [0u8; 256];
+    let mut x = 1u8;
+    for (i, slot) in exp.iter_mut().enumerate().take(255) {
+        *slot = x;
+        log[usize::from(x)] = i as u8;
+        x = qr_gf256_mul_0x11d(x, 2);
+    }
+    exp[255] = exp[0];
+    (exp, log)
+}
+
+#[inline]
+fn gf256_div_0x11d(a: u8, b: u8, exp: &[u8; 256], log: &[u8; 256]) -> Result<u8, S3nomiError> {
+    if b == 0 {
+        return Err(S3nomiError::internal(
+            "QR Reed-Solomon division by zero in GF(2^8)",
+        ));
+    }
+    if a == 0 {
+        return Ok(0);
+    }
+    let idx = (usize::from(log[usize::from(a)]) + 255 - usize::from(log[usize::from(b)])) % 255;
+    Ok(exp[idx])
+}
+
+#[inline]
+fn gf256_eval_low_to_high(poly: &[u8], x: u8) -> u8 {
+    let mut acc = 0u8;
+    for &coeff in poly.iter().rev() {
+        acc = qr_gf256_mul_0x11d(acc, x) ^ coeff;
+    }
+    acc
+}
+
+/// Pure-Rust ISO/IEC 18004 `GF(2^8)[0x11D]` Reed-Solomon block decoder using
+/// syndromes -> Berlekamp-Massey -> Chien search -> Forney magnitudes (`fcr = 0`),
+/// re-verifying that every syndrome is zero after correction.
+///
+/// All intermediate codeword and polynomial buffers are wrapped in `Zeroizing`.
+fn decode_rs_block_0x11d(
+    data: &mut [u8],
+    ecc: &mut [u8],
+    gen_poly: &[u8],
+) -> Result<usize, S3nomiError> {
+    let n_ecc = ecc.len();
+    if n_ecc == 0 || n_ecc != gen_poly.len() {
+        return Err(S3nomiError::internal(
+            "QR Reed-Solomon block ECC length mismatch",
+        ));
+    }
+    let data_len = data.len();
+    let total_len = data_len
+        .checked_add(n_ecc)
+        .ok_or_else(|| S3nomiError::internal("QR Reed-Solomon codeword length overflow"))?;
+    if total_len > 255 {
+        return Err(S3nomiError::internal(
+            "QR Reed-Solomon codeword exceeds GF(2^8) block length 255",
+        ));
+    }
+
+    let (exp, log) = build_gf256_tables_0x11d();
+    let mut cw = Zeroizing::new(Vec::with_capacity(total_len));
+    cw.extend_from_slice(data);
+    cw.extend_from_slice(ecc);
+
+    // 1. Syndromes S_j = R(alpha^j) for j = 0..n_ecc.
+    let mut syndromes = Zeroizing::new(vec![0u8; n_ecc]);
+    let mut has_error = false;
+    for (j, syn) in syndromes.iter_mut().enumerate() {
+        let root = exp[j % 255];
+        let mut acc = 0u8;
+        for &byte in cw.iter() {
+            acc = qr_gf256_mul_0x11d(acc, root) ^ byte;
+        }
+        *syn = acc;
+        if acc != 0 {
+            has_error = true;
+        }
+    }
+    if !has_error {
+        return Ok(0);
+    }
+
+    // 2. Berlekamp-Massey for error locator polynomial Lambda(x) = 1 + sum_{i=1..L} Lambda_i x^i.
+    let mut c = Zeroizing::new(vec![1u8]);
+    let mut b = Zeroizing::new(vec![1u8]);
+    let mut l = 0usize;
+    let mut m = 1usize;
+    let mut bb = 1u8;
+
+    for n in 0..n_ecc {
+        let mut d = syndromes[n];
+        for i in 1..=l {
+            if i < c.len() {
+                d ^= qr_gf256_mul_0x11d(c[i], syndromes[n - i]);
+            }
+        }
+        if d == 0 {
+            m += 1;
+        } else {
+            let t = Zeroizing::new(c.to_vec());
+            let coef = gf256_div_0x11d(d, bb, &exp, &log)?;
+            let needed = b.len() + m;
+            if c.len() < needed {
+                c.resize(needed, 0);
+            }
+            for (i, &bi) in b.iter().enumerate() {
+                c[i + m] ^= qr_gf256_mul_0x11d(coef, bi);
+            }
+            if 2 * l <= n {
+                l = n + 1 - l;
+                b = t;
+                bb = d;
+                m = 1;
+            } else {
+                m += 1;
+            }
+        }
+    }
+
+    while c.len() > 1 && c.last() == Some(&0) {
+        c.pop();
+    }
+    let lambda_deg = c.len().saturating_sub(1);
+    if l == 0 || l > n_ecc / 2 || lambda_deg != l {
+        return Err(S3nomiError::internal(
+            "QR Reed-Solomon uncorrectable error count",
+        ));
+    }
+
+    // 3. Error evaluator polynomial Omega(x) = S(x) * Lambda(x) mod x^{n_ecc}.
+    let mut omega = Zeroizing::new(vec![0u8; n_ecc]);
+    for (i, &si) in syndromes.iter().enumerate() {
+        for (j, &lj) in c.iter().enumerate() {
+            if i + j < n_ecc {
+                omega[i + j] ^= qr_gf256_mul_0x11d(si, lj);
+            }
+        }
+    }
+
+    // Formal derivative Lambda'(x) in GF(2^8): odd-degree terms shifted down by 1.
+    let mut lambda_deriv = Zeroizing::new(vec![0u8; l]);
+    for i in (1..c.len()).step_by(2) {
+        lambda_deriv[i - 1] = c[i];
+    }
+
+    // 4. Chien search over all codeword byte positions (0..total_len).
+    let mut error_positions: Zeroizing<Vec<(usize, u8, u8)>> =
+        Zeroizing::new(Vec::with_capacity(l));
+    for idx in 0..total_len {
+        let power = (total_len - 1 - idx) % 255;
+        let x_k = exp[power];
+        let x_inv = exp[(255 - power) % 255];
+        if gf256_eval_low_to_high(&c, x_inv) == 0 {
+            error_positions.push((idx, x_k, x_inv));
+        }
+    }
+    if error_positions.len() != l {
+        return Err(S3nomiError::internal(
+            "QR Reed-Solomon Chien search root count mismatch",
+        ));
+    }
+
+    // 5. Forney error magnitudes for fcr = 0: e_k = X_k * Omega(X_k^-1) / Lambda'(X_k^-1).
+    for &(idx, x_k, x_inv) in error_positions.iter() {
+        let num = gf256_eval_low_to_high(&omega, x_inv);
+        let den = gf256_eval_low_to_high(&lambda_deriv, x_inv);
+        if den == 0 {
+            return Err(S3nomiError::internal(
+                "QR Reed-Solomon Forney derivative vanished",
+            ));
+        }
+        let mag = qr_gf256_mul_0x11d(x_k, gf256_div_0x11d(num, den, &exp, &log)?);
+        cw[idx] ^= mag;
+    }
+
+    // 6. Strict post-correction syndrome verification (all syndromes must equal 0).
+    for j in 0..n_ecc {
+        let root = exp[j % 255];
+        let mut acc = 0u8;
+        for &byte in cw.iter() {
+            acc = qr_gf256_mul_0x11d(acc, root) ^ byte;
+        }
+        if acc != 0 {
+            return Err(S3nomiError::internal(
+                "QR Reed-Solomon post-correction syndrome verification failed",
+            ));
+        }
+    }
+
+    let computed = Zeroizing::new(compute_rs_ecc_block(&cw[..data_len], gen_poly));
+    if computed.as_slice() != &cw[data_len..] {
+        return Err(S3nomiError::internal(
+            "QR Reed-Solomon ECC verification failed",
+        ));
+    }
+
+    data.copy_from_slice(&cw[..data_len]);
+    ecc.copy_from_slice(&cw[data_len..]);
+    Ok(l)
+}
+
+fn match_format_mask_bch(fmt: u16) -> Option<(u8, u32)> {
+    (0..8u8)
+        .map(|m| (m, (fmt ^ expected_format_bits_ecc_m(m)).count_ones()))
+        .min_by_key(|&(_, d)| d)
+        .filter(|&(_, d)| d <= 3)
+}
+
+fn candidate_format_masks_bch(fmt1: u16, fmt2: u16) -> Result<Vec<u8>, S3nomiError> {
+    let m1 = match_format_mask_bch(fmt1);
+    let m2 = match_format_mask_bch(fmt2);
+    let mut candidates = Vec::with_capacity(2);
+    match (m1, m2) {
+        (Some((a, _)), Some((b, _))) if a == b => candidates.push(a),
+        (Some((a, da)), Some((b, db))) if da <= db => {
+            candidates.push(a);
+            candidates.push(b);
+        }
+        (Some((a, _)), Some((b, _))) => {
+            candidates.push(b);
+            candidates.push(a);
+        }
+        (Some((a, _)), None) => candidates.push(a),
+        (None, Some((b, _))) => candidates.push(b),
+        (None, None) => {
+            return Err(S3nomiError::internal(
+                "QR format information BCH(15,5) decoding failed or not ECC Level M",
+            ));
+        }
+    }
+    Ok(candidates)
+}
+
 /// Pure-Rust ISO/IEC 18004 QR bit-matrix decoder for `Versions 1..=20` (ECC Level `M`,
-/// Byte `0b0100` & Alphanumeric `0b0010` modes), verifying format info, version info, and
-/// `GF(2^8)[0x11D]` Reed-Solomon parity on every block.
+/// Byte `0b0100` & Alphanumeric `0b0010` modes), applying BCH(15,5) format error correction,
+/// Golay(18,6) version error correction, bounded function-pattern noise tolerance, and full
+/// `GF(2^8)[0x11D]` Reed-Solomon codeword error correction with post-correction verification.
 pub fn decode_qr_matrix(matrix: &QrCodeMatrix) -> Result<Zeroizing<String>, S3nomiError> {
     let size = matrix.size;
     if size < 21 || !(size - 17).is_multiple_of(4) {
@@ -212,14 +451,7 @@ pub fn decode_qr_matrix(matrix: &QrCodeMatrix) -> Result<Zeroizing<String>, S3no
 
     let spec = QR_ECC_M_SPECS[version - 1];
 
-    // Verify dark module `(size - 8, 8)`.
-    if !matrix.get(size - 8, 8) {
-        return Err(S3nomiError::internal(
-            "QR matrix missing mandatory dark module",
-        ));
-    }
-
-    // Read Format Information Copy 1 & Copy 2 and resolve ECC-M mask_id.
+    // Read Format Information Copy 1 & Copy 2 and decode ECC-M mask_id via BCH(15,5) (distance <= 3).
     let mut fmt1 = 0u16;
     for c in 0..=5 {
         if matrix.get(8, c) {
@@ -253,18 +485,9 @@ pub fn decode_qr_matrix(matrix: &QrCodeMatrix) -> Result<Zeroizing<String>, S3no
         }
     }
 
-    if fmt1 != fmt2 {
-        return Err(S3nomiError::internal(
-            "QR format information copies disagree",
-        ));
-    }
-    let mask_id = (0..8u8)
-        .find(|&m| expected_format_bits_ecc_m(m) == fmt1)
-        .ok_or_else(|| {
-            S3nomiError::internal("QR format information is invalid or not ECC Level M")
-        })?;
+    let mask_candidates = candidate_format_masks_bch(fmt1, fmt2)?;
 
-    // Verify Version Information for Version >= 7.
+    // Verify Version Information for Version >= 7 via Golay(18,6) (distance <= 3).
     if spec.version >= 7 {
         let mut ver1 = 0u32;
         let mut ver2 = 0u32;
@@ -279,29 +502,58 @@ pub fn decode_qr_matrix(matrix: &QrCodeMatrix) -> Result<Zeroizing<String>, S3no
             }
         }
         let expected_ver = expected_version_bits(spec.version);
-        if ver1 != expected_ver || ver2 != expected_ver {
+        let d1 = (ver1 ^ expected_ver).count_ones();
+        let d2 = (ver2 ^ expected_ver).count_ones();
+        if d1.min(d2) > 3 {
             return Err(S3nomiError::internal(
                 "QR version information verification failed",
             ));
         }
     }
 
+    // Check function/alignment/timing/dark modules with bounded noise tolerance (<= 12%).
+    // Reed-Solomon parity + application checksum strictly validate integrity.
     let (_, base_modules, is_func) = build_qr_function_skeleton(spec);
+    let mut total_func = 1usize; // Include mandatory dark module (size - 8, 8).
+    let mut mismatched_func = usize::from(!matrix.get(size - 8, 8));
     for r in 0..size {
         for c in 0..size {
             let is_format_strip =
                 (r == 8 && (c <= 8 || c >= size - 8)) || (c == 8 && (r <= 8 || r >= size - 8));
-            if is_func[r * size + c]
-                && !is_format_strip
-                && matrix.get(r, c) != base_modules[r * size + c]
-            {
-                return Err(S3nomiError::internal(
-                    "QR function/alignment/timing pattern verification failed",
-                ));
+            let is_version_block = spec.version >= 7
+                && ((r < 6 && c >= size - 11 && c < size - 8)
+                    || (c < 6 && r >= size - 11 && r < size - 8));
+            if is_func[r * size + c] && !is_format_strip && !is_version_block {
+                total_func += 1;
+                if matrix.get(r, c) != base_modules[r * size + c] {
+                    mismatched_func += 1;
+                }
             }
         }
     }
+    if mismatched_func * 100 > total_func * MAX_FUNCTION_MODULE_MISMATCH_PCT {
+        return Err(S3nomiError::internal(
+            "QR function/alignment/timing pattern verification failed",
+        ));
+    }
 
+    let mut last_err = S3nomiError::internal("QR decoding failed");
+    for mask_id in mask_candidates {
+        match decode_qr_matrix_with_mask(matrix, spec, &is_func, mask_id) {
+            Ok(decoded) => return Ok(decoded),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
+fn decode_qr_matrix_with_mask(
+    matrix: &QrCodeMatrix,
+    spec: crate::guardian_recovery::qr_sheet::QrVersionEccMSpec,
+    is_func: &[bool],
+    mask_id: u8,
+) -> Result<Zeroizing<String>, S3nomiError> {
+    let size = matrix.size;
     // Extract interleaved data + ECC codewords in standard zigzag order.
     let total_data_ecc_bits = spec.total_codewords * 8;
     let mut interleaved = Zeroizing::new(vec![0u8; spec.total_codewords]);
@@ -374,13 +626,8 @@ pub fn decode_qr_matrix(matrix: &QrCodeMatrix) -> Result<Zeroizing<String>, S3no
 
     let gen_poly = build_rs_generator_poly_0x11d(spec.ecc_per_block);
     let mut data_cw = Zeroizing::new(Vec::with_capacity(spec.total_data_codewords()));
-    for (blk, ecc) in data_blocks.iter().zip(ecc_blocks.iter()) {
-        let computed = compute_rs_ecc_block(blk, &gen_poly);
-        if computed.as_slice() != ecc.as_slice() {
-            return Err(S3nomiError::internal(
-                "QR Reed-Solomon ECC verification failed",
-            ));
-        }
+    for (blk, ecc) in data_blocks.iter_mut().zip(ecc_blocks.iter_mut()) {
+        let _corrected = decode_rs_block_0x11d(blk, ecc, &gen_poly)?;
         data_cw.extend_from_slice(blk);
     }
 
@@ -779,14 +1026,11 @@ impl GridSampler {
     }
 }
 
-/// Decodes a `s3nomi://claim/v1#...`, `s3nomi-kit-v1:...`, `S3NOMI://GUARDIAN/V1/...`, or
-/// `s3nomi://guardian/v1#...` QR code directly from an 8-bit grayscale camera frame (`luma`) inside
-/// `Zeroizing` memory (`33.2.2`).
-pub fn decode_qr_from_grayscale_frame(
+fn validate_qr_frame_dims(
     luma: &[u8],
     width: u32,
     height: u32,
-) -> Result<Zeroizing<String>, S3nomiError> {
+) -> Result<(usize, usize), S3nomiError> {
     if !(MIN_QR_FRAME_DIM..=MAX_QR_FRAME_DIM).contains(&width)
         || !(MIN_QR_FRAME_DIM..=MAX_QR_FRAME_DIM).contains(&height)
     {
@@ -805,6 +1049,97 @@ pub fn decode_qr_from_grayscale_frame(
             luma.len()
         )));
     }
+    Ok((w, h))
+}
+
+fn try_decode_luma_orientation(
+    luma: &[u8],
+    w: usize,
+    h: usize,
+    otsu_thresh: u8,
+    require_s3nomi_payload: bool,
+) -> Result<Option<Zeroizing<String>>, S3nomiError> {
+    let mut fallback_non_s3nomi: Option<Zeroizing<String>> = None;
+
+    // Primary pass: local adaptive 8x8 tile thresholding (handles uneven camera lighting).
+    let adaptive_grid = binarize_luma_adaptive(luma, w, h, otsu_thresh);
+    match try_decode_binary_grid_inner(&adaptive_grid, w, h, require_s3nomi_payload) {
+        GridDecodeOutcome::DecodedS3nomi(payload) => return Ok(Some(payload)),
+        GridDecodeOutcome::DecodedAny(raw) => {
+            if fallback_non_s3nomi.is_none() {
+                fallback_non_s3nomi = Some(raw);
+            }
+        }
+        GridDecodeOutcome::NoQr => {}
+    }
+
+    // Fallback pass: global Otsu binarization handles edge-case ultra-small or extreme-scale frames.
+    let otsu_grid = binarize_luma_global(luma, otsu_thresh);
+    match try_decode_binary_grid_inner(&otsu_grid, w, h, require_s3nomi_payload) {
+        GridDecodeOutcome::DecodedS3nomi(payload) => return Ok(Some(payload)),
+        GridDecodeOutcome::DecodedAny(raw) => {
+            if fallback_non_s3nomi.is_none() {
+                fallback_non_s3nomi = Some(raw);
+            }
+        }
+        GridDecodeOutcome::NoQr => {}
+    }
+
+    Ok(fallback_non_s3nomi)
+}
+
+/// Attempts to decode any Reed-Solomon-verified QR code (normal or dark-mode inverted) from an
+/// 8-bit grayscale camera frame inside `Zeroizing` memory.
+///
+/// Returns `Err` ONLY on invalid frame dimensions or buffer length mismatch; returns `Ok(None)`
+/// when no valid QR code is detected in this video frame, and `Ok(Some(payload))` when a QR code
+/// decoded cleanly (even if its payload is non-`s3nomi`, so callers can reject invalid QR codes
+/// explicitly without mistaking them for empty frames).
+pub fn try_decode_qr_from_grayscale_frame(
+    luma: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Option<Zeroizing<String>>, S3nomiError> {
+    let (w, h) = validate_qr_frame_dims(luma, width, height)?;
+    let (otsu_thresh, min_luma, max_luma) = compute_otsu_threshold(luma);
+    if max_luma.saturating_sub(min_luma) < 8 {
+        return Ok(None);
+    }
+
+    let mut non_s3nomi_fallback: Option<Zeroizing<String>> = None;
+    if let Some(payload) = try_decode_luma_orientation(luma, w, h, otsu_thresh, false)? {
+        if extract_claim_or_guardian_qr_payload(&payload).is_ok() {
+            return Ok(Some(payload));
+        }
+        non_s3nomi_fallback = Some(payload);
+    }
+
+    // Dark-mode inverted-contrast retry (`255 - px`) inside `Zeroizing` memory.
+    // Even if normal polarity matched a non-s3nomi QR, still check inverted polarity in case a
+    // dark-mode s3nomi QR shares the camera frame.
+    let inverted = Zeroizing::new(
+        luma.iter()
+            .map(|&px| 255u8.wrapping_sub(px))
+            .collect::<Vec<_>>(),
+    );
+    let (inv_otsu, _, _) = compute_otsu_threshold(&inverted);
+    if let Some(inv_payload) =
+        try_decode_luma_orientation(&inverted, w, h, inv_otsu, non_s3nomi_fallback.is_some())?
+    {
+        return Ok(Some(inv_payload));
+    }
+    Ok(non_s3nomi_fallback)
+}
+
+/// Decodes a `s3nomi://claim/v1#...`, `s3nomi-kit-v1:...`, `S3NOMI://GUARDIAN/V1/...`, or
+/// `s3nomi://guardian/v1#...` QR code directly from an 8-bit grayscale camera frame (`luma`) inside
+/// `Zeroizing` memory (`33.2.2`), retrying with inverted contrast for dark-mode displays.
+pub fn decode_qr_from_grayscale_frame(
+    luma: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Zeroizing<String>, S3nomiError> {
+    let (w, h) = validate_qr_frame_dims(luma, width, height)?;
 
     let (otsu_thresh, min_luma, max_luma) = compute_otsu_threshold(luma);
     if max_luma.saturating_sub(min_luma) < 8 {
@@ -813,15 +1148,24 @@ pub fn decode_qr_from_grayscale_frame(
         ));
     }
 
-    // Primary pass: local adaptive 8x8 tile thresholding (handles uneven camera lighting).
-    let adaptive_grid = binarize_luma_adaptive(luma, w, h, otsu_thresh);
-    if let Ok(payload) = try_decode_binary_grid(&adaptive_grid, w, h) {
+    if let Some(payload) = try_decode_luma_orientation(luma, w, h, otsu_thresh, true)? {
         return Ok(payload);
     }
 
-    // Fallback pass: global Otsu binarization handles edge-case ultra-small or extreme-scale frames.
-    let otsu_grid = binarize_luma_global(luma, otsu_thresh);
-    try_decode_binary_grid(&otsu_grid, w, h)
+    // Dark-mode inverted-contrast retry (`255 - px`) inside `Zeroizing` memory.
+    let inverted = Zeroizing::new(
+        luma.iter()
+            .map(|&px| 255u8.wrapping_sub(px))
+            .collect::<Vec<_>>(),
+    );
+    let (inv_otsu, _, _) = compute_otsu_threshold(&inverted);
+    if let Some(payload) = try_decode_luma_orientation(&inverted, w, h, inv_otsu, true)? {
+        return Ok(payload);
+    }
+
+    Err(S3nomiError::internal(
+        "Detected QR finder patterns but failed to decode valid s3nomi Claim or Guardian payload",
+    ))
 }
 
 fn compute_otsu_threshold(luma: &[u8]) -> (u8, u8, u8) {
@@ -1557,8 +1901,8 @@ fn sample_qr_matrix_from_grid(
                 let mut dark_votes = 0usize;
                 let mut valid_samples = 0usize;
                 for (ox, oy) in offsets {
-                    let sx = (pt.x + ox).floor() as isize;
-                    let sy = (pt.y + oy).floor() as isize;
+                    let sx = (pt.x + ox - 0.5).round() as isize;
+                    let sy = (pt.y + oy - 0.5).round() as isize;
                     if let Some(d) = bgrid.is_dark(sx, sy) {
                         valid_samples += 1;
                         if d {
@@ -1568,8 +1912,8 @@ fn sample_qr_matrix_from_grid(
                 }
                 valid_samples > 0 && dark_votes * 2 > valid_samples
             } else {
-                let sx = pt.x.floor() as isize;
-                let sy = pt.y.floor() as isize;
+                let sx = (pt.x - 0.5).round() as isize;
+                let sy = (pt.y - 0.5).round() as isize;
                 bgrid.is_dark(sx, sy)?
             };
             modules[r * size + c] = is_dark;
@@ -1584,17 +1928,32 @@ fn sample_qr_matrix_from_grid(
     })
 }
 
+enum GridDecodeOutcome {
+    NoQr,
+    DecodedAny(Zeroizing<String>),
+    DecodedS3nomi(Zeroizing<String>),
+}
+
 fn try_decode_sampled_matrix(
     bgrid: BinaryGrid<'_>,
     version: u8,
     sampler: &GridSampler,
     pitch: f64,
-) -> Option<Zeroizing<String>> {
-    let mut matrix = sample_qr_matrix_from_grid(bgrid, version, sampler, pitch)?;
+    require_s3nomi_payload: bool,
+) -> GridDecodeOutcome {
+    let Some(mut matrix) = sample_qr_matrix_from_grid(bgrid, version, sampler, pitch) else {
+        return GridDecodeOutcome::NoQr;
+    };
     let decoded_res = decode_qr_matrix(&matrix);
     matrix.modules.zeroize();
-    let decoded = decoded_res.ok()?;
-    extract_claim_or_guardian_qr_payload(&decoded).ok()
+    let Ok(decoded) = decoded_res else {
+        return GridDecodeOutcome::NoQr;
+    };
+    match extract_claim_or_guardian_qr_payload(&decoded) {
+        Ok(valid) => GridDecodeOutcome::DecodedS3nomi(valid),
+        Err(_) if !require_s3nomi_payload => GridDecodeOutcome::DecodedAny(decoded),
+        Err(_) => GridDecodeOutcome::NoQr,
+    }
 }
 
 fn try_decode_triple_version(
@@ -1604,7 +1963,8 @@ fn try_decode_triple_version(
     bl: Point2D,
     avg_unit: f64,
     version: u8,
-) -> Option<Zeroizing<String>> {
+    require_s3nomi_payload: bool,
+) -> GridDecodeOutcome {
     let size = 17usize + 4usize * usize::from(version);
     let span = (size - 7) as f64;
     let u = Point2D {
@@ -1620,6 +1980,7 @@ fn try_decode_triple_version(
         x: tl.x - 3.5 * u.x - 3.5 * v.x,
         y: tl.y - 3.5 * u.y - 3.5 * v.y,
     };
+    let mut fallback_any: Option<Zeroizing<String>> = None;
 
     if version >= 2 {
         let align_offset = (size - 10) as f64;
@@ -1646,28 +2007,50 @@ fn try_decode_triple_version(
         for al in find_alignment_pattern_candidates(bgrid, pred_align, avg_unit, size) {
             if let Some(h_mat) = solve_homography_4pt(src, [tl, tr, bl, al]) {
                 let sampler = GridSampler::Perspective(h_mat);
-                if let Some(payload) = try_decode_sampled_matrix(bgrid, version, &sampler, pitch) {
-                    return Some(payload);
+                match try_decode_sampled_matrix(
+                    bgrid,
+                    version,
+                    &sampler,
+                    pitch,
+                    require_s3nomi_payload,
+                ) {
+                    GridDecodeOutcome::DecodedS3nomi(payload) => {
+                        return GridDecodeOutcome::DecodedS3nomi(payload);
+                    }
+                    GridDecodeOutcome::DecodedAny(raw) => {
+                        if fallback_any.is_none() {
+                            fallback_any = Some(raw);
+                        }
+                    }
+                    GridDecodeOutcome::NoQr => {}
                 }
             }
         }
     }
 
     let affine = GridSampler::Affine { origin, u, v };
-    try_decode_sampled_matrix(bgrid, version, &affine, pitch)
+    match try_decode_sampled_matrix(bgrid, version, &affine, pitch, require_s3nomi_payload) {
+        GridDecodeOutcome::DecodedS3nomi(payload) => GridDecodeOutcome::DecodedS3nomi(payload),
+        GridDecodeOutcome::DecodedAny(raw) => {
+            GridDecodeOutcome::DecodedAny(fallback_any.unwrap_or(raw))
+        }
+        GridDecodeOutcome::NoQr => match fallback_any {
+            Some(raw) => GridDecodeOutcome::DecodedAny(raw),
+            None => GridDecodeOutcome::NoQr,
+        },
+    }
 }
 
-fn try_decode_binary_grid(
+fn try_decode_binary_grid_inner(
     grid: &[u8],
     w: usize,
     h: usize,
-) -> Result<Zeroizing<String>, S3nomiError> {
+    require_s3nomi_payload: bool,
+) -> GridDecodeOutcome {
     let bgrid = BinaryGrid { data: grid, w, h };
     let clusters = detect_finder_clusters(bgrid);
     if clusters.len() < 3 {
-        return Err(S3nomiError::internal(
-            "Unable to locate three QR finder patterns in frame",
-        ));
+        return GridDecodeOutcome::NoQr;
     }
 
     let limit = clusters.len().min(10);
@@ -1695,6 +2078,7 @@ fn try_decode_binary_grid(
     }
     ranked_triples.sort_by(|a, b| b.0.total_cmp(&a.0));
 
+    let mut fallback_any: Option<Zeroizing<String>> = None;
     for (idx, (_, tl, tr, bl, avg_unit)) in ranked_triples.into_iter().take(6).enumerate() {
         let d_top = dist2(tl, tr).sqrt();
         let d_left = dist2(tl, bl).sqrt();
@@ -1720,13 +2104,30 @@ fn try_decode_binary_grid(
         }
 
         for version in versions {
-            if let Some(payload) = try_decode_triple_version(bgrid, tl, tr, bl, avg_unit, version) {
-                return Ok(payload);
+            match try_decode_triple_version(
+                bgrid,
+                tl,
+                tr,
+                bl,
+                avg_unit,
+                version,
+                require_s3nomi_payload,
+            ) {
+                GridDecodeOutcome::DecodedS3nomi(payload) => {
+                    return GridDecodeOutcome::DecodedS3nomi(payload);
+                }
+                GridDecodeOutcome::DecodedAny(raw) => {
+                    if fallback_any.is_none() {
+                        fallback_any = Some(raw);
+                    }
+                }
+                GridDecodeOutcome::NoQr => {}
             }
         }
     }
 
-    Err(S3nomiError::internal(
-        "Detected QR finder patterns but failed to decode valid s3nomi Claim or Guardian payload",
-    ))
+    match fallback_any {
+        Some(raw) => GridDecodeOutcome::DecodedAny(raw),
+        None => GridDecodeOutcome::NoQr,
+    }
 }

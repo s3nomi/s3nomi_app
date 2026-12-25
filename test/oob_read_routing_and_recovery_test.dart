@@ -6,6 +6,11 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
+// ignore: depend_on_referenced_packages
+import 'package:file_picker_platform_interface/file_picker_platform_interface.dart';
+import 'package:fluent_ui/fluent_ui.dart' as fluent;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
@@ -18,10 +23,15 @@ import 'package:s3nomi_app/src/transfers/explorer_transfer_controller.dart';
 import 'package:s3nomi_app/src/transfers/folder_download_coordinator.dart';
 import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/transfers/worker_batch_runner.dart';
+import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
+import 'package:s3nomi_app/src/utils/platform_io.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
+import 'package:s3nomi_app/src/utils/secret_screen_protection.dart';
+import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
+import 'package:s3nomi_app/src/views/explorer/explorer_notices_and_rescue.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 
 import 'test_helpers/async_pump.dart';
@@ -1056,8 +1066,33 @@ void main() {
 
         await tester.tap(find.byKey(AppKeys.btnPickOfflineRecoveryManifest));
         await tester.pumpAndSettleAsync();
+        // Default Bucket is removed; Tenant ID is shown for Passphrase mode.
+        expect(find.byKey(AppKeys.inputOfflineRecoveryBucket), findsNothing);
+        expect(find.byKey(AppKeys.inputOfflineRecoveryTenant), findsOneWidget);
+
+        // Toggle label is concise "Ciphertext Mode" and shows warning confirmation dialog first.
+        expect(find.text('Ciphertext Mode'), findsOneWidget);
         await tester.tap(find.byKey(AppKeys.switchOfflineRecoveryRawOnly));
         await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.dialogConfirmOfflineCiphertextMode),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(AppKeys.btnCancelOfflineCiphertextMode));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.dialogConfirmOfflineCiphertextMode),
+          findsNothing,
+        );
+        // Cancel kept decryption enabled, so Tenant ID is still visible.
+        expect(find.byKey(AppKeys.inputOfflineRecoveryTenant), findsOneWidget);
+
+        // Confirming enables Ciphertext Mode and hides Tenant ID.
+        await tester.tap(find.byKey(AppKeys.switchOfflineRecoveryRawOnly));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnConfirmOfflineCiphertextMode));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.inputOfflineRecoveryTenant), findsNothing);
 
         // Typing & toggling inside OfflineOobRecoveryCard's dialog must NOT trigger extra ConnectionView form builds!
         expect(formBuildCount, equals(initialFormBuilds));
@@ -1263,15 +1298,19 @@ void main() {
           expect(offlineSession.hasVaultKey(), isFalse);
         }
 
-        // (a) Verify all 5 selector options and unseal .s3nomi-manifest.v3 via Recovery Kit setup token.
+        // (a) Verify active selector options (BIP-39 hidden), Default Bucket gone,
+        // and Tenant ID hidden on Recovery Kit (embeds tid).
         await openRecoveryDialog();
+        expect(find.byKey(AppKeys.inputOfflineRecoveryBucket), findsNothing);
         expect(
           find.byKey(AppKeys.selectorOfflineRecoveryMethod),
           findsOneWidget,
         );
         expect(find.byKey(AppKeys.btnOfflineMethodPassphrase), findsOneWidget);
+        expect(find.byKey(AppKeys.inputOfflineRecoveryTenant), findsOneWidget);
         expect(find.byKey(AppKeys.btnOfflineMethodKit), findsOneWidget);
-        expect(find.byKey(AppKeys.btnOfflineMethodBip39), findsOneWidget);
+        expect(find.byKey(AppKeys.btnOfflineMethodBip39), findsNothing);
+        expect(find.byKey(AppKeys.inputOfflineRecoveryBip39), findsNothing);
         expect(
           find.byKey(AppKeys.btnOfflineMethodSealedProfile),
           findsOneWidget,
@@ -1281,6 +1320,7 @@ void main() {
         await tester.ensureVisible(find.byKey(AppKeys.btnOfflineMethodKit));
         await tester.tap(find.byKey(AppKeys.btnOfflineMethodKit));
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.inputOfflineRecoveryTenant), findsNothing);
         await tester.ensureVisible(
           find.byKey(AppKeys.inputOfflineRecoveryKitToken),
         );
@@ -1291,42 +1331,21 @@ void main() {
         await tester.pumpAndSettleAsync();
         await mountAndAssertUnsealed();
 
-        // (b) Unseal .s3nomi-manifest.v3 via 24-word BIP-39 phrase + Tenant ID.
-        await openRecoveryDialog();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.inputOfflineRecoveryTenant),
-        );
-        await tester.enterText(
-          find.byKey(AppKeys.inputOfflineRecoveryTenant),
-          tenant,
-        );
-        await tester.ensureVisible(find.byKey(AppKeys.btnOfflineMethodBip39));
-        await tester.tap(find.byKey(AppKeys.btnOfflineMethodBip39));
-        await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.inputOfflineRecoveryBip39),
-        );
-        await tester.enterText(
-          find.byKey(AppKeys.inputOfflineRecoveryBip39),
-          bundle.bip39Words.join(' '),
-        );
-        await tester.pumpAndSettleAsync();
-        await mountAndAssertUnsealed();
-
         // (c) Unseal .s3nomi-manifest.v3 via picked .s3nomi-profile.v3 + Local Unlock Passphrase + Tenant ID.
         await openRecoveryDialog();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.inputOfflineRecoveryTenant),
-        );
-        await tester.enterText(
-          find.byKey(AppKeys.inputOfflineRecoveryTenant),
-          tenant,
-        );
         await tester.ensureVisible(
           find.byKey(AppKeys.btnOfflineMethodSealedProfile),
         );
         await tester.tap(find.byKey(AppKeys.btnOfflineMethodSealedProfile));
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.inputOfflineRecoveryTenant), findsOneWidget);
+        await tester.ensureVisible(
+          find.byKey(AppKeys.inputOfflineRecoveryTenant),
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputOfflineRecoveryTenant),
+          tenant,
+        );
         await tester.ensureVisible(
           find.byKey(AppKeys.btnPickOfflineRecoverySealedProfile),
         );
@@ -1345,13 +1364,14 @@ void main() {
         await tester.pumpAndSettleAsync();
         await mountAndAssertUnsealed();
 
-        // (d) Guardian selector displays share picker & shares input cleanly without overflow.
+        // (d) Guardian selector hides Tenant ID and displays share picker & shares input cleanly without overflow.
         await openRecoveryDialog(pickManifest: false);
         await tester.ensureVisible(
           find.byKey(AppKeys.btnOfflineMethodGuardian),
         );
         await tester.tap(find.byKey(AppKeys.btnOfflineMethodGuardian));
         await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.inputOfflineRecoveryTenant), findsNothing);
         expect(
           find.byKey(AppKeys.btnPickOfflineRecoveryGuardianShares),
           findsOneWidget,
@@ -1437,10 +1457,10 @@ void main() {
             findsOneWidget,
           );
 
+          expect(find.byKey(AppKeys.btnOfflineMethodBip39), findsNothing);
           for (final methodKey in const [
             AppKeys.btnOfflineMethodPassphrase,
             AppKeys.btnOfflineMethodKit,
-            AppKeys.btnOfflineMethodBip39,
             AppKeys.btnOfflineMethodSealedProfile,
             AppKeys.btnOfflineMethodGuardian,
           ]) {
@@ -1454,9 +1474,32 @@ void main() {
               tester.takeException(),
               isNull,
               reason:
-                  '5-option OOB selector must not overflow at 375dp / 2.0x AR RTL (${design.name}, $methodKey)',
+                  '4-option OOB selector must not overflow at 375dp / 2.0x AR RTL (${design.name}, $methodKey)',
             );
           }
+
+          // Ciphertext Mode warning dialog must also render without overflow at 375dp / 2.0x AR RTL.
+          await tester.ensureVisible(
+            find.byKey(AppKeys.switchOfflineRecoveryRawOnly),
+          );
+          await tester.tap(find.byKey(AppKeys.switchOfflineRecoveryRawOnly));
+          await tester.pumpAndSettleAsync();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason:
+                'Ciphertext Mode warning dialog overflowed at 375dp / 2.0x AR RTL (${design.name})',
+          );
+          expect(
+            find.byKey(AppKeys.dialogConfirmOfflineCiphertextMode),
+            findsOneWidget,
+          );
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnCancelOfflineCiphertextMode),
+          );
+          await tester.pumpAndSettleAsync();
+          await tester.tap(find.byKey(AppKeys.btnCancelOfflineCiphertextMode));
+          await tester.pumpAndSettleAsync();
 
           expect(
             find.byKey(AppKeys.btnPickOfflineRecoveryGuardianShares),
@@ -1476,5 +1519,1382 @@ void main() {
         },
       );
     }
+
+    testWidgets(
+      'autodetects saved local manifest and complete recovery kit while ignoring connection kits and symlinks, with Advanced Recovery toggle',
+      (WidgetTester tester) async {
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_oob_autodetect_'),
+        );
+        addTearDown(() async {
+          OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = null;
+          OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = null;
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+
+        final mockServer = await tester.runAsync(() => MockS3Server.start());
+        addTearDown(mockServer!.stop);
+        mockServer.registerKey('AKIA_AUTODETECT', 'SECRET_AUTODETECT');
+        const tenant = 'auto-detect-tenant';
+        const bucket = 'auto-detect-vault';
+        final seedSess = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_AUTODETECT',
+            secretKey: 'SECRET_AUTODETECT',
+            passphrase: '',
+          ),
+        );
+        addTearDown(seedSess.dispose);
+        final keyHex = List<String>.filled(64, 'c').join();
+        final words = encodeVaultKeyBip39Words(vaultKeyHex: keyHex);
+        await tester.runAsync(() async {
+          await seedSess.unlockWithBip39Phrase(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_AUTODETECT',
+            secretKey: 'SECRET_AUTODETECT',
+            bip39Phrase: words.join(' '),
+            posture: VaultUnlockPosture.sealedLocalProfile,
+          );
+        });
+        seedSess.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          seedSess,
+          ObjectMetadata(
+            key: 'autodetect/note.txt',
+            sizeBytes: BigInt.from(512),
+            dataMap: 'autonomi://{"chunks":["chunk-auto-1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(560),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+        final bundle = seedSess.exportCompleteRecoveryKitBundle();
+
+        // Write a real sealed manifest + complete claim kit + ignored conn kit + ignored symlink.
+        final manifestPath = '${tmpDir!.path}/vault.s3nomi-manifest.v3';
+        final manifestExport = await tester.runAsync(
+          () => seedSess.exportBucketRecoveryManifestToBytes(
+            format: RecoveryManifestExportFormat.sealedV3,
+            bucket: bucket,
+          ),
+        );
+        File(manifestPath).writeAsBytesSync(manifestExport!.archiveBytes);
+        final claimKitPath = '${tmpDir.path}/s3nomi-recovery-kit.s3nomi-kit';
+        File(claimKitPath).writeAsStringSync(bundle.kitJson);
+        final connKitPath = '${tmpDir.path}/s3nomi-connection-kit.s3nomi-kit';
+        File(connKitPath).writeAsStringSync(
+          '{"v":1,"m":"conn","ep":"https://s3.example.test","tid":"$tenant","bkt":"$bucket"}',
+        );
+        final symlinkPath = '${tmpDir.path}/linked.s3nomi-manifest.v3';
+        try {
+          Link(symlinkPath).createSync(manifestPath);
+        } catch (_) {
+          // Symlink creation may be restricted on some host configurations.
+        }
+
+        OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = <String>[
+          tmpDir.path,
+        ];
+        OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = false;
+
+        final targetSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(targetSession.dispose);
+        var mountedCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: OfflineOobRecoveryCard(
+                session: targetSession,
+                isBusy: false,
+                onRecoveryMounted: () => mountedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Card displays subtle summary badge when saved local files are detected.
+        expect(find.byKey(AppKeys.badgeAutodetectedOobSummary), findsOneWidget);
+
+        await tester.tap(find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog));
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          find.byKey(AppKeys.panelAutodetectedOobRecovery),
+          findsOneWidget,
+        );
+        expect(find.text('vault.s3nomi-manifest.v3'), findsOneWidget);
+        expect(find.text('s3nomi-recovery-kit.s3nomi-kit'), findsOneWidget);
+        expect(find.text('s3nomi-connection-kit.s3nomi-kit'), findsNothing);
+        expect(find.text('linked.s3nomi-manifest.v3'), findsNothing);
+
+        // Toggle to Advanced Recovery and back.
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSwitchToAdvancedOobRecovery),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSwitchToAdvancedOobRecovery));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.panelAutodetectedOobRecovery), findsNothing);
+        expect(
+          find.byKey(AppKeys.btnBackToAutodetectedOobFiles),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(AppKeys.btnBackToAutodetectedOobFiles));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.panelAutodetectedOobRecovery),
+          findsOneWidget,
+        );
+
+        // One-click mount using detected manifest + complete recovery kit.
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUseAutodetectedOobFiles),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUseAutodetectedOobFiles));
+        await tester.pumpAndSettleAsync();
+        expect(mountedCount, equals(1));
+        expect(targetSession.isOobRecoveryOnly(), isTrue);
+      },
+    );
+
+    testWidgets(
+      'autodetected local recovery view renders cleanly across all three shells at 375x812 and 2x text scale in English and Arabic RTL',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_oob_autodetect_ui_'),
+        );
+        addTearDown(() async {
+          OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = null;
+          OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = null;
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+        File('${tmpDir!.path}/family.s3nomi-manifest.v3')
+            .writeAsBytesSync(<int>[1, 2, 3, 4]);
+        OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = <String>[
+          tmpDir.path,
+        ];
+        OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = true;
+
+        final preset = getPresetDetails(preset: AppColorPreset.oceanBlue);
+        for (final locale in const [Locale('en'), Locale('ar')]) {
+          for (final system in const [
+            AppDesignSystem.material,
+            AppDesignSystem.cupertino,
+            AppDesignSystem.fluent,
+          ]) {
+            final sess = S3NomiSession(
+              config: ConnectionConfig.defaultConfig(),
+            );
+            sess.setDesignSystem(system: system);
+            addTearDown(sess.dispose);
+            final theme = ThemeColors.buildMaterialTheme(
+              preset,
+              Brightness.light,
+            );
+            final fluentTheme = ThemeColors.buildFluentTheme(
+              preset,
+              Brightness.light,
+            );
+            await tester.pumpWidget(
+              MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(375, 812),
+                  textScaler: TextScaler.linear(2.0),
+                ),
+                child: MaterialApp(
+                  key: UniqueKey(),
+                  locale: locale,
+                  theme: theme,
+                  localizationsDelegates: const [
+                    fluent.FluentLocalizations.delegate,
+                    cupertino.DefaultCupertinoLocalizations.delegate,
+                    ...s3nomiLocalizationsDelegates,
+                  ],
+                  supportedLocales: AppLocalizations.supportedLocales,
+                  home: fluent.FluentTheme(
+                    data: fluentTheme,
+                    child: Scaffold(
+                      body: SingleChildScrollView(
+                        child: OfflineOobRecoveryCard(
+                          session: sess,
+                          isBusy: false,
+                          onRecoveryMounted: () {},
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettleAsync();
+            await tester.ensureVisible(
+              find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog),
+            );
+            await tester.pumpAndSettleAsync();
+            await tester.tap(
+              find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog),
+            );
+            await tester.pumpAndSettleAsync();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason:
+                  'Autodetected OOB view overflowed on ${locale.languageCode}/${system.name}',
+            );
+            expect(
+              find.byKey(AppKeys.panelAutodetectedOobRecovery),
+              findsOneWidget,
+            );
+            expect(
+              find.byKey(AppKeys.inputAutodetectedOobPassphrase),
+              findsOneWidget,
+            );
+            expect(
+              find.byKey(AppKeys.btnUseAutodetectedOobFiles),
+              findsOneWidget,
+            );
+            expect(
+              find.byKey(AppKeys.btnSwitchToAdvancedOobRecovery),
+              findsOneWidget,
+            );
+          }
+        }
+      },
+    );
+
+    test('autodetect selects newest manifest and newest sealed profile across browser numbered duplicates', () {
+      expect(
+        OfflineOobRecoveryCard.inferBucketFromManifestFilename(
+          'sn-abc123 (1).s3nomi-manifest.v3',
+        ),
+        equals('sn-abc123'),
+      );
+      expect(
+        OfflineOobRecoveryCard.inferBucketFromManifestFilename(
+          'sn-abc123.s3nomi-manifest (2).v3',
+        ),
+        equals('sn-abc123'),
+      );
+      expect(
+        OfflineOobRecoveryCard.inferBucketFromManifestFilename(
+          'sn-abc123.s3nomi-manifest.v3 (1)',
+        ),
+        equals('sn-abc123'),
+      );
+
+      final tmpDir = Directory.systemTemp.createTempSync('s3nomi_newest_oob_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) {
+          tmpDir.deleteSync(recursive: true);
+        }
+      });
+
+      final olderTime = DateTime.now().subtract(const Duration(minutes: 5));
+      final newerTime = DateTime.now();
+
+      final olderManifest = File('${tmpDir.path}/vault.s3nomi-manifest.v3')
+        ..writeAsBytesSync(<int>[1, 2, 3, 4])
+        ..setLastModifiedSync(olderTime);
+      final midManifest = File('${tmpDir.path}/vault (1).s3nomi-manifest.v3')
+        ..writeAsBytesSync(<int>[5, 6, 7, 8])
+        ..setLastModifiedSync(newerTime.subtract(const Duration(minutes: 1)));
+      final newerManifest = File('${tmpDir.path}/vault.s3nomi-manifest.v3 (1)')
+        ..writeAsBytesSync(<int>[9, 10, 11, 12])
+        ..setLastModifiedSync(newerTime);
+
+      final olderProfile = File('${tmpDir.path}/vault.s3nomi-profile.v3')
+        ..writeAsBytesSync(<int>[0x53, 0x33, 0x50, 0x46, 0x01])
+        ..setLastModifiedSync(olderTime);
+      final midProfile = File('${tmpDir.path}/vault (1).s3nomi-profile.v3')
+        ..writeAsBytesSync(<int>[0x53, 0x33, 0x50, 0x46, 0x02])
+        ..setLastModifiedSync(newerTime.subtract(const Duration(minutes: 1)));
+      final newerProfile = File('${tmpDir.path}/vault.s3nomi-profile.v3 (1)')
+        ..writeAsBytesSync(<int>[0x53, 0x33, 0x50, 0x46, 0x03])
+        ..setLastModifiedSync(newerTime);
+      // Non-S3PF profile file must be ignored.
+      File('${tmpDir.path}/fake.s3nomi-profile.v3')
+          .writeAsBytesSync(<int>[0x00, 0x01, 0x02, 0x03, 0x04]);
+
+      final detected = scanLocalOobRecoveryFiles(<String>[tmpDir.path]);
+      final manifests = detected
+          .where((f) => f.kind == LocalOobFileKind.sealedManifestV3)
+          .toList();
+      expect(manifests.length, equals(3));
+      expect(manifests[0].filePath, equals(newerManifest.path));
+      expect(manifests[1].filePath, equals(midManifest.path));
+      expect(manifests[2].filePath, equals(olderManifest.path));
+
+      final profiles = detected
+          .where((f) => f.kind == LocalOobFileKind.sealedProfileV3)
+          .toList();
+      expect(profiles.length, equals(3));
+      expect(profiles[0].filePath, equals(newerProfile.path));
+      expect(profiles[1].filePath, equals(midProfile.path));
+      expect(profiles[2].filePath, equals(olderProfile.path));
+    });
+
+    testWidgets(
+      'autodetected sealed-profile quick recovery enables screen protection only while local passphrase is revealed',
+      (WidgetTester tester) async {
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_oob_scope_'),
+        );
+        addTearDown(() async {
+          OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = null;
+          OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = null;
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+        File('${tmpDir!.path}/family.s3nomi-manifest.v3')
+            .writeAsBytesSync(<int>[1, 2, 3, 4]);
+        File('${tmpDir.path}/family.s3nomi-profile.v3')
+            .writeAsBytesSync(<int>[0x53, 0x33, 0x50, 0x46, 0x01]);
+        OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = <String>[
+          tmpDir.path,
+        ];
+        OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = true;
+
+        final sess = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(sess.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: OfflineOobRecoveryCard(
+                  session: sess,
+                  isBusy: false,
+                  onRecoveryMounted: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog));
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          find.byKey(AppKeys.panelAutodetectedOobRecovery),
+          findsOneWidget,
+        );
+        final scopeFinder = find.byType(SecretScreenProtectionScope);
+        expect(scopeFinder, findsOneWidget);
+        expect(
+          tester.widget<SecretScreenProtectionScope>(scopeFinder).enabled,
+          isFalse,
+        );
+
+        final toggleFinder = find.byKey(
+          AppKeys.btnToggleAutodetectedOobPassphraseVisibility,
+        );
+        await tester.ensureVisible(toggleFinder);
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettleAsync();
+        expect(
+          tester.widget<SecretScreenProtectionScope>(scopeFinder).enabled,
+          isTrue,
+        );
+
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettleAsync();
+        expect(
+          tester.widget<SecretScreenProtectionScope>(scopeFinder).enabled,
+          isFalse,
+        );
+      },
+    );
+
+    test('byte-level recovery kit scanner accepts top-level claim mode and rejects conn, nested claim, and malformed json', () {
+      final tmpDir = Directory.systemTemp.createTempSync('s3nomi_kit_scan_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) {
+          tmpDir.deleteSync(recursive: true);
+        }
+      });
+
+      final validPretty = File('${tmpDir.path}/valid_pretty.s3nomi-kit')
+        ..writeAsStringSync(
+          '{\n  "meta": {"arr": [1, true, false, null, -2.5e+1], "empty": {}},\n  "m" : "claim",\n  "vk": "00"\n}',
+        );
+      final validBomEscaped = File('${tmpDir.path}/valid_bom.s3nomi-kit')
+        ..writeAsBytesSync(<int>[
+          0xEF,
+          0xBB,
+          0xBF,
+          ...utf8.encode(r'{"\u006d":"\u0063laim","sk":"aa"}'),
+        ]);
+      File('${tmpDir.path}/reject_conn.s3nomi-kit')
+          .writeAsStringSync('{"m":"conn","ep":"https://example.invalid"}');
+      File('${tmpDir.path}/reject_nested_then_conn.s3nomi-kit')
+          .writeAsStringSync('{"nested":{"m":"claim"},"m":"conn"}');
+      File('${tmpDir.path}/reject_nested_only.s3nomi-kit')
+          .writeAsStringSync('{"nested":{"m":"claim"}}');
+      File('${tmpDir.path}/reject_truncated.s3nomi-kit')
+          .writeAsStringSync('{"m":"claim"');
+      File('${tmpDir.path}/reject_trailing_comma.s3nomi-kit')
+          .writeAsStringSync('{"m":"claim",}');
+      File('${tmpDir.path}/reject_trailing_garbage.s3nomi-kit')
+          .writeAsStringSync('{"m":"claim"} trailing');
+      File('${tmpDir.path}/reject_duplicate_override.s3nomi-kit')
+          .writeAsStringSync('{"m":"claim","m":"conn"}');
+      File('${tmpDir.path}/reject_duplicate_reverse.s3nomi-kit')
+          .writeAsStringSync('{"m":"conn","m":"claim"}');
+
+      final detected = scanLocalOobRecoveryFiles(<String>[tmpDir.path]);
+      final kits = detected
+          .where((f) => f.kind == LocalOobFileKind.completeRecoveryKit)
+          .map((f) => f.filePath)
+          .toSet();
+      expect(kits, equals(<String>{validPretty.path, validBomEscaped.path}));
+    });
+
+    testWidgets(
+      'autodetected guardian kit offers selectable share pills and falls back past a duplicate embedded share',
+      (WidgetTester tester) async {
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_guardian_pair_'),
+        );
+        addTearDown(() async {
+          OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = null;
+          OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = null;
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+
+        final mockServer = await tester.runAsync(() => MockS3Server.start());
+        addTearDown(mockServer!.stop);
+        mockServer.registerKey('AKIA_GPAIR', 'SECRET_GPAIR');
+        const tenant = 'guardian-pair-tenant';
+        const bucket = 'guardian-pair-vault';
+        final seedSess = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_GPAIR',
+            secretKey: 'SECRET_GPAIR',
+            passphrase: '',
+          ),
+        );
+        addTearDown(seedSess.dispose);
+        final keyHex = List<String>.filled(64, 'd').join();
+        final words = encodeVaultKeyBip39Words(vaultKeyHex: keyHex);
+        await tester.runAsync(() async {
+          await seedSess.unlockWithBip39Phrase(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_GPAIR',
+            secretKey: 'SECRET_GPAIR',
+            bip39Phrase: words.join(' '),
+            posture: VaultUnlockPosture.sealedLocalProfile,
+          );
+        });
+        seedSess.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          seedSess,
+          ObjectMetadata(
+            key: 'estate/doc.txt',
+            sizeBytes: BigInt.from(256),
+            dataMap: 'autonomi://{"chunks":["chunk-gp-1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(288),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+
+        final (mintHandle, mintSummary) = (await tester.runAsync(
+          () => seedSess.mintFamilyGuardianSet(
+            threshold: 2,
+            total: 3,
+            includeManifestSnapshot: true,
+          ),
+        ))!;
+        expect(mintSummary.includesManifestSnapshot, isTrue);
+
+        final kitShare1Bytes = (await tester.runAsync(
+          () => mintHandle.exportShareFileBytes(
+            shareIndex: 1,
+            includeManifestIfAvailable: true,
+          ),
+        ))!;
+        final dupShare1Bytes = (await tester.runAsync(
+          () => mintHandle.exportShareFileBytes(
+            shareIndex: 1,
+            includeManifestIfAvailable: false,
+          ),
+        ))!;
+        final validShare2Bytes = (await tester.runAsync(
+          () => mintHandle.exportShareFileBytes(
+            shareIndex: 2,
+            includeManifestIfAvailable: false,
+          ),
+        ))!;
+        mintHandle.close();
+        mintHandle.dispose();
+
+        final now = DateTime.now();
+        File('${tmpDir!.path}/family-share1.s3nomi-guardian-kit')
+          ..writeAsBytesSync(kitShare1Bytes)
+          ..setLastModifiedSync(now);
+        // Newer share duplicates share #1 embedded inside the kit.
+        File('${tmpDir.path}/dup-share1.s3nomi-guardian')
+          ..writeAsBytesSync(dupShare1Bytes)
+          ..setLastModifiedSync(now);
+        // Older share #2 is the valid companion share to reconstruct quorum.
+        File('${tmpDir.path}/valid-share2.s3nomi-guardian')
+          ..writeAsBytesSync(validShare2Bytes)
+          ..setLastModifiedSync(now.subtract(const Duration(minutes: 2)));
+
+        OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = <String>[
+          tmpDir.path,
+        ];
+        OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = false;
+
+        final targetSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(targetSession.dispose);
+        var mountedCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: OfflineOobRecoveryCard(
+                session: targetSession,
+                isBusy: false,
+                onRecoveryMounted: () => mountedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog));
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          find.byKey(AppKeys.panelAutodetectedOobRecovery),
+          findsOneWidget,
+        );
+        expect(find.text('family-share1.s3nomi-guardian-kit'), findsOneWidget);
+        expect(find.text('dup-share1.s3nomi-guardian'), findsOneWidget);
+        expect(find.text('valid-share2.s3nomi-guardian'), findsOneWidget);
+
+        // Leave the newer duplicate share selected; mount should fall back to share #2.
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUseAutodetectedOobFiles),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUseAutodetectedOobFiles));
+        await tester.pumpAndSettleAsync();
+
+        expect(mountedCount, equals(1));
+        expect(targetSession.isOobRecoveryOnly(), isTrue);
+      },
+    );
+
+    testWidgets(
+      'autodetected guardian kit falls back to remaining share when newest share is deleted before mount',
+      (WidgetTester tester) async {
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_guardian_deleted_'),
+        );
+        addTearDown(() async {
+          OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = null;
+          OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = null;
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+
+        final mockServer = await tester.runAsync(() => MockS3Server.start());
+        addTearDown(mockServer!.stop);
+        mockServer.registerKey('AKIA_GDEL', 'SECRET_GDEL');
+        const tenant = 'guardian-del-tenant';
+        const bucket = 'guardian-del-vault';
+        final seedSess = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_GDEL',
+            secretKey: 'SECRET_GDEL',
+            passphrase: '',
+          ),
+        );
+        addTearDown(seedSess.dispose);
+        final keyHex = List<String>.filled(64, 'e').join();
+        final words = encodeVaultKeyBip39Words(vaultKeyHex: keyHex);
+        await tester.runAsync(() async {
+          await seedSess.unlockWithBip39Phrase(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_GDEL',
+            secretKey: 'SECRET_GDEL',
+            bip39Phrase: words.join(' '),
+            posture: VaultUnlockPosture.sealedLocalProfile,
+          );
+        });
+        seedSess.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          seedSess,
+          ObjectMetadata(
+            key: 'estate/backup.txt',
+            sizeBytes: BigInt.from(128),
+            dataMap: 'autonomi://{"chunks":["chunk-gd-1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(160),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+
+        final (mintHandle, _) = (await tester.runAsync(
+          () => seedSess.mintFamilyGuardianSet(
+            threshold: 2,
+            total: 3,
+            includeManifestSnapshot: true,
+          ),
+        ))!;
+        final kitShare1Bytes = (await tester.runAsync(
+          () => mintHandle.exportShareFileBytes(
+            shareIndex: 1,
+            includeManifestIfAvailable: true,
+          ),
+        ))!;
+        final share2Bytes = (await tester.runAsync(
+          () => mintHandle.exportShareFileBytes(
+            shareIndex: 2,
+            includeManifestIfAvailable: false,
+          ),
+        ))!;
+        final share3Bytes = (await tester.runAsync(
+          () => mintHandle.exportShareFileBytes(
+            shareIndex: 3,
+            includeManifestIfAvailable: false,
+          ),
+        ))!;
+        mintHandle.close();
+        mintHandle.dispose();
+
+        final now = DateTime.now();
+        File('${tmpDir!.path}/family-share1.s3nomi-guardian-kit')
+          ..writeAsBytesSync(kitShare1Bytes)
+          ..setLastModifiedSync(now);
+        final newestShareFile =
+            File('${tmpDir.path}/vanishing-share2.s3nomi-guardian')
+              ..writeAsBytesSync(share2Bytes)
+              ..setLastModifiedSync(now);
+        File('${tmpDir.path}/remaining-share3.s3nomi-guardian')
+          ..writeAsBytesSync(share3Bytes)
+          ..setLastModifiedSync(now.subtract(const Duration(minutes: 2)));
+
+        OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = <String>[
+          tmpDir.path,
+        ];
+        OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = false;
+
+        final targetSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(targetSession.dispose);
+        var mountedCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: OfflineOobRecoveryCard(
+                session: targetSession,
+                isBusy: false,
+                onRecoveryMounted: () => mountedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog));
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          find.byKey(AppKeys.panelAutodetectedOobRecovery),
+          findsOneWidget,
+        );
+        // Delete the newest selected share after scan before tapping mount.
+        newestShareFile.deleteSync();
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUseAutodetectedOobFiles),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUseAutodetectedOobFiles));
+        await tester.pumpAndSettleAsync();
+
+        expect(mountedCount, equals(1));
+        expect(targetSession.isOobRecoveryOnly(), isTrue);
+      },
+    );
+
+    testWidgets(
+      'autodetected guardian kit prefers companion guardian share over unrelated recovery kit',
+      (WidgetTester tester) async {
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_guardian_precedence_'),
+        );
+        addTearDown(() async {
+          OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = null;
+          OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = null;
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+
+        final mockServer = await tester.runAsync(() => MockS3Server.start());
+        addTearDown(mockServer!.stop);
+        mockServer.registerKey('AKIA_GPREF', 'SECRET_GPREF');
+        const tenant = 'guardian-pref-tenant';
+        const bucket = 'guardian-pref-vault';
+        final seedSess = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_GPREF',
+            secretKey: 'SECRET_GPREF',
+            passphrase: '',
+          ),
+        );
+        addTearDown(seedSess.dispose);
+        final keyHex = List<String>.filled(64, 'f').join();
+        final words = encodeVaultKeyBip39Words(vaultKeyHex: keyHex);
+        await tester.runAsync(() async {
+          await seedSess.unlockWithBip39Phrase(
+            endpoint: mockServer.endpoint,
+            tenant: tenant,
+            bucket: bucket,
+            accessKey: 'AKIA_GPREF',
+            secretKey: 'SECRET_GPREF',
+            bip39Phrase: words.join(' '),
+            posture: VaultUnlockPosture.sealedLocalProfile,
+          );
+        });
+        seedSess.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          seedSess,
+          ObjectMetadata(
+            key: 'estate/pref.txt',
+            sizeBytes: BigInt.from(128),
+            dataMap: 'autonomi://{"chunks":["chunk-gpref-1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(160),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+
+        final (mintHandle, _) = (await tester.runAsync(
+          () => seedSess.mintFamilyGuardianSet(
+            threshold: 2,
+            total: 3,
+            includeManifestSnapshot: true,
+          ),
+        ))!;
+        final kitShare1Bytes = (await tester.runAsync(
+          () => mintHandle.exportShareFileBytes(
+            shareIndex: 1,
+            includeManifestIfAvailable: true,
+          ),
+        ))!;
+        final share2Bytes = (await tester.runAsync(
+          () => mintHandle.exportShareFileBytes(
+            shareIndex: 2,
+            includeManifestIfAvailable: false,
+          ),
+        ))!;
+        mintHandle.close();
+        mintHandle.dispose();
+
+        final now = DateTime.now();
+        File('${tmpDir!.path}/family-share1.s3nomi-guardian-kit')
+          ..writeAsBytesSync(kitShare1Bytes)
+          ..setLastModifiedSync(now);
+        File('${tmpDir.path}/companion-share2.s3nomi-guardian')
+          ..writeAsBytesSync(share2Bytes)
+          ..setLastModifiedSync(now.subtract(const Duration(seconds: 5)));
+        // Unrelated claim recovery kit from another vault must NOT override the guardian pair.
+        File('${tmpDir.path}/unrelated.s3nomi-kit')
+          ..writeAsStringSync(
+            '{"v":1,"m":"claim","ep":"https://other.invalid","tid":"other","bkt":"other","vk":"${List<String>.filled(64, 'a').join()}"}',
+          )
+          ..setLastModifiedSync(now.subtract(const Duration(seconds: 10)));
+
+        OfflineOobRecoveryCard.debugAutodetectSearchDirsOverride = <String>[
+          tmpDir.path,
+        ];
+        OfflineOobRecoveryCard.debugHasSavedSealedProfileOverride = false;
+
+        final targetSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(targetSession.dispose);
+        var mountedCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: OfflineOobRecoveryCard(
+                session: targetSession,
+                isBusy: false,
+                onRecoveryMounted: () => mountedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnOpenOfflineOobRecoveryDialog));
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          find.byKey(AppKeys.panelAutodetectedOobRecovery),
+          findsOneWidget,
+        );
+        expect(find.text('companion-share2.s3nomi-guardian'), findsOneWidget);
+        expect(find.text('unrelated.s3nomi-kit'), findsNothing);
+
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnUseAutodetectedOobFiles),
+        );
+        await tester.tap(find.byKey(AppKeys.btnUseAutodetectedOobFiles));
+        await tester.pumpAndSettleAsync();
+
+        expect(mountedCount, equals(1));
+        expect(targetSession.isOobRecoveryOnly(), isTrue);
+      },
+    );
   });
+
+  group('Manifest Save-As Picker Routing', () {
+    testWidgets(
+      'Android SettingsView prompts SAF createDocument before exporting and aborts cleanly on cancel',
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+      (tester) async {
+        final dlDir = Directory.systemTemp.createTempSync(
+          's3nomi_android_settings_manifest_',
+        );
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(AndroidSafBridge.channel, null);
+          if (dlDir.existsSync()) {
+            dlDir.deleteSync(recursive: true);
+          }
+        });
+
+        var cancelCreate = true;
+        final events = <String>[];
+        final createdFileNames = <String>[];
+        final openWrites = <int, BytesBuilder>{};
+        final savedDocs = <String, Uint8List>{};
+        final openWriteUris = <int, String>{};
+        var nextHandle = 10;
+
+        messenger.setMockMethodCallHandler(AndroidSafBridge.channel, (
+          call,
+        ) async {
+          events.add(call.method);
+          final args =
+              (call.arguments as Map?)?.cast<String, Object?>() ??
+              const <String, Object?>{};
+          switch (call.method) {
+            case 'createDocument':
+              createdFileNames.add((args['fileName'] as String?) ?? '');
+              if (cancelCreate) return null;
+              final name = (args['fileName'] as String?) ?? 'manifest.v3';
+              final uri =
+                  'content://com.android.externalstorage.documents/document/usb%3A$name';
+              return <String, Object?>{'uri': uri, 'displayName': name};
+            case 'openDocumentWriteStream':
+              final id = nextHandle++;
+              openWrites[id] = BytesBuilder(copy: false);
+              openWriteUris[id] = args['uri'] as String;
+              return id;
+            case 'writeDocumentStreamChunk':
+              final id = args['handleId'] as int;
+              final bytes = args['bytes'] as Uint8List;
+              openWrites[id]!.add(Uint8List.fromList(bytes));
+              return bytes.length;
+            case 'closeDocumentWriteStream':
+              final id = args['handleId'] as int;
+              final uri = openWriteUris.remove(id)!;
+              savedDocs[uri] = openWrites.remove(id)!.takeBytes();
+              return true;
+            case 'abortDocumentWriteStream':
+              final id = args['handleId'] as int?;
+              if (id != null) {
+                openWrites.remove(id);
+                openWriteUris.remove(id);
+              }
+              return true;
+            default:
+              return null;
+          }
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'android-manifest-tenant',
+            bucket: 'android-manifest-bkt',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'AndroidManifestPass!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+        session.setDownloadsDirOverride(path: dlDir.path);
+        session.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'vault/doc.txt',
+            sizeBytes: BigInt.from(42),
+            dataMap: 'autonomi://{"chunks":["doc1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(42),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+
+        await tester.pumpWidget(
+          _TestMaterialHarness(child: SettingsView(session: session)),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final recoveryTab = find.byKey(AppKeys.settingsCategoryRecovery);
+        await tester.ensureVisible(recoveryTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(recoveryTab);
+        await tester.pumpAndSettleAsync();
+
+        final exportBtn = find.byKey(AppKeys.btnExportSealedRecoveryManifest);
+        await tester.ensureVisible(exportBtn);
+        await tester.tap(exportBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          createdFileNames,
+          equals(<String>['android-manifest-bkt.s3nomi-manifest.v3']),
+        );
+        expect(events, isNot(contains('openDocumentWriteStream')));
+        expect(savedDocs, isEmpty);
+        expect(dlDir.listSync(), isEmpty);
+
+        cancelCreate = false;
+        await tester.tap(exportBtn);
+        await tester.pumpUntilWidgetFound(find.byType(SnackBar));
+        await tester.pumpAndSettleAsync();
+
+        expect(savedDocs.length, equals(1));
+        expect(
+          savedDocs.values.single.sublist(0, 4),
+          equals(<int>[0x53, 0x33, 0x4E, 0x03]),
+        );
+        expect(dlDir.listSync(), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Android executeLapsedManifestRescue prompts SAF createDocument before exporting and aborts cleanly on cancel',
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+      (tester) async {
+        final dlDir = Directory.systemTemp.createTempSync(
+          's3nomi_android_rescue_manifest_',
+        );
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(AndroidSafBridge.channel, null);
+          if (dlDir.existsSync()) {
+            dlDir.deleteSync(recursive: true);
+          }
+        });
+
+        var cancelCreate = true;
+        final events = <String>[];
+        final createdFileNames = <String>[];
+        final openWrites = <int, BytesBuilder>{};
+        final openWriteUris = <int, String>{};
+        final savedDocs = <String, Uint8List>{};
+        var nextHandle = 20;
+
+        messenger.setMockMethodCallHandler(AndroidSafBridge.channel, (
+          call,
+        ) async {
+          events.add(call.method);
+          final args =
+              (call.arguments as Map?)?.cast<String, Object?>() ??
+              const <String, Object?>{};
+          switch (call.method) {
+            case 'createDocument':
+              createdFileNames.add((args['fileName'] as String?) ?? '');
+              if (cancelCreate) return null;
+              final name = (args['fileName'] as String?) ?? 'rescue.v3';
+              final uri =
+                  'content://com.android.externalstorage.documents/document/usb%3A$name';
+              return <String, Object?>{'uri': uri, 'displayName': name};
+            case 'openDocumentWriteStream':
+              final id = nextHandle++;
+              openWrites[id] = BytesBuilder(copy: false);
+              openWriteUris[id] = args['uri'] as String;
+              return id;
+            case 'writeDocumentStreamChunk':
+              final id = args['handleId'] as int;
+              final bytes = args['bytes'] as Uint8List;
+              openWrites[id]!.add(Uint8List.fromList(bytes));
+              return bytes.length;
+            case 'closeDocumentWriteStream':
+              final id = args['handleId'] as int;
+              final uri = openWriteUris.remove(id)!;
+              savedDocs[uri] = openWrites.remove(id)!.takeBytes();
+              return true;
+            case 'abortDocumentWriteStream':
+              final id = args['handleId'] as int?;
+              if (id != null) {
+                openWrites.remove(id);
+                openWriteUris.remove(id);
+              }
+              return true;
+            default:
+              return null;
+          }
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'android-rescue-tenant',
+            bucket: 'android-rescue-bkt',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'AndroidRescuePass!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+        session.setDownloadsDirOverride(path: dlDir.path);
+        session.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'rescue/item.bin',
+            sizeBytes: BigInt.from(32),
+            dataMap: 'autonomi://{"chunks":["rescuechunk1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(32),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+
+        late BuildContext capturedContext;
+        await tester.pumpWidget(
+          _TestMaterialHarness(
+            child: Builder(
+              builder: (ctx) {
+                capturedContext = ctx;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final cancelledResult = await tester.runAsync(
+          () => executeLapsedManifestRescue(
+            context: capturedContext,
+            session: session,
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(cancelledResult, isFalse);
+        expect(session.isOobRecoveryOnly(), isFalse);
+        expect(
+          createdFileNames,
+          equals(<String>[
+            's3nomi-android-rescue-bkt-rescue.s3nomi-manifest.v3',
+          ]),
+        );
+        expect(events, isNot(contains('openDocumentWriteStream')));
+        expect(savedDocs, isEmpty);
+        expect(dlDir.listSync(), isEmpty);
+
+        cancelCreate = false;
+        final savedResult = await tester.runAsync(
+          () => executeLapsedManifestRescue(
+            context: capturedContext,
+            session: session,
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(savedResult, isTrue);
+        expect(session.isOobRecoveryOnly(), isTrue);
+        expect(savedDocs.length, equals(1));
+        expect(
+          savedDocs.values.single.sublist(0, 4),
+          equals(<int>[0x53, 0x33, 0x4E, 0x03]),
+        );
+        expect(dlDir.listSync(), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Desktop SettingsView prompts destination picker and writes manifest only to selected external directory',
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+      (tester) async {
+        final dlDir = Directory.systemTemp.createTempSync(
+          's3nomi_desktop_settings_dl_',
+        );
+        final externalDir = Directory.systemTemp.createTempSync(
+          's3nomi_desktop_settings_usb_',
+        );
+        final previousPicker = FilePickerPlatform.instance;
+        final stubPicker = _ManifestSaveStubFilePickerPlatform();
+        FilePickerPlatform.instance = stubPicker;
+        SettingsView.debugSaveManifestPathPicker = null;
+        addTearDown(() {
+          FilePickerPlatform.instance = previousPicker;
+          SettingsView.debugSaveManifestPathPicker = null;
+          if (dlDir.existsSync()) {
+            dlDir.deleteSync(recursive: true);
+          }
+          if (externalDir.existsSync()) {
+            externalDir.deleteSync(recursive: true);
+          }
+        });
+
+        final seenTitles = <String?>[];
+        String? nextPickedDir;
+        stubPicker.onGetDirectoryPath = (dialogTitle) async {
+          seenTitles.add(dialogTitle);
+          return nextPickedDir;
+        };
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'desktop-manifest-tenant',
+            bucket: 'desktop-manifest-bkt',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'DesktopManifestPass!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+        session.setDownloadsDirOverride(path: dlDir.path);
+        session.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'vault/external.txt',
+            sizeBytes: BigInt.from(48),
+            dataMap: 'autonomi://{"chunks":["ext1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(48),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+
+        await tester.pumpWidget(
+          _TestMaterialHarness(child: SettingsView(session: session)),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final recoveryTab = find.byKey(AppKeys.settingsCategoryRecovery);
+        await tester.ensureVisible(recoveryTab);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(recoveryTab);
+        await tester.pumpAndSettleAsync();
+
+        final exportBtn = find.byKey(AppKeys.btnExportSealedRecoveryManifest);
+        await tester.ensureVisible(exportBtn);
+
+        // Cancel writes zero files anywhere.
+        nextPickedDir = null;
+        await tester.tap(exportBtn);
+        await tester.pumpAndSettleAsync();
+        expect(seenTitles.length, equals(1));
+        expect(dlDir.listSync(), isEmpty);
+        expect(externalDir.listSync(), isEmpty);
+
+        // Selecting an external directory writes strictly there, leaving Downloads empty.
+        nextPickedDir = externalDir.path;
+        await tester.tap(exportBtn);
+        await tester.pumpUntilWidgetFound(find.byType(SnackBar));
+        await tester.pumpAndSettleAsync();
+        expect(seenTitles.length, equals(2));
+        final exportedFile = File(
+          '${externalDir.path}/desktop-manifest-bkt.s3nomi-manifest.v3',
+        );
+        expect(exportedFile.existsSync(), isTrue);
+        expect(
+          exportedFile.readAsBytesSync().sublist(0, 4),
+          equals(<int>[0x53, 0x33, 0x4E, 0x03]),
+        );
+        expect(dlDir.listSync(), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Desktop executeLapsedManifestRescue prompts destination picker instead of auto-saving to host Downloads and aborts on cancel',
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+      (tester) async {
+        final dlDir = Directory.systemTemp.createTempSync(
+          's3nomi_desktop_rescue_dl_',
+        );
+        final externalDir = Directory.systemTemp.createTempSync(
+          's3nomi_desktop_rescue_usb_',
+        );
+        final previousPicker = FilePickerPlatform.instance;
+        final stubPicker = _ManifestSaveStubFilePickerPlatform();
+        FilePickerPlatform.instance = stubPicker;
+        ExplorerLapsedSubscriptionRescueBanner.debugSaveLapsedRescuePathPicker =
+            null;
+        addTearDown(() {
+          FilePickerPlatform.instance = previousPicker;
+          ExplorerLapsedSubscriptionRescueBanner
+                  .debugSaveLapsedRescuePathPicker =
+              null;
+          if (dlDir.existsSync()) {
+            dlDir.deleteSync(recursive: true);
+          }
+          if (externalDir.existsSync()) {
+            externalDir.deleteSync(recursive: true);
+          }
+        });
+
+        final seenTitles = <String?>[];
+        String? nextPickedDir;
+        stubPicker.onGetDirectoryPath = (dialogTitle) async {
+          seenTitles.add(dialogTitle);
+          return nextPickedDir;
+        };
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'desktop-rescue-tenant',
+            bucket: 'desktop-rescue-bkt',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'DesktopRescuePass!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+        session.setDownloadsDirOverride(path: dlDir.path);
+        session.setGatewaySessionActive(active: true);
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'rescue/usb.bin',
+            sizeBytes: BigInt.from(32),
+            dataMap: 'autonomi://{"chunks":["rescueusb1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(32),
+            lastModifiedEpochMs: 1775800000000,
+          ),
+        );
+
+        late BuildContext capturedContext;
+        await tester.pumpWidget(
+          _TestMaterialHarness(
+            child: Builder(
+              builder: (ctx) {
+                capturedContext = ctx;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Cancel writes zero files and keeps session unmounted.
+        nextPickedDir = null;
+        final cancelledResult = await tester.runAsync(
+          () => executeLapsedManifestRescue(
+            context: capturedContext,
+            session: session,
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(cancelledResult, isFalse);
+        expect(seenTitles.length, equals(1));
+        expect(session.isOobRecoveryOnly(), isFalse);
+        expect(dlDir.listSync(), isEmpty);
+        expect(externalDir.listSync(), isEmpty);
+
+        // Picking an external directory saves strictly there and leaves Downloads empty.
+        nextPickedDir = externalDir.path;
+        final savedResult = await tester.runAsync(
+          () => executeLapsedManifestRescue(
+            context: capturedContext,
+            session: session,
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(savedResult, isTrue);
+        expect(seenTitles.length, equals(2));
+        expect(session.isOobRecoveryOnly(), isTrue);
+        final rescuedFile = File(
+          '${externalDir.path}/s3nomi-desktop-rescue-bkt-rescue.s3nomi-manifest.v3',
+        );
+        expect(rescuedFile.existsSync(), isTrue);
+        expect(
+          rescuedFile.readAsBytesSync().sublist(0, 4),
+          equals(<int>[0x53, 0x33, 0x4E, 0x03]),
+        );
+        expect(dlDir.listSync(), isEmpty);
+      },
+    );
+  });
+}
+
+class _ManifestSaveStubFilePickerPlatform extends FilePickerPlatform {
+  Future<String?> Function(String? dialogTitle)? onGetDirectoryPath;
+
+  @override
+  Future<String?> getDirectoryPath({
+    String? dialogTitle,
+    String? initialDirectory,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    final handler = onGetDirectoryPath;
+    if (handler != null) {
+      return await handler(dialogTitle);
+    }
+    return null;
+  }
 }

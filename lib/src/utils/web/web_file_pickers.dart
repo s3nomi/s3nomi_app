@@ -344,3 +344,19 @@ Future<WebPickedDirectoryForUpload?> pickDirectoryForUploadOnWeb() async {
     },
   );
 }
+
+List<DetectedLocalOobRecoveryFile> scanLocalOobRecoveryFiles(
+  List<String> searchDirs, {
+  List<String> extraFilePaths = const <String>[],
+  bool? isFlutterTestOverride,
+}) => const <DetectedLocalOobRecoveryFile>[];
+
+Future<List<DetectedLocalOobRecoveryFile>> scanLocalOobRecoveryFilesAsync(
+  List<String> searchDirs, {
+  List<String> extraFilePaths = const <String>[],
+  bool? isFlutterTestOverride,
+}) => Future<List<DetectedLocalOobRecoveryFile>>.value(
+  const <DetectedLocalOobRecoveryFile>[],
+);
+
+String? resolveDefaultLocalSealedProfilePath() => null;

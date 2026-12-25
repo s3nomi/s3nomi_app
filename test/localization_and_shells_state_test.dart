@@ -487,7 +487,6 @@ void main() {
 
         for (final locale in s3nomiSupportedLocales) {
           final l10n = lookupAppLocalizations(locale);
-          expect(l10n.zeroKnowledgeNotice, contains('PII/PHI'));
           expect(l10n.objectKeyMetadataWarningHelper, contains('PII/PHI'));
 
           await tester.pumpWidget(
@@ -506,7 +505,10 @@ void main() {
             ),
           );
           await tester.pumpAndSettleAsync();
-          expect(find.text(l10n.zeroKnowledgeNotice), findsOneWidget);
+          expect(
+            find.byKey(AppKeys.selectorConnectionPathEncryptionMode),
+            findsOneWidget,
+          );
 
           await tester.pumpWidget(
             MaterialApp(

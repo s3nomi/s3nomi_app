@@ -425,10 +425,6 @@
   "@passphraseStrengthStrong": {
     "description": "Badge label indicating the entered master passphrase provides strong zero-knowledge protection."
   },
-  "zeroKnowledgeNotice": "Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.",
-  "@zeroKnowledgeNotice": {
-    "description": "Security disclosure explaining what metadata remains visible to the S3 gateway and warning against PII/PHI in keys."
-  },
   "startingLocalServerSemantic": "Starting local s3nomi server and setting up user in progress",
   "@startingLocalServerSemantic": {
     "description": "Accessibility label on the dev sandbox button while the local s3nomi server is starting."
@@ -3000,9 +2996,9 @@
       }
     }
   },
-  "offlineRecoveryRawOnlyToggleTitle": "Passphrase-free Raw Ciphertext Mode (.ndjson / .json)",
+  "offlineRecoveryRawOnlyToggleTitle": "Ciphertext Mode",
   "@offlineRecoveryRawOnlyToggleTitle": {
-    "description": "Switch label in the Offline Out-of-Band Autonomi Recovery dialog enabling passphrase-free raw ciphertext downloads."
+    "description": "Toggle label enabling Ciphertext Mode for unencrypted offline coordinate manifests."
   },
   "offlineRecoveryRawOnlyToggleSubtitle": "For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N\\x03 vault passphrase.",
   "@offlineRecoveryRawOnlyToggleSubtitle": {
@@ -3700,13 +3696,13 @@
   "@errorProfileSecurityEpochDowngrade": {
     "description": "Error summary when a sealed .s3nomi-profile.v3 carries a newer COMPILED_SECURITY_EPOCH than the running s3nomi binary."
   },
-  "errorConnKitCanaryAlreadyExists": "This vault bucket is already initialized with an encryption key, and a connection-only (.s3nomi-kit \"conn\") file carries no Vault Key. Import your full Recovery Kit, 24-word recovery phrase, 2-of-3 Family Guardian cards, or Master Passphrase.",
+  "errorConnKitCanaryAlreadyExists": "This vault bucket is already initialized with an encryption key, and a connection-only setup file (\"conn\") carries no Vault Key. Unlock with your Vault Passphrase, Complete Recovery Kit, or 2-of-3 Family Guardian cards.",
   "@errorConnKitCanaryAlreadyExists": {
-    "description": "Error summary when importing a connection-only \"conn\" .s3nomi-kit on a bucket that already contains an initialized .s3nomi-vault-canary.v3."
+    "description": "Error summary when a connection-only setup payload cannot initialize a bucket that already has a vault canary."
   },
-  "errorRecoveryKitBackupRequired": "Uploads are locked until you save and confirm your complete Recovery Kit or 24-word recovery phrase for this newly minted Vault Key.",
+  "errorRecoveryKitBackupRequired": "Uploads are locked until you save and confirm your complete Recovery Kit for this newly minted Vault Key.",
   "@errorRecoveryKitBackupRequired": {
-    "description": "Error summary blocking uploads until the user saves and confirms their complete Recovery Kit or 24-word phrase for a newly minted Vault Key."
+    "description": "Error summary blocking uploads until the user saves and confirms their complete Recovery Kit."
   },
   "errorWeakLocalProfilePassphrase": "Local Unlock Passphrase is too weak (numeric PINs and short passwords crack rapidly offline). Enter at least 12 characters with strong entropy or generate a multi-word passphrase.",
   "@errorWeakLocalProfilePassphrase": {
@@ -3716,14 +3712,6 @@
   "@vaultPostureSectionTitle": {
     "description": "Section title for the Local Vault Security Posture selector replacing legacy OS Keychain persistence."
   },
-  "vaultPostureColdKitTitle": "Cold Recovery Kit / Guardian Unlock",
-  "@vaultPostureColdKitTitle": {
-    "description": "Radio option title for Cold Recovery Kit or Guardian unlock posture with keys kept strictly in RAM."
-  },
-  "vaultPostureColdKitSubtitle": "Unlock from an offline .s3nomi-kit file, 24-word phrase, or 2-of-3 Guardian cards. Keys live strictly in RAM (zero disk secrets).",
-  "@vaultPostureColdKitSubtitle": {
-    "description": "Subtitle describing Cold Recovery Kit / Guardian unlock using offline .s3nomi-kit files, 24-word phrases, or 2-of-3 Guardian cards."
-  },
   "vaultPostureSealedProfileTitle": "Sealed Local Profile (.s3nomi-profile.v3)",
   "@vaultPostureSealedProfileTitle": {
     "description": "Radio option title for the Argon2id-encrypted .s3nomi-profile.v3 sealed local profile posture."
@@ -3732,13 +3720,9 @@
   "@vaultPostureSealedProfileSubtitle": {
     "description": "Subtitle explaining 64 MiB Argon2id encryption and anti-downgrade security epoch binding for .s3nomi-profile.v3."
   },
-  "vaultPostureEphemeralTitle": "Ephemeral Session Only (Amnesic)",
+  "vaultPostureEphemeralTitle": "Ephemeral",
   "@vaultPostureEphemeralTitle": {
     "description": "Radio option title for Ephemeral Session Only (Amnesic) posture with zero persistent disk secrets."
-  },
-  "vaultPostureEphemeralSubtitle": "Holds credentials and Vault Key strictly in volatile RAM for this session only. Zero secret bytes touch disk or OS Keychain.",
-  "@vaultPostureEphemeralSubtitle": {
-    "description": "Subtitle explaining that Ephemeral Session Only mode keeps credentials and Vault Key strictly in volatile RAM."
   },
   "localUnlockPassphraseLabel": "Local Unlock Passphrase",
   "@localUnlockPassphraseLabel": {
@@ -3760,9 +3744,9 @@
   "@deleteSealedLocalProfileButton": {
     "description": "Button label to securely wipe and delete a stored .s3nomi-profile.v3 local profile."
   },
-  "importColdRecoveryKitButton": "Import .s3nomi-kit / Token",
+  "importColdRecoveryKitButton": "Import Setup Token or Kit",
   "@importColdRecoveryKitButton": {
-    "description": "Button label to import an offline .s3nomi-kit file or s3nomi-kit-v1 token under Cold Recovery Kit unlock."
+    "description": "Button and field label to import a setup token or offline recovery kit."
   },
   "webSealedProfileOptInDisclosure": "Browser storage warning: Saving a sealed profile in browser storage protects secrets with 64 MiB Argon2id, but anyone who copies your local browser profile can attempt offline passphrase cracking. Use a high-entropy Local Unlock Passphrase.",
   "@webSealedProfileOptInDisclosure": {
@@ -3776,21 +3760,17 @@
   "@saveCompleteRecoveryKitGateTitle": {
     "description": "Blocking modal/card title requiring backup of a newly minted Vault Key after importing a connection-only \"conn\" kit."
   },
-  "saveCompleteRecoveryKitGateBody": "Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.",
+  "saveCompleteRecoveryKitGateBody": "Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit now—uploads stay locked until confirmed.",
   "@saveCompleteRecoveryKitGateBody": {
-    "description": "Explanation inside the recovery-kit backup gate warning that the imported \"conn\" file lacked an encryption key and uploads remain locked until backed up."
+    "description": "Body copy explaining that uploads remain locked until the newly minted complete Recovery Kit is downloaded and confirmed."
   },
   "downloadCompleteRecoveryKitButton": "Download Complete .s3nomi-kit",
   "@downloadCompleteRecoveryKitButton": {
     "description": "Action button label to download the complete \"claim\" .s3nomi-kit file containing the newly minted Vault Key."
   },
-  "showBip39RecoveryWordsButton": "Show 24-Word Recovery Phrase",
-  "@showBip39RecoveryWordsButton": {
-    "description": "Action button label to reveal the 24-word BIP-39 recovery phrase for manual offline backup."
-  },
-  "confirmRecoveryKitSavedCheckbox": "I have saved my complete Recovery Kit or 24-word phrase offline",
+  "confirmRecoveryKitSavedCheckbox": "I have saved my complete Recovery Kit offline",
   "@confirmRecoveryKitSavedCheckbox": {
-    "description": "Checkbox label confirming the user has saved their complete Recovery Kit or 24-word phrase offline."
+    "description": "Checkbox label confirming the user has saved their complete Recovery Kit offline."
   },
   "confirmAndUnlockUploadsButton": "Confirm Backup & Unlock Uploads",
   "@confirmAndUnlockUploadsButton": {
@@ -3804,13 +3784,9 @@
   "@offlineRecoveryMethodPassphrase": {
     "description": "Offline key source option selecting Master Passphrase unlock."
   },
-  "offlineRecoveryMethodKit": "Recovery Kit (.s3nomi-kit / Token)",
+  "offlineRecoveryMethodKit": "Recovery Kit or Setup Token",
   "@offlineRecoveryMethodKit": {
-    "description": "Offline key source option selecting a .s3nomi-kit file or token."
-  },
-  "offlineRecoveryMethodBip39": "24-Word BIP-39 Phrase",
-  "@offlineRecoveryMethodBip39": {
-    "description": "Offline key source option selecting a 24-word BIP-39 recovery phrase."
+    "description": "Offline recovery key source option selecting a complete recovery kit or setup token."
   },
   "offlineRecoveryMethodSealedProfile": "Sealed Profile (.s3nomi-profile.v3)",
   "@offlineRecoveryMethodSealedProfile": {
@@ -3819,14 +3795,6 @@
   "offlineRecoveryMethodGuardian": "2-of-3 Family Guardian Cards",
   "@offlineRecoveryMethodGuardian": {
     "description": "Offline key source option selecting 2-of-3 Family Guardian share cards."
-  },
-  "bip39RecoveryPhraseLabel": "24-Word BIP-39 Recovery Phrase",
-  "@bip39RecoveryPhraseLabel": {
-    "description": "Input field label for entering a 24-word BIP-39 recovery phrase."
-  },
-  "bip39RecoveryPhraseHint": "Enter all 24 lowercase English words separated by spaces",
-  "@bip39RecoveryPhraseHint": {
-    "description": "Input field hint instructing the user to enter 24 lowercase English BIP-39 words separated by spaces."
   },
   "pickColdRecoveryKitFileButton": "Select .s3nomi-kit File",
   "@pickColdRecoveryKitFileButton": {
@@ -3872,9 +3840,9 @@
   "@onboardingOptionScanQrTitle": {
     "description": "Tab label for onboarding or rotating credentials by scanning a pairing QR code."
   },
-  "onboardingOptionImportKitTitle": "Import .s3nomi-kit or Paste Token",
+  "onboardingOptionImportKitTitle": "Paste Setup Token or Import Kit",
   "@onboardingOptionImportKitTitle": {
-    "description": "Tab label for onboarding by importing a .s3nomi-kit file or pasting a setup token."
+    "description": "Onboarding option tab label for pasting a setup token or importing a recovery kit."
   },
   "onboardingOptionPairCodeTitle": "Pair via 12-Character Code",
   "@onboardingOptionPairCodeTitle": {
@@ -4486,5 +4454,210 @@
         "type": "String"
       }
     }
+  },
+  "onboardingTokenInputHint": "Paste setup token or recovery payload",
+  "@onboardingTokenInputHint": {
+    "description": "Placeholder hint for setup token and recovery payload text inputs without exposing file extensions."
+  },
+  "recoveryKitPlaintextKeyNotice": "This Recovery Kit file stores your unencrypted vault key directly on disk. Anyone with this file can unlock your vault without a passphrase—keep it offline or encrypted, and do not mix it with Passphrase Setup on the same vault.",
+  "@recoveryKitPlaintextKeyNotice": {
+    "description": "Security disclosure warning that complete recovery kit files contain unencrypted vault keys directly on disk."
+  },
+  "connVaultPassphraseSetupTitle": "Enter Vault Passphrase",
+  "@connVaultPassphraseSetupTitle": {
+    "description": "Heading for the inline passphrase prompt shown after importing connection details for an existing passphrase vault."
+  },
+  "connVaultPassphraseSetupNewTitle": "Create Vault Passphrase",
+  "@connVaultPassphraseSetupNewTitle": {
+    "description": "Heading for the inline passphrase setup prompt shown after importing connection details for an empty vault."
+  },
+  "connVaultPassphraseSetupBody": "Connection details imported for {bucket} ({endpoint}). Enter your Vault Passphrase to unlock this existing vault.",
+  "@connVaultPassphraseSetupBody": {
+    "description": "Summary copy explaining imported connection details and prompting for the existing vault passphrase.",
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      },
+      "endpoint": {
+        "type": "String"
+      }
+    }
+  },
+  "connVaultPassphraseSetupNewBody": "Connection details imported for {bucket} ({endpoint}). This vault is empty—choose a strong Vault Passphrase and confirm it to initialize your vault.",
+  "@connVaultPassphraseSetupNewBody": {
+    "description": "Summary copy explaining imported connection details for an empty vault requiring a new confirmed passphrase.",
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      },
+      "endpoint": {
+        "type": "String"
+      }
+    }
+  },
+  "connVaultPassphraseProbingLabel": "Checking whether this vault is new or already initialized...",
+  "@connVaultPassphraseProbingLabel": {
+    "description": "Progress text shown while checking whether an imported connection vault already has a canary."
+  },
+  "connVaultPassphraseProbeOfflineNotice": "Could not check vault status right now. Enter your Vault Passphrase and we will check when connecting.",
+  "@connVaultPassphraseProbeOfflineNotice": {
+    "description": "Notice shown when probing the imported connection vault fails offline before the user submits."
+  },
+  "connVaultInitializeSubmitButton": "Initialize & Unlock Vault",
+  "@connVaultInitializeSubmitButton": {
+    "description": "Primary action button to initialize a brand-new empty vault with the chosen passphrase and connect."
+  },
+  "connVaultUnlockSubmitButton": "Unlock Vault",
+  "@connVaultUnlockSubmitButton": {
+    "description": "Primary action button to unlock an existing passphrase-protected vault after importing connection details."
+  },
+  "connVaultCancelButton": "Cancel / Change Account",
+  "@connVaultCancelButton": {
+    "description": "Secondary button to leave the inline vault passphrase prompt and return to onboarding options."
+  },
+  "wipeSealedProfileDialogTitle": "Wipe Local Sealed Profile?",
+  "@wipeSealedProfileDialogTitle": {
+    "description": "Confirmation dialog heading shown before permanently wiping the local sealed profile."
+  },
+  "wipeSealedProfileDialogBody": "This permanently overwrites and deletes the local sealed profile (.s3nomi-profile.v3) from this device. Your remote vault data is untouched, but you will need your Vault Passphrase and S3 connection details (or your Complete Recovery Kit / 2-of-3 Family Guardian cards) to sign back in.",
+  "@wipeSealedProfileDialogBody": {
+    "description": "Warning body explaining permanent local deletion and sign-in requirements after wiping .s3nomi-profile.v3."
+  },
+  "wipeSealedProfileCancelButton": "Cancel",
+  "@wipeSealedProfileCancelButton": {
+    "description": "Safe cancel button label inside the wipe local sealed profile confirmation dialog."
+  },
+  "wipeSealedProfileConfirmButton": "Wipe Local Profile",
+  "@wipeSealedProfileConfirmButton": {
+    "description": "Destructive confirmation button label that executes wiping the local sealed profile."
+  },
+  "wipeSealedProfileSuccessMessage": "Local sealed profile (.s3nomi-profile.v3) securely wiped and removed from this device.",
+  "@wipeSealedProfileSuccessMessage": {
+    "description": "Positive acknowledgement shown when an existing local sealed profile is securely deleted and verified absent."
+  },
+  "wipeSealedProfileAlreadyCleanMessage": "No local sealed profile was present on this device — local storage is already clean.",
+  "@wipeSealedProfileAlreadyCleanMessage": {
+    "description": "Acknowledgement shown when wiping completes as a no-op because no local sealed profile existed."
+  },
+  "wipeSealedProfileFailedMessage": "Failed to wipe local sealed profile: {details}",
+  "@wipeSealedProfileFailedMessage": {
+    "description": "Error acknowledgement shown when wiping or verifying removal of the local sealed profile fails.",
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "offlineCiphertextModeDialogTitle": "Enable Ciphertext Mode?",
+  "@offlineCiphertextModeDialogTitle": {
+    "description": "Confirmation dialog heading shown before enabling Ciphertext Mode in offline recovery."
+  },
+  "offlineCiphertextModeDialogBody": "Ciphertext Mode skips decryption and will make encrypted vault files unreadable within the app. Files can only be downloaded as raw encrypted ciphertext, and encrypted .s3nomi-manifest.v3 manifests cannot be opened without unlocking keys—only unencrypted .ndjson coordinate manifests work in Ciphertext Mode.",
+  "@offlineCiphertextModeDialogBody": {
+    "description": "Warning body explaining that Ciphertext Mode skips decryption and renders encrypted vault files unreadable inside the app."
+  },
+  "offlineCiphertextModeCancelButton": "Keep Decryption On",
+  "@offlineCiphertextModeCancelButton": {
+    "description": "Safe cancel button label keeping offline recovery decryption enabled instead of entering Ciphertext Mode."
+  },
+  "offlineCiphertextModeConfirmButton": "Enable Ciphertext Mode",
+  "@offlineCiphertextModeConfirmButton": {
+    "description": "Warning confirmation button label enabling Ciphertext Mode in offline recovery."
+  },
+  "offlineAutodetectedCardBadge": "Saved recovery files found on this device",
+  "@offlineAutodetectedCardBadge": {
+    "description": "Subtle summary badge shown on the offline recovery card when local saved recovery artifacts are detected."
+  },
+  "offlineAutodetectedTitle": "Saved Recovery Files Detected",
+  "@offlineAutodetectedTitle": {
+    "description": "Heading for the quick offline recovery view displayed when local saved recovery files are detected."
+  },
+  "offlineAutodetectedBody": "We found recovery file(s) saved on this device. Use them for quick offline recovery, or switch to Advanced Recovery to pick files manually.",
+  "@offlineAutodetectedBody": {
+    "description": "Explanation copy offering quick offline recovery with detected local files or switching to Advanced Recovery."
+  },
+  "offlineAutodetectedManifestSection": "Detected Manifest",
+  "@offlineAutodetectedManifestSection": {
+    "description": "Section heading above the detected local manifest file selector in quick offline recovery."
+  },
+  "offlineAutodetectedCredentialSection": "Detected Unlock Key",
+  "@offlineAutodetectedCredentialSection": {
+    "description": "Section heading above the detected recovery kit or local sealed profile unlock source."
+  },
+  "offlineAutodetectedSealedProfileLabel": "Local Sealed Profile (.s3nomi-profile.v3)",
+  "@offlineAutodetectedSealedProfileLabel": {
+    "description": "Display label indicating that the device's local sealed profile will be used to unlock the detected manifest."
+  },
+  "offlineAutodetectedUseFilesButton": "Use Detected Files",
+  "@offlineAutodetectedUseFilesButton": {
+    "description": "Primary action button mounting offline recovery directly from autodetected local files."
+  },
+  "offlineAutodetectedAdvancedButton": "Advanced Recovery",
+  "@offlineAutodetectedAdvancedButton": {
+    "description": "Secondary button switching from quick autodetected offline recovery to the full manual recovery form."
+  },
+  "offlineAutodetectedBackButton": "Use Detected Local Files",
+  "@offlineAutodetectedBackButton": {
+    "description": "Link button at the top of Advanced Recovery allowing users to return to detected local recovery files."
+  },
+  "qrScannerAlignPrompt": "Align QR code inside frame",
+  "@qrScannerAlignPrompt": {
+    "description": "Instruction text shown inside the native live camera QR scanner viewfinder overlay."
+  },
+  "qrScannerCancelSemantic": "Cancel QR scan",
+  "@qrScannerCancelSemantic": {
+    "description": "Accessibility label announced for the Cancel button inside the native live camera QR scanner."
+  },
+  "qrScannerFlashOffLabel": "Flash Off",
+  "@qrScannerFlashOffLabel": {
+    "description": "Button label shown on the native QR scanner torch toggle when the camera flash is currently off."
+  },
+  "qrScannerFlashOnLabel": "Flash On",
+  "@qrScannerFlashOnLabel": {
+    "description": "Button label shown on the native QR scanner torch toggle when the camera flash is currently on."
+  },
+  "qrScannerTurnFlashOnSemantic": "Turn flash on",
+  "@qrScannerTurnFlashOnSemantic": {
+    "description": "Accessibility label announced for the native QR scanner torch button when flash is currently off."
+  },
+  "qrScannerTurnFlashOffSemantic": "Turn flash off",
+  "@qrScannerTurnFlashOffSemantic": {
+    "description": "Accessibility label announced for the native QR scanner torch button when flash is currently on."
+  },
+  "connSaveProfileSwitchTitle": "Save Profile",
+  "@connSaveProfileSwitchTitle": {
+    "description": "Label on the passphrase setup card toggle selecting persistent local sealed profile storage."
+  },
+  "connSaveProfileSwitchSubtitle": "Encrypts and saves a local sealed profile (.s3nomi-profile.v3) on this device under your vault passphrase.",
+  "@connSaveProfileSwitchSubtitle": {
+    "description": "Helper text under the passphrase setup toggle when Save Profile is enabled."
+  },
+  "connEphemeralModeActiveSubtitle": "Ephemeral (RAM only): No local profile is saved. Keys and credentials are wiped when locked or closed.",
+  "@connEphemeralModeActiveSubtitle": {
+    "description": "Helper text under the passphrase setup toggle when Ephemeral RAM-only mode is selected."
+  },
+  "connEphemeralWarnDialogTitle": "Switch to Ephemeral Mode?",
+  "@connEphemeralWarnDialogTitle": {
+    "description": "Confirmation dialog title shown when toggling passphrase setup from Save Profile to Ephemeral mode."
+  },
+  "connEphemeralWarnDialogBody": "No local profile will be saved on this device. Your credentials and vault key stay in RAM only and are wiped when the app locks or closes. Next time, you will need your Setup QR or Setup Token (or S3 credentials) and your Vault Passphrase to sign back in.",
+  "@connEphemeralWarnDialogBody": {
+    "description": "Confirmation dialog body warning that Ephemeral mode skips saving a local sealed profile to disk."
+  },
+  "connEphemeralWarnCancelButton": "Keep Save Profile",
+  "@connEphemeralWarnCancelButton": {
+    "description": "Cancel button in the Ephemeral mode warning dialog that preserves Save Profile."
+  },
+  "connEphemeralWarnConfirmButton": "Use Ephemeral Mode",
+  "@connEphemeralWarnConfirmButton": {
+    "description": "Confirm button in the Ephemeral mode warning dialog that enables RAM-only sign-in."
+  },
+  "activeVaultSessionTitle": "Active Vault Session",
+  "@activeVaultSessionTitle": {
+    "description": "Header title shown on the Connection view while a server or offline manifest recovery session is unlocked."
+  },
+  "activeManifestRecoverySessionSubtitle": "Offline manifest recovery is active. You can seal a local profile for faster future unlocks or exit recovery.",
+  "@activeManifestRecoverySessionSubtitle": {
+    "description": "Subtitle explaining local profile sealing and exit controls during an active offline manifest recovery session."
   }
 }

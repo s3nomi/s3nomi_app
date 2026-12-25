@@ -287,10 +287,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get passphraseStrengthStrong => '高强度零知识保险库';
 
   @override
-  String get zeroKnowledgeNotice =>
-      '零知识范围说明：文件内容在本地完成加密；S3 存储桶名称、对象键/路径（文件名）、租户 ID、时间戳及文件大小对网关仍可见（请勿在文件名中包含敏感 PII/PHI 信息）。一旦遗失主口令，任何人都无法找回。';
-
-  @override
   String get startingLocalServerSemantic => '正在启动本地 s3nomi 服务器并配置用户';
 
   @override
@@ -1897,7 +1893,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get offlineRecoveryRawOnlyToggleTitle => '免口令原始密文模式 (.ndjson / .json)';
+  String get offlineRecoveryRawOnlyToggleTitle => '密文模式';
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
@@ -2390,11 +2386,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
-      '此保险库存储桶已使用加密密钥初始化，而仅连接文件（.s3nomi-kit \"conn\"）不包含保险库密钥。请导入完整恢复套件、24 词恢复短语、2-of-3 家庭守护者卡片或主口令。';
+      '此保险库存储桶已使用加密密钥初始化，而仅连接设置文件（\"conn\"）不包含保险库密钥。请使用您的保险库口令、完整恢复套件或 2/3 家庭守护卡解锁。';
 
   @override
   String get errorRecoveryKitBackupRequired =>
-      '在您保存并确认此新生成的保险库密钥的完整恢复套件或 24 词恢复短语之前，上传功能将保持锁定。';
+      '在您保存并确认此新生成的保险库密钥的完整恢复套件之前，上传已锁定。';
 
   @override
   String get errorWeakLocalProfilePassphrase =>
@@ -2404,13 +2400,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get vaultPostureSectionTitle => '本地保险库安全策略（零系统钥匙串）';
 
   @override
-  String get vaultPostureColdKitTitle => '冷恢复套件 / 守护者解锁';
-
-  @override
-  String get vaultPostureColdKitSubtitle =>
-      '通过离线 .s3nomi-kit 文件、24 词短语或 2-of-3 守护者卡片解锁。密钥仅驻留在 RAM 中（磁盘零秘密）。';
-
-  @override
   String get vaultPostureSealedProfileTitle => '密封本地配置文件 (.s3nomi-profile.v3)';
 
   @override
@@ -2418,11 +2407,7 @@ class AppLocalizationsZh extends AppLocalizations {
       '使用 64 MiB Argon2id 本地解锁口令和防降级安全纪元在磁盘上加密凭据与保险库密钥。';
 
   @override
-  String get vaultPostureEphemeralTitle => '仅临时会话（无记忆模式）';
-
-  @override
-  String get vaultPostureEphemeralSubtitle =>
-      '仅在当前会话期间将凭据和保险库密钥严格保存在易失性 RAM 中。零密钥字节写入磁盘或 OS Keychain。';
+  String get vaultPostureEphemeralTitle => '临时';
 
   @override
   String get localUnlockPassphraseLabel => '本地解锁口令';
@@ -2440,7 +2425,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deleteSealedLocalProfileButton => '擦除密封本地配置';
 
   @override
-  String get importColdRecoveryKitButton => '导入 .s3nomi-kit / 令牌';
+  String get importColdRecoveryKitButton => '导入设置令牌或套件';
 
   @override
   String get webSealedProfileOptInDisclosure =>
@@ -2455,16 +2440,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      '您导入的连接文件（\"conn\"）不包含加密密钥，因此 s3nomi 在 RAM 中新生成了一个 256 位保险库密钥。请立即下载完整恢复套件或记录 24 词恢复短语——确认前上传功能将保持锁定。';
+      '您导入的连接文件（\"conn\"）不包含加密密钥，因此 s3nomi 已在内存中生成了新的 256 位保险库密钥。请立即下载完整的恢复套件——确认前上传将保持锁定。';
 
   @override
   String get downloadCompleteRecoveryKitButton => '下载完整 .s3nomi-kit';
 
   @override
-  String get showBip39RecoveryWordsButton => '显示 24 词恢复短语';
-
-  @override
-  String get confirmRecoveryKitSavedCheckbox => '我已离线保存完整恢复套件或 24 词短语';
+  String get confirmRecoveryKitSavedCheckbox => '我已在离线环境中保存了完整的恢复套件';
 
   @override
   String get confirmAndUnlockUploadsButton => '确认备份并解锁上传';
@@ -2476,22 +2458,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get offlineRecoveryMethodPassphrase => '主口令';
 
   @override
-  String get offlineRecoveryMethodKit => '恢复套件 (.s3nomi-kit / 令牌)';
-
-  @override
-  String get offlineRecoveryMethodBip39 => '24 词 BIP-39 短语';
+  String get offlineRecoveryMethodKit => '恢复套件或设置令牌';
 
   @override
   String get offlineRecoveryMethodSealedProfile => '密封配置 (.s3nomi-profile.v3)';
 
   @override
   String get offlineRecoveryMethodGuardian => '2-of-3 家庭守护者卡片';
-
-  @override
-  String get bip39RecoveryPhraseLabel => '24 词 BIP-39 恢复短语';
-
-  @override
-  String get bip39RecoveryPhraseHint => '输入全部 24 个小写英文单词，以空格分隔';
 
   @override
   String get pickColdRecoveryKitFileButton => '选择 .s3nomi-kit 文件';
@@ -2530,7 +2503,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get onboardingOptionScanQrTitle => '扫描配对二维码';
 
   @override
-  String get onboardingOptionImportKitTitle => '导入 .s3nomi-kit 或粘贴令牌';
+  String get onboardingOptionImportKitTitle => '粘贴设置令牌或导入套件';
 
   @override
   String get onboardingOptionPairCodeTitle => '通过 12 位配对码配对';
@@ -2972,4 +2945,160 @@ class AppLocalizationsZh extends AppLocalizations {
   String apkUpdateInstallFailedBanner(String details) {
     return 'Android 更新安装程序失败：$details';
   }
+
+  @override
+  String get onboardingTokenInputHint => '粘贴设置令牌或恢复载荷';
+
+  @override
+  String get recoveryKitPlaintextKeyNotice =>
+      '此恢复套件文件将您未加密的保险库密钥直接存储在磁盘上。任何拥有该文件的人都可以在没有口令的情况下解锁您的保险库——请离线或加密保存，且不要在同一保险库上与口令设置混用。';
+
+  @override
+  String get connVaultPassphraseSetupTitle => '输入保险库口令';
+
+  @override
+  String get connVaultPassphraseSetupNewTitle => '创建保险库口令';
+
+  @override
+  String connVaultPassphraseSetupBody(String bucket, String endpoint) {
+    return '已导入 $bucket（$endpoint）的连接信息。请输入您的保险库口令以解锁此现有保险库。';
+  }
+
+  @override
+  String connVaultPassphraseSetupNewBody(String bucket, String endpoint) {
+    return '已导入 $bucket（$endpoint）的连接信息。此保险库为空——请设置一个强保险库口令并确认以初始化。';
+  }
+
+  @override
+  String get connVaultPassphraseProbingLabel => '正在检查此保险库是新建还是已初始化……';
+
+  @override
+  String get connVaultPassphraseProbeOfflineNotice =>
+      '当前无法检查保险库状态。请输入您的保险库口令，连接时将再次检查。';
+
+  @override
+  String get connVaultInitializeSubmitButton => '初始化并解锁保险库';
+
+  @override
+  String get connVaultUnlockSubmitButton => '解锁保险库';
+
+  @override
+  String get connVaultCancelButton => '取消 / 切换账户';
+
+  @override
+  String get wipeSealedProfileDialogTitle => '清除本地密封配置文件？';
+
+  @override
+  String get wipeSealedProfileDialogBody =>
+      '这将永久覆写并删除此设备上的本地密封配置文件（.s3nomi-profile.v3）。您的远程保险库数据不会受到影响，但重新登录时需要您的保险库口令和 S3 连接信息（或完整恢复套件 / 2/3 家庭守护卡）。';
+
+  @override
+  String get wipeSealedProfileCancelButton => '取消';
+
+  @override
+  String get wipeSealedProfileConfirmButton => '清除本地配置';
+
+  @override
+  String get wipeSealedProfileSuccessMessage =>
+      '本地密封配置文件（.s3nomi-profile.v3）已从此设备安全清除并移除。';
+
+  @override
+  String get wipeSealedProfileAlreadyCleanMessage =>
+      '此设备上未找到本地密封配置文件——本地存储已是干净状态。';
+
+  @override
+  String wipeSealedProfileFailedMessage(String details) {
+    return '清除本地密封配置文件失败：$details';
+  }
+
+  @override
+  String get offlineCiphertextModeDialogTitle => '启用密文模式？';
+
+  @override
+  String get offlineCiphertextModeDialogBody =>
+      '密文模式会跳过解密，这将使加密的保险库文件在应用内无法阅读。文件只能作为原始加密密文下载，且未解锁密钥时无法打开加密的 .s3nomi-manifest.v3 清单——密文模式下仅支持未加密的 .ndjson 坐标清单。';
+
+  @override
+  String get offlineCiphertextModeCancelButton => '保持解密开启';
+
+  @override
+  String get offlineCiphertextModeConfirmButton => '启用密文模式';
+
+  @override
+  String get offlineAutodetectedCardBadge => '在此设备上检测到已保存的恢复文件';
+
+  @override
+  String get offlineAutodetectedTitle => '检测到已保存的恢复文件';
+
+  @override
+  String get offlineAutodetectedBody =>
+      '我们在此设备上发现了已保存的恢复文件。您可以直接使用它们进行快速离线恢复，或切换到高级恢复以手动选择文件。';
+
+  @override
+  String get offlineAutodetectedManifestSection => '检测到的清单';
+
+  @override
+  String get offlineAutodetectedCredentialSection => '检测到的解锁密钥';
+
+  @override
+  String get offlineAutodetectedSealedProfileLabel =>
+      '本地密封配置文件（.s3nomi-profile.v3）';
+
+  @override
+  String get offlineAutodetectedUseFilesButton => '使用检测到的文件';
+
+  @override
+  String get offlineAutodetectedAdvancedButton => '高级恢复';
+
+  @override
+  String get offlineAutodetectedBackButton => '使用检测到的本地文件';
+
+  @override
+  String get qrScannerAlignPrompt => '将二维码对准框内';
+
+  @override
+  String get qrScannerCancelSemantic => '取消二维码扫描';
+
+  @override
+  String get qrScannerFlashOffLabel => '闪光灯关';
+
+  @override
+  String get qrScannerFlashOnLabel => '闪光灯开';
+
+  @override
+  String get qrScannerTurnFlashOnSemantic => '打开闪光灯';
+
+  @override
+  String get qrScannerTurnFlashOffSemantic => '关闭闪光灯';
+
+  @override
+  String get connSaveProfileSwitchTitle => '保存配置文件';
+
+  @override
+  String get connSaveProfileSwitchSubtitle =>
+      '使用您的保险库口令在此设备上加密并保存本地密封配置文件（.s3nomi-profile.v3）。';
+
+  @override
+  String get connEphemeralModeActiveSubtitle =>
+      '临时模式（仅内存）：不保存本地配置文件。锁定或关闭时将清除密钥和凭据。';
+
+  @override
+  String get connEphemeralWarnDialogTitle => '切换到临时模式？';
+
+  @override
+  String get connEphemeralWarnDialogBody =>
+      '此设备上不会保存本地配置文件。您的凭据和保险库密钥仅保留在内存中，在应用锁定或关闭时清除。下次需要重新使用设置二维码或设置令牌（或 S3 凭据）和保险库口令登录。';
+
+  @override
+  String get connEphemeralWarnCancelButton => '保持保存配置文件';
+
+  @override
+  String get connEphemeralWarnConfirmButton => '使用临时模式';
+
+  @override
+  String get activeVaultSessionTitle => '当前保险库会话';
+
+  @override
+  String get activeManifestRecoverySessionSubtitle =>
+      '离线清单恢复已激活。您可以密封本地配置文件以便下次更快解锁，或退出恢复。';
 }

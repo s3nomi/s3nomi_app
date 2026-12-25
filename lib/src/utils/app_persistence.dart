@@ -277,6 +277,32 @@ class PersistedPreferenceSnapshot {
 /// local vault unlock posture, monotonic `SECURITY_EPOCH` anti-downgrade floors,
 /// and explicit opt-in Web `.s3nomi-profile.v3` AEAD blobs.
 class AppPersistenceService {
+  static final Expando<bool> _authenticatedGatewaySessions = Expando<bool>(
+    'authenticatedGatewaySessions',
+  );
+
+  /// Records that [session] completed a genuine online gateway login/unlock
+  /// (distinguishing it from pre-populated unverified `ConnectionConfig`
+  /// instances where Rust `isGatewaySessionActive()` defaults to `true`).
+  static void markGatewaySessionAuthenticated(S3NomiSession session) {
+    if (!session.isDisposed) {
+      _authenticatedGatewaySessions[session] = true;
+    }
+  }
+
+  /// Clears the authenticated-session marker for [session] on lock, forget, or
+  /// recovery exit so login tabs immediately reappear.
+  static void clearGatewaySessionAuthenticated(S3NomiSession session) {
+    _authenticatedGatewaySessions[session] = false;
+  }
+
+  /// Returns whether [session] previously completed an online gateway login or
+  /// unlock and has not since been disposed or cleared.
+  static bool isGatewaySessionAuthenticated(S3NomiSession session) {
+    return !session.isDisposed &&
+        (_authenticatedGatewaySessions[session] == true);
+  }
+
   static const String prefKeyEndpoint = 's3nomi.pref.endpoint';
   static const String prefKeyTenant = 's3nomi.pref.tenant';
   static const String prefKeyBucket = 's3nomi.pref.bucket';
@@ -447,18 +473,6 @@ class AppPersistenceService {
     }
   }
 
-  static String _sanitizePersistedBucket(String? raw) {
-    if (raw == null) return '';
-    final candidate = raw.trim();
-    if (candidate.isEmpty) return '';
-    try {
-      validateBucketName(name: candidate);
-      return candidate;
-    } catch (_) {
-      return '';
-    }
-  }
-
   static T _parseEnumByName<T extends Enum>(
     List<T> values,
     String? raw,
@@ -497,17 +511,41 @@ class AppPersistenceService {
     }
   }
 
+  /// Optional test/override path for `.s3nomi-profile.v3` used by
+  /// `ConnectionAuthController.debugCustomSealedProfilePathOverride`.
+  static String? debugCustomSealedProfilePathOverride;
+
+  /// Persists the KDF `tenant` hint solely so 1-passphrase `.s3nomi-profile.v3`
+  /// unlock works without pre-filling Advanced Entry fields on startup.
+  Future<void> saveSealedProfileTenantHint(String tenant) async {
+    final clean = _sanitizePersistedTenant(tenant);
+    if (clean.isEmpty) {
+      await _prefs.remove(prefKeyTenant);
+    } else {
+      await _prefs.setString(prefKeyTenant, clean);
+    }
+  }
+
+  /// Reads the stored KDF `tenant` hint for unsealing `.s3nomi-profile.v3`.
+  Future<String> loadSealedProfileTenantHint() async {
+    return _sanitizePersistedTenant(await _prefs.getString(prefKeyTenant));
+  }
+
+  /// Removes any stored KDF `tenant` hint from `SharedPreferences`.
+  Future<void> clearSealedProfileTenantHint() async {
+    await _prefs.remove(prefKeyTenant);
+  }
+
   Future<PersistedPreferenceSnapshot> loadSnapshot() async {
     await _awaitPendingPreferenceWrites();
     final endpoint = _sanitizePersistedEndpoint(
       await _prefs.getString(prefKeyEndpoint),
     );
-    final tenant = _sanitizePersistedTenant(
-      await _prefs.getString(prefKeyTenant),
-    );
-    final bucket = _sanitizePersistedBucket(
-      await _prefs.getString(prefKeyBucket),
-    );
+    // Never persist or restore default bucket in SharedPreferences; `.s3nomi-profile.v3`
+    // stores the bucket encrypted inside its AEAD payload.
+    if (await _prefs.getString(prefKeyBucket) != null) {
+      await _prefs.remove(prefKeyBucket);
+    }
     final designSystem = _parseEnumByName(
       AppDesignSystem.values,
       await _prefs.getString(prefKeyDesignSystem),
@@ -541,11 +579,18 @@ class AppPersistenceService {
     final rawPosture = await _prefs.getString(prefKeyVaultUnlockPosture);
     final hasExplicitVaultUnlockPosture =
         rawPosture != null && rawPosture.trim().isNotEmpty;
-    final vaultUnlockPosture = _parseEnumByName(
+    final defaultPosture = isWebEnvironment
+        ? VaultUnlockPosture.ephemeralRamOnly
+        : VaultUnlockPosture.sealedLocalProfile;
+    final parsedPosture = _parseEnumByName(
       VaultUnlockPosture.values,
       rawPosture,
-      VaultUnlockPosture.ephemeralRamOnly,
+      defaultPosture,
     );
+    final vaultUnlockPosture =
+        parsedPosture == VaultUnlockPosture.coldKitOrGuardian
+        ? defaultPosture
+        : parsedPosture;
     final rawSecurityEpoch = await _prefs.getString(
       prefKeyMaxSeenSecurityEpoch,
     );
@@ -561,6 +606,20 @@ class AppPersistenceService {
     final webSealedProfileConsent =
         await _prefs.getBool(prefKeyWebSealedProfileConsent) ?? false;
     final hasWebSealedProfile = await hasWebOptInSealedProfile();
+    // Keep `loadSnapshot()` 100% pure `_prefs` (never await native Rust FRB file
+    // probes here, which would deadlock Flutter `FakeAsync` tests). On Web we can
+    // scrub stale `prefKeyTenant` immediately; on Native, `ConnectionAuthController`
+    // scrubs it after probing `hasNativeSealedProfile`.
+    final String tenant;
+    if (isWebEnvironment && !hasWebSealedProfile) {
+      if (await _prefs.getString(prefKeyTenant) != null) {
+        await _prefs.remove(prefKeyTenant);
+      }
+      tenant = '';
+    } else {
+      tenant = _sanitizePersistedTenant(await _prefs.getString(prefKeyTenant));
+    }
+    const bucket = '';
 
     final vaultEpochStateJson = await _prefs.getString(prefKeyVaultEpochState);
     final rawUpdaterSeq = await _prefs.getString(prefKeyUpdaterMaxSeenSeq);
@@ -626,8 +685,9 @@ class AppPersistenceService {
     session.updateConfig(
       config: ConnectionConfig(
         endpoint: snap.endpoint,
-        tenant: snap.tenant,
-        bucket: snap.bucket,
+        // Never pre-fill Advanced Entry Tenant ID or Default Bucket on startup.
+        tenant: '',
+        bucket: '',
         accessKey: '',
         secretKey: '',
         passphrase: '',
@@ -837,11 +897,13 @@ class AppPersistenceService {
   }
 
   /// Deletes any Web opt-in sealed profile ciphertext and native `.s3nomi-profile.v3`
-  /// file on disk (`33.1`).
+  /// file on disk (`33.1`), along with any stored tenant KDF hint or legacy bucket key.
   Future<bool> wipeSealedLocalProfile({String? customPath}) async {
     final hadWeb = await hasWebOptInSealedProfile();
     await _prefs.remove(prefKeyWebOptInSealedProfileB64);
     await _prefs.setBool(prefKeyWebSealedProfileConsent, false);
+    await _prefs.remove(prefKeyTenant);
+    await _prefs.remove(prefKeyBucket);
     var deletedNative = false;
     if (!isWebEnvironment && isRustFfiReady) {
       try {
@@ -852,6 +914,32 @@ class AppPersistenceService {
         );
       }
     }
+    return hadWeb || deletedNative;
+  }
+
+  /// Securely wipes any Web opt-in sealed profile ciphertext and native
+  /// `.s3nomi-profile.v3` file on disk, propagating I/O errors and verifying
+  /// post-wipe absence rather than swallowing failures.
+  Future<bool> wipeSealedLocalProfileStrict({String? customPath}) async {
+    final hadWeb = await hasWebOptInSealedProfile();
+    await _prefs.remove(prefKeyWebOptInSealedProfileB64);
+    await _prefs.setBool(prefKeyWebSealedProfileConsent, false);
+    if (await hasWebOptInSealedProfile()) {
+      throw StateError(
+        'Web sealed profile remained in local storage after wipe attempt',
+      );
+    }
+    var deletedNative = false;
+    if (!isWebEnvironment && isRustFfiReady) {
+      deletedNative = await deleteNativeSealedProfile(customPath: customPath);
+      if (await hasNativeSealedProfile(customPath: customPath)) {
+        throw StateError(
+          'Sealed local profile remained on disk after wipe attempt',
+        );
+      }
+    }
+    await _prefs.remove(prefKeyTenant);
+    await _prefs.remove(prefKeyBucket);
     return hadWeb || deletedNative;
   }
 
@@ -968,32 +1056,29 @@ class AppPersistenceService {
     await _prefs.setString(prefKeyShareableUploadPreference, preference.name);
   }
 
+  /// Removes any legacy persisted bucket key without storing bucket names on disk.
   Future<void> persistActiveBucket(String bucketName) async {
-    final clean = _sanitizePersistedBucket(bucketName);
-    await _prefs.setString(prefKeyBucket, clean);
+    await _prefs.remove(prefKeyBucket);
   }
 
-  /// Persists non-sensitive connection profile, active [VaultUnlockPosture],
-  /// monotonic `SECURITY_EPOCH`, and UI preferences on successful gateway
-  /// authentication (`33.1`, `45.1`).
+  /// Persists non-sensitive endpoint, active [VaultUnlockPosture], monotonic
+  /// `SECURITY_EPOCH`, and UI preferences on successful gateway authentication
+  /// (`33.1`, `45.1`). Never writes `tenant` or `bucket` into `SharedPreferences`
+  /// on ordinary/ephemeral logins; sealed-profile KDF tenant hints are stored
+  /// exclusively via [saveSealedProfileTenantHint].
   Future<void> persistConnectionSuccess({
     required S3NomiSession session,
     bool persistUnlockPosture = true,
   }) async {
     final cfg = session.getConfig();
-    final activeBucket = session.currentBucket().trim().isNotEmpty
-        ? session.currentBucket().trim()
-        : cfg.bucket.trim();
 
-    await _prefs.setString(
-      prefKeyEndpoint,
-      _sanitizePersistedEndpoint(cfg.endpoint),
-    );
-    await _prefs.setString(prefKeyTenant, _sanitizePersistedTenant(cfg.tenant));
-    await _prefs.setString(
-      prefKeyBucket,
-      _sanitizePersistedBucket(activeBucket),
-    );
+    if (cfg.endpoint.trim().isNotEmpty) {
+      final sanitizedEndpoint = _sanitizePersistedEndpoint(cfg.endpoint);
+      if (sanitizedEndpoint.isNotEmpty) {
+        await _prefs.setString(prefKeyEndpoint, sanitizedEndpoint);
+      }
+    }
+    await _prefs.remove(prefKeyBucket);
     if (persistUnlockPosture) {
       final posture = session.getUnlockPosture();
       await persistVaultUnlockPosture(posture);
@@ -1005,15 +1090,20 @@ class AppPersistenceService {
 
   /// Locks the vault immediately (`session.lockVault()`) and scrubs platform OOB web caches.
   Future<void> lockVault(S3NomiSession session) async {
+    clearGatewaySessionAuthenticated(session);
     session.lockVault();
     scrubPlatformOobWebCaches();
   }
 
-  /// Zeroizes all S3 credentials + vault key in memory (`session.forgetCredentials()`)
-  /// removes persisted local vault epoch clocks, and scrubs platform OOB web caches.
+  /// Zeroizes all S3 credentials + vault key in memory (`session.forgetCredentials()`),
+  /// removes persisted local vault epoch clocks and any stored tenant/bucket keys,
+  /// and scrubs platform OOB web caches.
   Future<void> forgetAllCredentials(S3NomiSession session) async {
+    clearGatewaySessionAuthenticated(session);
     session.forgetCredentials();
     await _prefs.remove(prefKeyVaultEpochState);
+    await _prefs.remove(prefKeyTenant);
+    await _prefs.remove(prefKeyBucket);
     scrubPlatformOobWebCaches();
   }
 }

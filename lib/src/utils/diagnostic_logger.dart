@@ -19,7 +19,7 @@ class AppDiagnosticLogger extends ChangeNotifier {
   static const int maxEntries = 100;
   static const int maxFieldChars = 4096;
   static const int _operationalDedupWindowMs = 500;
-  static const String appVersion = '1.0.2+3';
+  static const String appVersion = '1.0.3+4';
 
   static AppDiagnosticLogger _instance = AppDiagnosticLogger();
   static AppDiagnosticLogger get instance => _instance;

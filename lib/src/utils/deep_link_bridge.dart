@@ -1,9 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Receives `s3nomi://share/...` and `s3nomi://claim/...` custom URI deep links from CLI args
-/// (Linux/Windows) or native platform channels (Android/iOS/macOS) without ever logging secret
-/// `#fragment` values.
+/// Receives `s3nomi://share/...`, `s3nomi://claim/...`, and `s3nomi://guardian/...`
+/// custom URI deep links from CLI args (Linux/Windows) or native platform channels
+/// (Android/iOS/macOS) without ever logging secret `#fragment` values.
 class DeepLinkBridge {
   static const MethodChannel _channel = MethodChannel(
     'com.s3nomi.app/deep_link',
@@ -48,13 +48,15 @@ class DeepLinkBridge {
     }
   }
 
-  /// Returns `true` when `raw` begins with `s3nomi://share/` or `s3nomi://claim/`.
+  /// Returns `true` when `raw` begins with `s3nomi://share/`, `s3nomi://claim/`,
+  /// or `s3nomi://guardian/` (case-insensitive).
   static bool isSupportedS3nomiDeepLink(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return false;
     final lower = trimmed.toLowerCase();
     return lower.startsWith('s3nomi://share/') ||
-        lower.startsWith('s3nomi://claim/');
+        lower.startsWith('s3nomi://claim/') ||
+        lower.startsWith('s3nomi://guardian/');
   }
 
   /// Returns and clears the pending deep link URI so it is processed once and scrubbed promptly.

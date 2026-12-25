@@ -17,7 +17,7 @@ use super::metrics::{
 };
 use super::oob_recovery::{OfflineManifestRecoverySummary, RecoveryManifestExportResult};
 use super::transfers::{for_each_gateway_object_page, GatewayListSource};
-use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::errors::S3nomiError;
 use crate::fs_security::validate_downloads_dir_path;
 use crate::local_profile::kit_codec::validate_s3_credential_pair;
 use crate::local_profile::{
@@ -27,9 +27,8 @@ use crate::local_profile::{
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     ensure_endpoint_secure_transport, is_empty_or_slash_only_key, is_reserved_vault_sentinel_key,
-    is_vault_canary_key, normalize_bucket_name, normalize_object_key,
-    reject_reserved_vault_sentinel_key, validate_tenant_name, VAULT_CANARY_OBJECT_KEY,
-    VAULT_EPOCH_OBJECT_KEY,
+    normalize_bucket_name, normalize_object_key, reject_reserved_vault_sentinel_key,
+    validate_tenant_name,
 };
 use crate::session_core::{
     probe_or_init_bucket_vault_remote, BucketCatalogStore, KeyDerivationPrep, QuotaTracker,
@@ -622,11 +621,34 @@ impl MintedGuardianSetHandle {
     }
 }
 
+pub(crate) struct SessionQrScanRollbackCheckpoint {
+    pub(crate) catalog: BucketCatalogStore,
+    pub(crate) quota: QuotaTracker,
+    pub(crate) oob_state: SessionOobState,
+}
+
+impl Zeroize for SessionQrScanRollbackCheckpoint {
+    fn zeroize(&mut self) {
+        self.oob_state.clear_hydrated_coordinates();
+        self.oob_state.zeroize();
+        self.catalog.clear_all();
+    }
+}
+
+impl Drop for SessionQrScanRollbackCheckpoint {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for SessionQrScanRollbackCheckpoint {}
+
 pub(crate) struct S3nomiSessionInner {
     pub(crate) vault_auth: VaultAuthState,
     pub(crate) catalog: BucketCatalogStore,
     pub(crate) quota: QuotaTracker,
     pub(crate) oob_state: SessionOobState,
+    pub(crate) qr_scan_checkpoint: Option<SessionQrScanRollbackCheckpoint>,
     pub(crate) spawned_server: Option<LocalServerInfo>,
     pub(crate) fast_mode: bool,
     /// Optional session-scoped writable Downloads directory override checked before
@@ -639,6 +661,9 @@ pub(crate) struct S3nomiSessionInner {
 
 impl Zeroize for S3nomiSessionInner {
     fn zeroize(&mut self) {
+        if let Some(mut cp) = self.qr_scan_checkpoint.take() {
+            cp.zeroize();
+        }
         self.vault_auth.zeroize();
         self.oob_state.zeroize();
         if let Some(srv) = self.spawned_server.as_mut() {
@@ -755,6 +780,9 @@ impl S3nomiSessionInner {
     }
 
     pub(crate) fn exit_recovery_and_restore_profile(&mut self, keep_saved_s3_keys: bool) {
+        if let Some(mut cp) = self.qr_scan_checkpoint.take() {
+            cp.zeroize();
+        }
         let restored_cfg = self.oob_state.exit_recovery_mode_taking_saved_config();
         self.vault_auth.forget_credentials();
         self.catalog.clear_all();
@@ -841,6 +869,7 @@ impl S3nomiSession {
                 catalog: BucketCatalogStore::new(initial_bucket),
                 quota: QuotaTracker::new(),
                 oob_state: SessionOobState::new(),
+                qr_scan_checkpoint: None,
                 spawned_server: None,
                 fast_mode: true,
                 downloads_dir_override: None,
@@ -1163,6 +1192,9 @@ impl S3nomiSession {
             inner.exit_recovery_and_restore_profile(true);
             return;
         }
+        if let Some(mut cp) = inner.qr_scan_checkpoint.take() {
+            cp.zeroize();
+        }
         inner.vault_auth.lock_vault();
         inner.oob_state.exit_recovery_mode();
         inner.catalog.clear_cached_objects();
@@ -1187,6 +1219,9 @@ impl S3nomiSession {
         if inner.oob_state.is_recovery_only() {
             inner.exit_recovery_and_restore_profile(false);
             return;
+        }
+        if let Some(mut cp) = inner.qr_scan_checkpoint.take() {
+            cp.zeroize();
         }
         inner.vault_auth.forget_credentials();
         inner.oob_state.exit_recovery_mode();
@@ -1391,7 +1426,17 @@ impl S3nomiSession {
     }
 
     fn probe_bucket_vault_status_impl(&self) -> Result<BucketVaultStatus, S3nomiError> {
-        let preflight_input = self.read_inner().vault_auth.snapshot_gateway_preflight();
+        let (mut preflight_input, has_key_or_passphrase) = {
+            let inner = self.read_inner();
+            let has_kp = inner.vault_auth.has_vault_key_configured()
+                || !inner.vault_auth.config().passphrase.trim().is_empty();
+            (inner.vault_auth.snapshot_gateway_preflight(), has_kp)
+        };
+        if !has_key_or_passphrase {
+            // Allow pre-passphrase `m: conn` setup probes to run transport/tenant/bucket preflight
+            // and inspect bucket occupancy without requiring a derived key yet.
+            preflight_input.has_vault_key = true;
+        }
         let preflight = VaultAuthState::resolve_and_verify_gateway_preflight(preflight_input)?;
 
         let target_bucket = if !preflight.configured_bucket.is_empty() {
@@ -1412,6 +1457,16 @@ impl S3nomiSession {
             inner
                 .vault_auth
                 .apply_resolved_gateway_tenant(&preflight.effective_tenant);
+        }
+
+        if !has_key_or_passphrase {
+            if target_bucket.is_empty() {
+                return Ok(BucketVaultStatus::UninitializedEmptyVault);
+            }
+            return crate::session_core::vault_auth::probe_bucket_vault_presence_without_key(
+                &preflight.http_client,
+                &target_bucket,
+            );
         }
 
         let derived_key = Zeroizing::new(self.derive_vault_key()?);
@@ -3078,8 +3133,24 @@ impl S3nomiSession {
             .oob_state
             .take_pre_recovery_config()
             .unwrap_or_else(|| inner.vault_auth.config().clone());
+        let pre_keyless_vk = inner.vault_auth.keyless_vault_key();
         pre_recovery_cfg.passphrase.zeroize();
         pre_recovery_cfg.passphrase.clear();
+        let lapsed_seal_creds = if !clean_tenant.is_empty()
+            && pre_recovery_cfg.tenant.trim() == clean_tenant
+            && !pre_recovery_cfg.endpoint.trim().is_empty()
+            && !pre_recovery_cfg.access_key.trim().is_empty()
+            && !pre_recovery_cfg.secret_key.is_empty()
+        {
+            Some(crate::session_core::RecoverySealableCredentials {
+                endpoint: pre_recovery_cfg.endpoint.trim().to_string(),
+                access_key: pre_recovery_cfg.access_key.trim().to_string(),
+                secret_key: pre_recovery_cfg.secret_key.clone(),
+                vault_key: pre_keyless_vk,
+            })
+        } else {
+            None
+        };
         inner.vault_auth.forget_credentials();
         inner.catalog.clear_all();
         inner.quota.reset(false);
@@ -3127,6 +3198,9 @@ impl S3nomiSession {
             imported.coordinates_by_key,
             Some(pre_recovery_cfg),
         );
+        inner
+            .oob_state
+            .set_recovery_sealable_credentials(lapsed_seal_creds);
     }
 
     /// Pulls the active bucket's sealed `.s3nomi-manifest.v3` via `GET /_s3nomi/manifest/{bucket}`
@@ -3399,9 +3473,9 @@ impl S3nomiSession {
     /// QR URI from bytes (zeroizing the input buffer immediately) (`33.1`).
     ///
     /// - `"claim"`: installs endpoint/tenant/bucket/S3 creds + keyless `vk` (`derived_key = BLAKE3(vk, tenant)`).
-    /// - `"conn"`: probes `HEAD /.s3nomi-vault-canary.v3` + leading objects BEFORE minting any key; fails
-    ///   closed with `ConnKitCanaryAlreadyExists` if the vault already exists remotely, otherwise mints a
-    ///   fresh CSPRNG 256-bit `vk` and sets `requires_recovery_kit_backup = true`.
+    /// - `"conn"`: installs endpoint/tenant/bucket/S3 creds and `path_mode` with NO vault key and
+    ///   returns `requires_vault_passphrase = true` so the user enters their Vault Passphrase for
+    ///   either initial setup or connecting another device to an existing passphrase vault.
     /// - `"rotate"`: rotates S3 `ak`/`sk` on an already-unlocked vault with matching `(endpoint, tenant)`
     ///   while preserving `derived_key`, `keyless_vault_key`, `verified_vault_buckets`,
     ///   `vault_canary_guard_enabled`, and `current_bucket()`.
@@ -3495,50 +3569,49 @@ impl S3nomiSession {
                 ))
             }
             KitMode::Conn => {
-                probe_conn_kit_no_existing_canary(
-                    &kit.endpoint,
-                    &kit.bucket,
-                    &kit.access_key,
-                    &kit.secret_key,
-                    self.allow_enterprise_os_roots(),
-                )?;
-                let mut vk = Zeroizing::new([0u8; 32]);
-                for _ in 0..8 {
-                    getrandom::getrandom(&mut *vk).map_err(|e| {
-                        S3nomiError::internal(format!(
-                            "OS CSPRNG failed minting keyless vault key: {e}"
-                        ))
-                    })?;
-                    if !crate::crypto_v3::ct_eq_bytes(&vk, &[0u8; 32]) {
-                        break;
-                    }
-                }
-                if crate::crypto_v3::ct_eq_bytes(&vk, &[0u8; 32]) {
-                    return Err(S3nomiError::internal(
-                        "OS CSPRNG yielded an all-zero vault key",
-                    ));
-                }
-                let master_key = Zeroizing::new(
-                    crate::crypto_v3::derive_master_key_from_vault_key(&vk, &kit.tenant)?,
-                );
+                let clean_bucket = normalize_bucket_name(&kit.bucket).to_string();
                 let cfg = ConnectionConfig {
                     endpoint: std::mem::take(&mut kit.endpoint),
                     tenant: std::mem::take(&mut kit.tenant),
-                    bucket: std::mem::take(&mut kit.bucket),
+                    bucket: clean_bucket.clone(),
                     access_key: std::mem::take(&mut kit.access_key),
                     secret_key: std::mem::take(&mut kit.secret_key),
                     passphrase: String::new(),
                 };
-                Ok(self.install_unlocked_profile_into_session(
-                    cfg,
-                    *master_key,
-                    Some(*vk),
-                    kit.path_mode,
+                let summary_ep = cfg.endpoint.clone();
+                let summary_tid = cfg.tenant.clone();
+                let summary_ak = cfg.access_key.clone();
+                {
+                    let mut inner = self.write_inner();
+                    inner.oob_state.exit_recovery_mode();
+                    let matches_local = inner.spawned_server_matches_endpoint(&cfg.endpoint);
+                    inner.quota.reset(matches_local);
+                    let _ = inner.catalog.reset_for_new_context(&clean_bucket);
+                    let diff = crate::session_core::ConfigChangeDiff {
+                        context_changed: true,
+                        secret_key_changed: true,
+                        credentials_changed: true,
+                        next_derived_key: None,
+                        next_keyless_vault_key: None,
+                    };
+                    inner.vault_auth.apply_updated_config(cfg, diff);
+                    inner.vault_auth.set_path_mode(kit.path_mode);
+                    inner.vault_auth.set_unlock_posture(posture);
+                    inner.vault_auth.set_recovery_kit_backup_required(false);
+                }
+                Ok(UnlockedProfileSummary {
+                    endpoint: summary_ep,
+                    tenant: summary_tid,
+                    bucket: clean_bucket,
+                    access_key: summary_ak,
+                    path_mode: kit.path_mode.into(),
                     posture,
-                    true,
-                    false,
-                    false,
-                ))
+                    requires_recovery_kit_backup: false,
+                    requires_vault_passphrase: true,
+                    vault_fingerprint: String::new(),
+                    upgraded_security_epoch: false,
+                    low_entropy_pin_warning: false,
+                })
             }
             KitMode::Rotate => self.apply_rotation_kit(kit, posture),
         }
@@ -3821,7 +3894,7 @@ impl S3nomiSession {
         &self,
         raw_ciphertext_only: bool,
     ) -> Result<OfflineManifestRecoverySummary, S3nomiError> {
-        let (mut manifest_bytes, bucket, tenant, derived_key, path_mode) = {
+        let (mut manifest_bytes, bucket, tenant, derived_key, path_mode, guardian_seal_creds) = {
             let mut inner = self.write_inner();
             let manifest_bytes = inner
                 .vault_auth
@@ -3837,6 +3910,7 @@ impl S3nomiSession {
                         "Session vault key is required to mount pending Guardian offline manifest",
                     )
                 })?);
+            let keyless_vk = inner.vault_auth.keyless_vault_key();
             let cfg = inner.vault_auth.config();
             let cur_bkt = inner.catalog.current_bucket().trim();
             let bucket = if cur_bkt.is_empty() {
@@ -3846,17 +3920,44 @@ impl S3nomiSession {
             };
             let tenant = cfg.tenant.trim().to_string();
             let path_mode = inner.vault_auth.path_mode();
-            (manifest_bytes, bucket, tenant, derived_key, path_mode)
+            let seal_creds = if !raw_ciphertext_only
+                && !cfg.endpoint.trim().is_empty()
+                && !cfg.access_key.trim().is_empty()
+                && !cfg.secret_key.is_empty()
+            {
+                Some(crate::session_core::RecoverySealableCredentials {
+                    endpoint: cfg.endpoint.trim().to_string(),
+                    access_key: cfg.access_key.trim().to_string(),
+                    secret_key: cfg.secret_key.clone(),
+                    vault_key: keyless_vk,
+                })
+            } else {
+                None
+            };
+            (
+                manifest_bytes,
+                bucket,
+                tenant,
+                derived_key,
+                path_mode,
+                seal_creds,
+            )
         };
         let raw_bytes = std::mem::take(&mut *manifest_bytes);
-        self.mount_offline_manifest_recovery_with_prederived_key_from_bytes(
+        let summary = self.mount_offline_manifest_recovery_with_prederived_key_from_bytes(
             raw_bytes,
             bucket,
             tenant,
             *derived_key,
             Some(path_mode),
             raw_ciphertext_only,
-        )
+        )?;
+        if let Some(creds) = guardian_seal_creds {
+            self.write_inner()
+                .oob_state
+                .set_recovery_sealable_credentials(Some(creds));
+        }
+        Ok(summary)
     }
 
     /// Scrubs and zeroizes any unmounted Guardian offline manifest snapshot stashed in session RAM
@@ -4073,6 +4174,29 @@ impl S3nomiSession {
         self.import_claim_qr_payload(payload_str, posture)
     }
 
+    /// Non-mutating live camera frame variant of [`Self::import_claim_qr_payload`].
+    ///
+    /// Returns `Ok(None)` when no valid QR matrix is detected in this video frame (leaving session
+    /// state untouched), `Ok(Some(summary))` when a valid `s3nomi` QR code is imported, and `Err`
+    /// on invalid frame dimensions or when a decoded QR code is not a valid `s3nomi` payload.
+    pub fn try_import_claim_qr_luma_frame(
+        &self,
+        luma: Vec<u8>,
+        width: u32,
+        height: u32,
+        posture: VaultUnlockPosture,
+    ) -> Result<Option<UnlockedProfileSummary>, S3nomiError> {
+        let mut luma_guard = Zeroizing::new(luma);
+        let decoded_res =
+            crate::claim_pairing::try_decode_qr_from_grayscale_frame(&luma_guard, width, height);
+        luma_guard.zeroize();
+        let Some(mut payload) = decoded_res? else {
+            return Ok(None);
+        };
+        let payload_str = std::mem::take(&mut *payload);
+        self.import_claim_qr_payload(payload_str, posture).map(Some)
+    }
+
     /// Decodes a single `S3NOMI://GUARDIAN/V1/...` or `s3nomi://guardian/v1#...` QR code directly
     /// from an 8-bit grayscale camera frame inside `Zeroizing` memory and stages it until quorum
     /// unlocks the vault (`33.2.2`, `40.2`).
@@ -4090,6 +4214,31 @@ impl S3nomiSession {
         let mut payload = decoded_res?;
         let payload_bytes = std::mem::take(&mut *payload).into_bytes();
         self.stage_guardian_share_or_unlock(payload_bytes, posture)
+    }
+
+    /// Non-mutating live camera frame variant of [`Self::stage_guardian_qr_luma_frame_or_unlock`].
+    ///
+    /// Returns `Ok(None)` when no valid QR matrix is detected in this video frame (leaving staged
+    /// shares and session state untouched), `Ok(Some(outcome))` when a valid Guardian QR share is
+    /// staged or unlocks the vault, and `Err` on invalid frame dimensions or when a decoded QR code
+    /// is not a valid Guardian share payload.
+    pub fn try_stage_guardian_qr_luma_frame_or_unlock(
+        &self,
+        luma: Vec<u8>,
+        width: u32,
+        height: u32,
+        posture: VaultUnlockPosture,
+    ) -> Result<Option<PairingConsumeOutcome>, S3nomiError> {
+        let mut luma_guard = Zeroizing::new(luma);
+        let decoded_res =
+            crate::claim_pairing::try_decode_qr_from_grayscale_frame(&luma_guard, width, height);
+        luma_guard.zeroize();
+        let Some(mut payload) = decoded_res? else {
+            return Ok(None);
+        };
+        let payload_bytes = std::mem::take(&mut *payload).into_bytes();
+        self.stage_guardian_share_or_unlock(payload_bytes, posture)
+            .map(Some)
     }
 
     /// Renders a WCAG 2.1 AAA (`21:1` single-`<path>`) inline SVG QR code for the active
@@ -4134,6 +4283,46 @@ impl S3nomiSession {
                 build_id,
             ),
         )
+    }
+
+    /// Captures a `ZeroizeOnDrop` in-RAM rollback checkpoint of `VaultAuthState`, `oob_state`
+    /// (including Offline Manifest Recovery coordinates & sealable credentials), `catalog`, and
+    /// `quota` before live camera QR scanning mutates session state.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn stash_qr_scan_rollback_checkpoint(&self) {
+        let mut inner = self.write_inner();
+        if let Some(mut prev) = inner.qr_scan_checkpoint.take() {
+            prev.zeroize();
+        }
+        inner.vault_auth.stash_qr_scan_rollback_checkpoint();
+        let snapshot = SessionQrScanRollbackCheckpoint {
+            catalog: inner.catalog.clone(),
+            quota: inner.quota.clone(),
+            oob_state: inner.oob_state.snapshot_for_qr_rollback(),
+        };
+        inner.qr_scan_checkpoint = Some(snapshot);
+    }
+
+    /// Restores (`restore = true`) or zeroizes and discards (`restore = false`) the previously
+    /// stashed `ZeroizeOnDrop` QR scan rollback checkpoint inside Rust RAM without exposing
+    /// secret material to Dart.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn restore_or_discard_qr_scan_rollback_checkpoint(&self, restore: bool) {
+        let mut inner = self.write_inner();
+        inner
+            .vault_auth
+            .restore_or_discard_qr_scan_rollback_checkpoint(restore);
+        let Some(mut cp) = inner.qr_scan_checkpoint.take() else {
+            return;
+        };
+        if restore {
+            inner.catalog = std::mem::take(&mut cp.catalog);
+            inner.quota = std::mem::take(&mut cp.quota);
+            let restored_oob = std::mem::replace(&mut cp.oob_state, SessionOobState::new());
+            inner.oob_state.zeroize();
+            inner.oob_state = restored_oob;
+        }
+        cp.zeroize();
     }
 
     /// Seals a validated claim/conn/rotate kit or Guardian share JSON envelope to a remote
@@ -4504,14 +4693,19 @@ impl S3nomiSession {
             )));
         }
 
+        // Check Ciphertext Mode before attempting to derive/seal keys.
+        if self.read_inner().oob_state.is_recovery_raw_only() {
+            return Err(S3nomiError::missing_vault_key(
+                "Cannot seal a local profile in Ciphertext Mode without vault decryption keys",
+            ));
+        }
+
         // Derive master key BEFORE acquiring any lock if passphrase-configured.
         let master_key = Zeroizing::new(self.derive_vault_key()?);
         let payload = {
             let inner = self.read_inner();
-            inner
-                .oob_state
-                .ensure_not_recovery_only("Sealing local vault profile")?;
             let cfg = inner.vault_auth.config();
+            let tenant = cfg.tenant.trim().to_string();
             let active_bucket = {
                 let b = inner.catalog.current_bucket().trim();
                 if b.is_empty() {
@@ -4520,15 +4714,48 @@ impl S3nomiSession {
                     b.to_string()
                 }
             };
-            SealedProfilePayload {
-                endpoint: cfg.endpoint.trim().to_string(),
-                tenant: cfg.tenant.trim().to_string(),
-                bucket: active_bucket,
-                access_key: cfg.access_key.trim().to_string(),
-                secret_key: cfg.secret_key.clone(),
-                vault_key: inner.vault_auth.keyless_vault_key(),
-                master_key: *master_key,
-                path_mode: inner.vault_auth.path_mode(),
+            if inner.oob_state.is_recovery_only() {
+                if inner.oob_state.is_recovery_raw_only() {
+                    return Err(S3nomiError::missing_vault_key(
+                        "Cannot seal a local profile in Ciphertext Mode without vault decryption keys",
+                    ));
+                }
+                let (endpoint, access_key, secret_key, raw_vk) =
+                    if let Some(creds) = inner.oob_state.recovery_sealable_credentials() {
+                        (
+                            creds.endpoint.trim().to_string(),
+                            creds.access_key.trim().to_string(),
+                            creds.secret_key.clone(),
+                            creds.vault_key,
+                        )
+                    } else {
+                        (String::new(), String::new(), String::new(), None)
+                    };
+                let verified_vk = raw_vk.filter(|vk| {
+                    crate::crypto_v3::derive_master_key_from_vault_key(vk, &tenant)
+                        .is_ok_and(|d| crate::crypto_v3::ct_eq_bytes(&d, &master_key))
+                });
+                SealedProfilePayload {
+                    endpoint,
+                    tenant,
+                    bucket: active_bucket,
+                    access_key,
+                    secret_key,
+                    vault_key: verified_vk,
+                    master_key: *master_key,
+                    path_mode: inner.vault_auth.path_mode(),
+                }
+            } else {
+                SealedProfilePayload {
+                    endpoint: cfg.endpoint.trim().to_string(),
+                    tenant,
+                    bucket: active_bucket,
+                    access_key: cfg.access_key.trim().to_string(),
+                    secret_key: cfg.secret_key.clone(),
+                    vault_key: inner.vault_auth.keyless_vault_key(),
+                    master_key: *master_key,
+                    path_mode: inner.vault_auth.path_mode(),
+                }
             }
         };
 
@@ -4601,6 +4828,14 @@ impl S3nomiSession {
             None,
             min_allowed_security_epoch,
         )?;
+        if unsealed.payload.endpoint.trim().is_empty()
+            || unsealed.payload.access_key.trim().is_empty()
+            || unsealed.payload.secret_key.is_empty()
+        {
+            return Err(S3nomiError::auth_failed(
+                "This sealed profile stores offline recovery keys only (no S3 gateway credentials); use Offline Manifest Recovery or sign in with your Setup QR / Connection Kit",
+            ));
+        }
         let low_entropy_pin_warning =
             crate::local_profile::validate_local_profile_passphrase(&pass_guard, true)
                 .unwrap_or(false);
@@ -4763,6 +4998,7 @@ impl S3nomiSession {
             path_mode: path_mode.into(),
             posture,
             requires_recovery_kit_backup,
+            requires_vault_passphrase: false,
             vault_fingerprint,
             upgraded_security_epoch,
             low_entropy_pin_warning,
@@ -4854,6 +5090,7 @@ impl S3nomiSession {
             path_mode: preserved_path_mode.into(),
             posture,
             requires_recovery_kit_backup,
+            requires_vault_passphrase: false,
             vault_fingerprint,
             upgraded_security_epoch: false,
             low_entropy_pin_warning: false,
@@ -4921,119 +5158,6 @@ impl S3nomiSession {
             vault_fingerprint,
         })
     }
-}
-
-fn bucket_has_existing_vault_state(
-    probe_client: &S3HttpClient,
-    bucket: &str,
-) -> Result<Option<String>, S3nomiError> {
-    match probe_client.head_object(bucket, VAULT_CANARY_OBJECT_KEY) {
-        Ok(_) => {
-            return Ok(Some(format!(
-                "Bucket '{bucket}' already has a {VAULT_CANARY_OBJECT_KEY} sentinel; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
-            )));
-        }
-        Err(err) if err.code == S3nomiErrorCode::NotFound => {}
-        Err(err) => return Err(err),
-    }
-
-    match probe_client.head_object(bucket, VAULT_EPOCH_OBJECT_KEY) {
-        Ok(_) => {
-            return Ok(Some(format!(
-                "Bucket '{bucket}' already has a {VAULT_EPOCH_OBJECT_KEY} sentinel; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
-            )));
-        }
-        Err(err) if err.code == S3nomiErrorCode::NotFound => {}
-        Err(err) => return Err(err),
-    }
-
-    let page = probe_client.list_objects_page(bucket, None, 16)?;
-    let has_sentinel = page
-        .objects
-        .iter()
-        .any(|obj| is_vault_canary_key(&obj.key) || is_reserved_vault_sentinel_key(&obj.key));
-    if has_sentinel {
-        return Ok(Some(format!(
-            "Bucket '{bucket}' already contains s3nomi vault sentinels; import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead"
-        )));
-    }
-    let has_existing_vault_objects = page.objects.iter().any(|obj| {
-        !is_reserved_vault_sentinel_key(&obj.key)
-            && !obj.key.ends_with('/')
-            && obj.size_bytes >= crate::crypto_v3::ENVELOPE_OVERHEAD_LEN as u64
-    });
-    if has_existing_vault_objects {
-        return Ok(Some(format!(
-            "Bucket '{bucket}' already contains encrypted vault objects; import your Complete Recovery Kit (\"claim\") or 24-word BIP-39 phrase instead"
-        )));
-    }
-    Ok(None)
-}
-
-const MAX_CONN_KIT_SIBLING_BUCKET_PROBES: usize = 16;
-
-fn probe_conn_kit_no_existing_canary(
-    endpoint: &str,
-    bucket: &str,
-    access_key: &str,
-    secret_key: &str,
-    allow_enterprise_os_roots: bool,
-) -> Result<(), S3nomiError> {
-    let probe_client = S3HttpClient::new_with_enterprise_os_roots(
-        endpoint.to_string(),
-        access_key.to_string(),
-        secret_key.to_string(),
-        allow_enterprise_os_roots,
-    );
-
-    if let Some(reason) = bucket_has_existing_vault_state(&probe_client, bucket)? {
-        return Err(S3nomiError::conn_kit_canary_already_exists(reason));
-    }
-
-    let norm_primary = normalize_bucket_name(bucket);
-    match probe_client.list_buckets() {
-        Ok(buckets) => {
-            let mut siblings = Vec::new();
-            for sibling in buckets {
-                let clean_sibling = normalize_bucket_name(&sibling);
-                if clean_sibling.is_empty()
-                    || clean_sibling == norm_primary
-                    || clean_sibling == "__batch__"
-                {
-                    continue;
-                }
-                siblings.push(clean_sibling.to_string());
-            }
-            if siblings.len() > MAX_CONN_KIT_SIBLING_BUCKET_PROBES {
-                return Err(S3nomiError::conn_kit_canary_already_exists(format!(
-                    "Account already has {} sibling buckets (exceeds fresh setup limit of {MAX_CONN_KIT_SIBLING_BUCKET_PROBES}); import your Complete Recovery Kit (\"claim\"), 24-word BIP-39 phrase, or Guardian Shares instead",
-                    siblings.len()
-                )));
-            }
-            for clean_sibling in siblings {
-                match bucket_has_existing_vault_state(&probe_client, &clean_sibling) {
-                    Ok(Some(reason)) => {
-                        return Err(S3nomiError::conn_kit_canary_already_exists(reason));
-                    }
-                    Ok(None) => {}
-                    Err(err)
-                        if matches!(
-                            err.code,
-                            S3nomiErrorCode::NotFound | S3nomiErrorCode::AuthFailed
-                        ) => {}
-                    Err(err) => return Err(err),
-                }
-            }
-        }
-        Err(err)
-            if matches!(
-                err.code,
-                S3nomiErrorCode::NotFound | S3nomiErrorCode::AuthFailed
-            ) => {}
-        Err(err) => return Err(err),
-    }
-
-    Ok(())
 }
 
 fn resolve_pairing_site_origin(site_origin: Option<&str>) -> &str {

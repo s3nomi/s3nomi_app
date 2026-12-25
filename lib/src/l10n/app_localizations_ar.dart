@@ -297,10 +297,6 @@ class AppLocalizationsAr extends AppLocalizations {
   String get passphraseStrengthStrong => 'خزنة قوية عديمة المعرفة';
 
   @override
-  String get zeroKnowledgeNotice =>
-      'نطاق انعدام المعرفة: تُعمّى محتويات الملفات محلياً؛ بينما تظل أسماء حاويات S3 ومفاتيح/مسارات الكائنات (أسماء الملفات) ومعرّف المستأجر والطوابع الزمنية والأحجام مرئية للبوابة (تجنب تضمين بيانات PII/PHI الحساسة في أسماء الملفات). إذا فُقدت عبارة مرور الخزنة فلا يمكن لأي جهة استعادتها.';
-
-  @override
   String get startingLocalServerSemantic =>
       'جارٍ تشغيل خادم s3nomi المحلي وإعداد المستخدم';
 
@@ -2000,8 +1996,7 @@ class AppLocalizationsAr extends AppLocalizations {
   }
 
   @override
-  String get offlineRecoveryRawOnlyToggleTitle =>
-      'وضع النص المشفّر الخام بدون عبارة مرور (.ndjson / .json)';
+  String get offlineRecoveryRawOnlyToggleTitle => 'وضع النص المشفر';
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
@@ -2523,11 +2518,11 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
-      'حاوية الخزنة هذه مهيأة بالفعل بمفتاح تشفير، وملف الاتصال فقط (.s3nomi-kit \"conn\") لا يحمل أي مفتاح للخزنة. استورد حزمة الاسترداد الكاملة أو عبارة الاسترداد المكونة من 24 كلمة أو بطاقات وصي العائلة 2 من 3 أو عبارة المرور الرئيسية.';
+      'حاوية الخزنة هذه مهيأة بالفعل بمفتاح تشفير، ولا يحتوي ملف الإعداد المخصص للاتصال فقط (\"conn\") على مفتاح خزنة. افتحها باستخدام عبارة مرور الخزنة أو حزمة الاسترداد الكاملة أو بطاقات الأوصياء (2 من 3).';
 
   @override
   String get errorRecoveryKitBackupRequired =>
-      'تم قفل عمليات الرفع حتى تحفظ وتؤكد حزمة الاسترداد الكاملة أو عبارة الاسترداد المكونة من 24 كلمة لمفتاح الخزنة المنشأ حديثًا.';
+      'تم قفل عمليات الرفع حتى تحفظ وتؤكد حزمة الاسترداد الكاملة لمفتاح الخزنة الجديد هذا.';
 
   @override
   String get errorWeakLocalProfilePassphrase =>
@@ -2538,14 +2533,6 @@ class AppLocalizationsAr extends AppLocalizations {
       'وضع أمان الخزنة المحلي (دون سلسلة مفاتيح النظام)';
 
   @override
-  String get vaultPostureColdKitTitle =>
-      'فتح القفل بحزمة الاسترداد الباردة / الوصي';
-
-  @override
-  String get vaultPostureColdKitSubtitle =>
-      'افتح القفل من ملف .s3nomi-kit غير متصل، أو عبارة من 24 كلمة، أو بطاقات وصي 2 من 3. تبقى المفاتيح حصريًا في RAM (صفر أسرار على القرص).';
-
-  @override
   String get vaultPostureSealedProfileTitle =>
       'ملف تعريف محلي مختوم (.s3nomi-profile.v3)';
 
@@ -2554,11 +2541,7 @@ class AppLocalizationsAr extends AppLocalizations {
       'يشفر بيانات الاعتماد ومفتاح الخزنة على القرص باستخدام عبارة فتح قفل محلية Argon2id بسعة 64 MiB وحقبة أمان مضادة للرجوع لإصدار أقدم.';
 
   @override
-  String get vaultPostureEphemeralTitle => 'جلسة مؤقتة فقط (عديمة الأثر)';
-
-  @override
-  String get vaultPostureEphemeralSubtitle =>
-      'يحتفظ ببيانات الاعتماد ومفتاح الخزنة حصريًا في ذاكرة RAM المتطايرة لهذه الجلسة فقط. لا تلمس أي بايتات سرية القرص أو OS Keychain.';
+  String get vaultPostureEphemeralTitle => 'مؤقت';
 
   @override
   String get localUnlockPassphraseLabel => 'عبارة فتح القفل المحلية';
@@ -2577,7 +2560,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get deleteSealedLocalProfileButton => 'مسح الملف المحلي المختوم';
 
   @override
-  String get importColdRecoveryKitButton => 'استيراد .s3nomi-kit / الرمز';
+  String get importColdRecoveryKitButton => 'استيراد رمز الإعداد أو الحزمة';
 
   @override
   String get webSealedProfileOptInDisclosure =>
@@ -2593,18 +2576,14 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'لم يحتوِ ملف الاتصال المستورد (\"conn\") على مفتاح تشفير، لذا أنشأ s3nomi مفتاح خزنة جديدًا بقدرة 256 بت في RAM. نزّل حزمة الاسترداد الكاملة أو سجّل عبارة الاسترداد المكونة من 24 كلمة الآن — تبقى عمليات الرفع مقفلة حتى التأكيد.';
+      'لم يحتوي ملف الاتصال المستورد (\"conn\") على مفتاح تشفير، لذلك أنشأ s3nomi مفتاح خزنة جديدًا بمقاس 256 بت في الذاكرة. قم بتنزيل حزمة الاسترداد الكاملة الآن — ستظل عمليات الرفع مقفلة حتى التأكيد.';
 
   @override
   String get downloadCompleteRecoveryKitButton => 'تنزيل .s3nomi-kit الكامل';
 
   @override
-  String get showBip39RecoveryWordsButton =>
-      'إظهار عبارة الاسترداد المكونة من 24 كلمة';
-
-  @override
   String get confirmRecoveryKitSavedCheckbox =>
-      'لقد حفظت حزمة الاسترداد الكاملة أو عبارة الـ 24 كلمة دون اتصال';
+      'لقد حفظت حزمة الاسترداد الكاملة دون اتصال بالإنترنت';
 
   @override
   String get confirmAndUnlockUploadsButton =>
@@ -2617,10 +2596,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get offlineRecoveryMethodPassphrase => 'عبارة المرور الرئيسية';
 
   @override
-  String get offlineRecoveryMethodKit => 'حزمة الاسترداد (.s3nomi-kit / الرمز)';
-
-  @override
-  String get offlineRecoveryMethodBip39 => 'عبارة BIP-39 من 24 كلمة';
+  String get offlineRecoveryMethodKit => 'حزمة الاسترداد أو رمز الإعداد';
 
   @override
   String get offlineRecoveryMethodSealedProfile =>
@@ -2628,13 +2604,6 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get offlineRecoveryMethodGuardian => 'بطاقات وصي العائلة 2 من 3';
-
-  @override
-  String get bip39RecoveryPhraseLabel => 'عبارة استرداد BIP-39 من 24 كلمة';
-
-  @override
-  String get bip39RecoveryPhraseHint =>
-      'أدخل جميع الكلمات الإنجليزية الـ 24 بأحرف صغيرة مفصولة بمسافات';
 
   @override
   String get pickColdRecoveryKitFileButton => 'اختيار ملف .s3nomi-kit';
@@ -2679,7 +2648,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get onboardingOptionImportKitTitle =>
-      'استيراد .s3nomi-kit أو لصق الرمز';
+      'لصق رمز الإعداد أو استيراد الحزمة';
 
   @override
   String get onboardingOptionPairCodeTitle => 'الإقران عبر رمز من 12 حرفًا';
@@ -3148,4 +3117,165 @@ class AppLocalizationsAr extends AppLocalizations {
   String apkUpdateInstallFailedBanner(String details) {
     return 'فشل مثبّت تحديثات Android: $details';
   }
+
+  @override
+  String get onboardingTokenInputHint => 'الصق رمز الإعداد أو بيانات الاسترداد';
+
+  @override
+  String get recoveryKitPlaintextKeyNotice =>
+      'يخزن ملف حزمة الاسترداد هذا مفتاح الخزنة غير المشفر مباشرةً على القرص. يمكن لأي شخص يملك هذا الملف فتح خزنتك دون عبارة مرور — احتفظ به دون اتصال أو مشفرًا، ولا تخلطه مع إعداد عبارة المرور على الخزنة نفسها.';
+
+  @override
+  String get connVaultPassphraseSetupTitle => 'أدخل عبارة مرور الخزنة';
+
+  @override
+  String get connVaultPassphraseSetupNewTitle => 'أنشئ عبارة مرور للخزنة';
+
+  @override
+  String connVaultPassphraseSetupBody(String bucket, String endpoint) {
+    return 'تم استيراد تفاصيل الاتصال للحاوية $bucket ($endpoint). أدخل عبارة مرور الخزنة لفتح هذه الخزنة الموجودة.';
+  }
+
+  @override
+  String connVaultPassphraseSetupNewBody(String bucket, String endpoint) {
+    return 'تم استيراد تفاصيل الاتصال للحاوية $bucket ($endpoint). هذه الخزنة فارغة — اختر عبارة مرور قوية وأكدها لتهيئة خزنتك.';
+  }
+
+  @override
+  String get connVaultPassphraseProbingLabel =>
+      'جارٍ التحقق مما إذا كانت هذه الخزنة جديدة أم مهيأة مسبقًا...';
+
+  @override
+  String get connVaultPassphraseProbeOfflineNotice =>
+      'تعذر التحقق من حالة الخزنة الآن. أدخل عبارة المرور وسنتحقق عند الاتصال.';
+
+  @override
+  String get connVaultInitializeSubmitButton => 'تهيئة الخزنة وفتحها';
+
+  @override
+  String get connVaultUnlockSubmitButton => 'فتح الخزنة';
+
+  @override
+  String get connVaultCancelButton => 'إلغاء / تغيير الحساب';
+
+  @override
+  String get wipeSealedProfileDialogTitle =>
+      'هل تريد مسح الملف المحلي المختوم؟';
+
+  @override
+  String get wipeSealedProfileDialogBody =>
+      'يؤدي هذا إلى الكتابة فوق الملف المحلي المختوم (.s3nomi-profile.v3) وحذفه نهائيًا من هذا الجهاز. تبقى بيانات خزنتك البعيدة دون مساس، لكنك ستحتاج إلى عبارة مرور الخزنة وتفاصيل اتصال S3 (أو حزمة الاسترداد الكاملة / بطاقات الأوصياء 2 من 3) لتسجيل الدخول مجددًا.';
+
+  @override
+  String get wipeSealedProfileCancelButton => 'إلغاء';
+
+  @override
+  String get wipeSealedProfileConfirmButton => 'مسح الملف المحلي';
+
+  @override
+  String get wipeSealedProfileSuccessMessage =>
+      'تم مسح الملف المحلي المختوم (.s3nomi-profile.v3) وإزالته بأمان من هذا الجهاز.';
+
+  @override
+  String get wipeSealedProfileAlreadyCleanMessage =>
+      'لم يكن هناك أي ملف محلي مختوم على هذا الجهاز — التخزين المحلي نظيف بالفعل.';
+
+  @override
+  String wipeSealedProfileFailedMessage(String details) {
+    return 'تعذر مسح الملف المحلي المختوم: $details';
+  }
+
+  @override
+  String get offlineCiphertextModeDialogTitle =>
+      'هل تريد تفعيل وضع النص المشفر؟';
+
+  @override
+  String get offlineCiphertextModeDialogBody =>
+      'يتخطى وضع النص المشفر عملية فك التشفير وسيجعل ملفات الخزنة المشفرة غير قابلة للقراءة داخل التطبيق. لا يمكن تنزيل الملفات إلا كنص مشفر خام، ولا يمكن فتح بيانات .s3nomi-manifest.v3 المشفرة دون مفاتيح فك القفل — تعمل فقط ملفات الإحداثيات .ndjson غير المشفرة في وضع النص المشفر.';
+
+  @override
+  String get offlineCiphertextModeCancelButton => 'إبقاء فك التشفير مفعلاً';
+
+  @override
+  String get offlineCiphertextModeConfirmButton => 'تفعيل وضع النص المشفر';
+
+  @override
+  String get offlineAutodetectedCardBadge =>
+      'تم العثور على ملفات استرداد محفوظة على هذا الجهاز';
+
+  @override
+  String get offlineAutodetectedTitle => 'تم اكتشاف ملفات استرداد محفوظة';
+
+  @override
+  String get offlineAutodetectedBody =>
+      'عثرنا على ملف أو أكثر للاسترداد محفوظ على هذا الجهاز. استخدمه للاسترداد السريع دون اتصال، أو انتقل إلى الاسترداد المتقدم لاختيار الملفات يدويًا.';
+
+  @override
+  String get offlineAutodetectedManifestSection => 'ملف البيان المكتشف';
+
+  @override
+  String get offlineAutodetectedCredentialSection => 'مفتاح الفتح المكتشف';
+
+  @override
+  String get offlineAutodetectedSealedProfileLabel =>
+      'الملف المحلي المختوم (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineAutodetectedUseFilesButton => 'استخدام الملفات المكتشفة';
+
+  @override
+  String get offlineAutodetectedAdvancedButton => 'الاسترداد المتقدم';
+
+  @override
+  String get offlineAutodetectedBackButton =>
+      'استخدام الملفات المحلية المكتشفة';
+
+  @override
+  String get qrScannerAlignPrompt => 'وجّه رمز QR داخل الإطار';
+
+  @override
+  String get qrScannerCancelSemantic => 'إلغاء مسح رمز QR';
+
+  @override
+  String get qrScannerFlashOffLabel => 'إيقاف الفلاش';
+
+  @override
+  String get qrScannerFlashOnLabel => 'تشغيل الفلاش';
+
+  @override
+  String get qrScannerTurnFlashOnSemantic => 'تشغيل ضوء الفلاش';
+
+  @override
+  String get qrScannerTurnFlashOffSemantic => 'إيقاف ضوء الفلاش';
+
+  @override
+  String get connSaveProfileSwitchTitle => 'حفظ الملف الشخصي';
+
+  @override
+  String get connSaveProfileSwitchSubtitle =>
+      'يُشفّر ويحفظ ملفًا محليًا مختومًا (.s3nomi-profile.v3) على هذا الجهاز باستخدام عبارة مرور الخزنة.';
+
+  @override
+  String get connEphemeralModeActiveSubtitle =>
+      'مؤقت (RAM فقط): لا يُحفظ أي ملف محلي. تُمسح المفاتيح وبيانات الاعتماد عند القفل أو الإغلاق.';
+
+  @override
+  String get connEphemeralWarnDialogTitle => 'التبديل إلى الوضع المؤقت؟';
+
+  @override
+  String get connEphemeralWarnDialogBody =>
+      'لن يُحفظ أي ملف محلي على هذا الجهاز. ستبقى بيانات الاعتماد ومفتاح الخزنة في الذاكرة المؤقتة (RAM) فقط وتُمسح عند قفل التطبيق أو إغلاقه. في المرة القادمة ستحتاج إلى رمز QR أو رمز الإعداد (أو بيانات اعتماد S3) وعبارة مرور الخزنة لتسجيل الدخول مجددًا.';
+
+  @override
+  String get connEphemeralWarnCancelButton => 'إبقاء حفظ الملف الشخصي';
+
+  @override
+  String get connEphemeralWarnConfirmButton => 'استخدام الوضع المؤقت';
+
+  @override
+  String get activeVaultSessionTitle => 'جلسة خزنة نشطة';
+
+  @override
+  String get activeManifestRecoverySessionSubtitle =>
+      'استرداد البيان دون اتصال نشط الآن. يمكنك ختم ملف محلي لفتح أسرع مستقبلاً أو الخروج من الاسترداد.';
 }

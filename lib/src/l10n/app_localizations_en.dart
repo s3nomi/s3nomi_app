@@ -296,10 +296,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get passphraseStrengthStrong => 'Strong Zero-Knowledge Vault';
 
   @override
-  String get zeroKnowledgeNotice =>
-      'Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.';
-
-  @override
   String get startingLocalServerSemantic =>
       'Starting local s3nomi server and setting up user in progress';
 
@@ -2006,8 +2002,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get offlineRecoveryRawOnlyToggleTitle =>
-      'Passphrase-free Raw Ciphertext Mode (.ndjson / .json)';
+  String get offlineRecoveryRawOnlyToggleTitle => 'Ciphertext Mode';
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
@@ -2531,11 +2526,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
-      'This vault bucket is already initialized with an encryption key, and a connection-only (.s3nomi-kit \"conn\") file carries no Vault Key. Import your full Recovery Kit, 24-word recovery phrase, 2-of-3 Family Guardian cards, or Master Passphrase.';
+      'This vault bucket is already initialized with an encryption key, and a connection-only setup file (\"conn\") carries no Vault Key. Unlock with your Vault Passphrase, Complete Recovery Kit, or 2-of-3 Family Guardian cards.';
 
   @override
   String get errorRecoveryKitBackupRequired =>
-      'Uploads are locked until you save and confirm your complete Recovery Kit or 24-word recovery phrase for this newly minted Vault Key.';
+      'Uploads are locked until you save and confirm your complete Recovery Kit for this newly minted Vault Key.';
 
   @override
   String get errorWeakLocalProfilePassphrase =>
@@ -2546,13 +2541,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Local Vault Security Posture (Zero OS Keychain)';
 
   @override
-  String get vaultPostureColdKitTitle => 'Cold Recovery Kit / Guardian Unlock';
-
-  @override
-  String get vaultPostureColdKitSubtitle =>
-      'Unlock from an offline .s3nomi-kit file, 24-word phrase, or 2-of-3 Guardian cards. Keys live strictly in RAM (zero disk secrets).';
-
-  @override
   String get vaultPostureSealedProfileTitle =>
       'Sealed Local Profile (.s3nomi-profile.v3)';
 
@@ -2561,11 +2549,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Encrypts credentials and Vault Key on disk under a 64 MiB Argon2id Local Unlock Passphrase and anti-downgrade security epoch.';
 
   @override
-  String get vaultPostureEphemeralTitle => 'Ephemeral Session Only (Amnesic)';
-
-  @override
-  String get vaultPostureEphemeralSubtitle =>
-      'Holds credentials and Vault Key strictly in volatile RAM for this session only. Zero secret bytes touch disk or OS Keychain.';
+  String get vaultPostureEphemeralTitle => 'Ephemeral';
 
   @override
   String get localUnlockPassphraseLabel => 'Local Unlock Passphrase';
@@ -2584,7 +2568,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deleteSealedLocalProfileButton => 'Wipe Sealed Local Profile';
 
   @override
-  String get importColdRecoveryKitButton => 'Import .s3nomi-kit / Token';
+  String get importColdRecoveryKitButton => 'Import Setup Token or Kit';
 
   @override
   String get webSealedProfileOptInDisclosure =>
@@ -2600,18 +2584,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.';
+      'Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit now—uploads stay locked until confirmed.';
 
   @override
   String get downloadCompleteRecoveryKitButton =>
       'Download Complete .s3nomi-kit';
 
   @override
-  String get showBip39RecoveryWordsButton => 'Show 24-Word Recovery Phrase';
-
-  @override
   String get confirmRecoveryKitSavedCheckbox =>
-      'I have saved my complete Recovery Kit or 24-word phrase offline';
+      'I have saved my complete Recovery Kit offline';
 
   @override
   String get confirmAndUnlockUploadsButton => 'Confirm Backup & Unlock Uploads';
@@ -2623,10 +2604,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get offlineRecoveryMethodPassphrase => 'Master Passphrase';
 
   @override
-  String get offlineRecoveryMethodKit => 'Recovery Kit (.s3nomi-kit / Token)';
-
-  @override
-  String get offlineRecoveryMethodBip39 => '24-Word BIP-39 Phrase';
+  String get offlineRecoveryMethodKit => 'Recovery Kit or Setup Token';
 
   @override
   String get offlineRecoveryMethodSealedProfile =>
@@ -2634,13 +2612,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get offlineRecoveryMethodGuardian => '2-of-3 Family Guardian Cards';
-
-  @override
-  String get bip39RecoveryPhraseLabel => '24-Word BIP-39 Recovery Phrase';
-
-  @override
-  String get bip39RecoveryPhraseHint =>
-      'Enter all 24 lowercase English words separated by spaces';
 
   @override
   String get pickColdRecoveryKitFileButton => 'Select .s3nomi-kit File';
@@ -2684,7 +2655,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get onboardingOptionImportKitTitle =>
-      'Import .s3nomi-kit or Paste Token';
+      'Paste Setup Token or Import Kit';
 
   @override
   String get onboardingOptionPairCodeTitle => 'Pair via 12-Character Code';
@@ -3152,4 +3123,163 @@ class AppLocalizationsEn extends AppLocalizations {
   String apkUpdateInstallFailedBanner(String details) {
     return 'Android update installer failed: $details';
   }
+
+  @override
+  String get onboardingTokenInputHint =>
+      'Paste setup token or recovery payload';
+
+  @override
+  String get recoveryKitPlaintextKeyNotice =>
+      'This Recovery Kit file stores your unencrypted vault key directly on disk. Anyone with this file can unlock your vault without a passphrase—keep it offline or encrypted, and do not mix it with Passphrase Setup on the same vault.';
+
+  @override
+  String get connVaultPassphraseSetupTitle => 'Enter Vault Passphrase';
+
+  @override
+  String get connVaultPassphraseSetupNewTitle => 'Create Vault Passphrase';
+
+  @override
+  String connVaultPassphraseSetupBody(String bucket, String endpoint) {
+    return 'Connection details imported for $bucket ($endpoint). Enter your Vault Passphrase to unlock this existing vault.';
+  }
+
+  @override
+  String connVaultPassphraseSetupNewBody(String bucket, String endpoint) {
+    return 'Connection details imported for $bucket ($endpoint). This vault is empty—choose a strong Vault Passphrase and confirm it to initialize your vault.';
+  }
+
+  @override
+  String get connVaultPassphraseProbingLabel =>
+      'Checking whether this vault is new or already initialized...';
+
+  @override
+  String get connVaultPassphraseProbeOfflineNotice =>
+      'Could not check vault status right now. Enter your Vault Passphrase and we will check when connecting.';
+
+  @override
+  String get connVaultInitializeSubmitButton => 'Initialize & Unlock Vault';
+
+  @override
+  String get connVaultUnlockSubmitButton => 'Unlock Vault';
+
+  @override
+  String get connVaultCancelButton => 'Cancel / Change Account';
+
+  @override
+  String get wipeSealedProfileDialogTitle => 'Wipe Local Sealed Profile?';
+
+  @override
+  String get wipeSealedProfileDialogBody =>
+      'This permanently overwrites and deletes the local sealed profile (.s3nomi-profile.v3) from this device. Your remote vault data is untouched, but you will need your Vault Passphrase and S3 connection details (or your Complete Recovery Kit / 2-of-3 Family Guardian cards) to sign back in.';
+
+  @override
+  String get wipeSealedProfileCancelButton => 'Cancel';
+
+  @override
+  String get wipeSealedProfileConfirmButton => 'Wipe Local Profile';
+
+  @override
+  String get wipeSealedProfileSuccessMessage =>
+      'Local sealed profile (.s3nomi-profile.v3) securely wiped and removed from this device.';
+
+  @override
+  String get wipeSealedProfileAlreadyCleanMessage =>
+      'No local sealed profile was present on this device — local storage is already clean.';
+
+  @override
+  String wipeSealedProfileFailedMessage(String details) {
+    return 'Failed to wipe local sealed profile: $details';
+  }
+
+  @override
+  String get offlineCiphertextModeDialogTitle => 'Enable Ciphertext Mode?';
+
+  @override
+  String get offlineCiphertextModeDialogBody =>
+      'Ciphertext Mode skips decryption and will make encrypted vault files unreadable within the app. Files can only be downloaded as raw encrypted ciphertext, and encrypted .s3nomi-manifest.v3 manifests cannot be opened without unlocking keys—only unencrypted .ndjson coordinate manifests work in Ciphertext Mode.';
+
+  @override
+  String get offlineCiphertextModeCancelButton => 'Keep Decryption On';
+
+  @override
+  String get offlineCiphertextModeConfirmButton => 'Enable Ciphertext Mode';
+
+  @override
+  String get offlineAutodetectedCardBadge =>
+      'Saved recovery files found on this device';
+
+  @override
+  String get offlineAutodetectedTitle => 'Saved Recovery Files Detected';
+
+  @override
+  String get offlineAutodetectedBody =>
+      'We found recovery file(s) saved on this device. Use them for quick offline recovery, or switch to Advanced Recovery to pick files manually.';
+
+  @override
+  String get offlineAutodetectedManifestSection => 'Detected Manifest';
+
+  @override
+  String get offlineAutodetectedCredentialSection => 'Detected Unlock Key';
+
+  @override
+  String get offlineAutodetectedSealedProfileLabel =>
+      'Local Sealed Profile (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineAutodetectedUseFilesButton => 'Use Detected Files';
+
+  @override
+  String get offlineAutodetectedAdvancedButton => 'Advanced Recovery';
+
+  @override
+  String get offlineAutodetectedBackButton => 'Use Detected Local Files';
+
+  @override
+  String get qrScannerAlignPrompt => 'Align QR code inside frame';
+
+  @override
+  String get qrScannerCancelSemantic => 'Cancel QR scan';
+
+  @override
+  String get qrScannerFlashOffLabel => 'Flash Off';
+
+  @override
+  String get qrScannerFlashOnLabel => 'Flash On';
+
+  @override
+  String get qrScannerTurnFlashOnSemantic => 'Turn flash on';
+
+  @override
+  String get qrScannerTurnFlashOffSemantic => 'Turn flash off';
+
+  @override
+  String get connSaveProfileSwitchTitle => 'Save Profile';
+
+  @override
+  String get connSaveProfileSwitchSubtitle =>
+      'Encrypts and saves a local sealed profile (.s3nomi-profile.v3) on this device under your vault passphrase.';
+
+  @override
+  String get connEphemeralModeActiveSubtitle =>
+      'Ephemeral (RAM only): No local profile is saved. Keys and credentials are wiped when locked or closed.';
+
+  @override
+  String get connEphemeralWarnDialogTitle => 'Switch to Ephemeral Mode?';
+
+  @override
+  String get connEphemeralWarnDialogBody =>
+      'No local profile will be saved on this device. Your credentials and vault key stay in RAM only and are wiped when the app locks or closes. Next time, you will need your Setup QR or Setup Token (or S3 credentials) and your Vault Passphrase to sign back in.';
+
+  @override
+  String get connEphemeralWarnCancelButton => 'Keep Save Profile';
+
+  @override
+  String get connEphemeralWarnConfirmButton => 'Use Ephemeral Mode';
+
+  @override
+  String get activeVaultSessionTitle => 'Active Vault Session';
+
+  @override
+  String get activeManifestRecoverySessionSubtitle =>
+      'Offline manifest recovery is active. You can seal a local profile for faster future unlocks or exit recovery.';
 }

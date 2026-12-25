@@ -1251,21 +1251,23 @@ void main() {
         final baseCfg = mockServer.config(bucket: 'non-acl-warn-bucket');
         final session = S3NomiSession(config: baseCfg);
         addTearDown(session.dispose);
-        final connKitBytes = utf8.encode(
+        final claimKitBytes = utf8.encode(
           jsonEncode(<String, Object?>{
             'v': 1,
-            'm': 'conn',
+            'm': 'claim',
             'ep': baseCfg.endpoint,
             'tid': baseCfg.tenant,
             'bkt': baseCfg.bucket,
             'ak': baseCfg.accessKey,
             'sk': baseCfg.secretKey,
+            'vk': base64UrlEncode(List<int>.filled(32, 0x42))
+                .replaceAll('=', ''),
             'pm': 'siv',
           }),
         );
         await tester.runAsync(
           () => session.importKitOrTokenFromBytes(
-            kitBytes: connKitBytes,
+            kitBytes: claimKitBytes,
             posture: VaultUnlockPosture.coldKitOrGuardian,
           ),
         );

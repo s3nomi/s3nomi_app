@@ -166,6 +166,7 @@ class _FakeGuardianPostureSession implements S3NomiSession {
       pathMode: KeylessPathMode.siv,
       posture: posture,
       requiresRecoveryKitBackup: false,
+      requiresVaultPassphrase: false,
       vaultFingerprint: 'A1B2-C3D4',
       upgradedSecurityEpoch: false,
       lowEntropyPinWarning: false,
@@ -367,14 +368,14 @@ void main() {
       expect(offlineMountedCount, equals(1));
       expect(
         controller.unlockPosture,
-        equals(VaultUnlockPosture.coldKitOrGuardian),
+        equals(VaultUnlockPosture.sealedLocalProfile),
       );
       expect(controller.awaitingPostGuardianRestoreReview, isFalse);
       expect(controller.restoredViaGuardianRescue, isFalse);
       expect(controller.stolenDeviceAccessDeactivated, isFalse);
     });
 
-    test('preserves coldKitOrGuardian posture and post-restore stolen-device review state when online', () async {
+    test('normalizes legacy coldKitOrGuardian posture to sealedLocalProfile on native when online', () async {
       final session = _FakeGuardianPostureSession(
         config: emptyConfig(),
         hasPendingManifest: true,
@@ -406,11 +407,11 @@ void main() {
       expectAllZeroed(shareInputs);
       expect(
         session.requestedUnlockPostures,
-        equals(<VaultUnlockPosture>[VaultUnlockPosture.coldKitOrGuardian]),
+        equals(<VaultUnlockPosture>[VaultUnlockPosture.sealedLocalProfile]),
       );
       expect(
         controller.unlockPosture,
-        equals(VaultUnlockPosture.coldKitOrGuardian),
+        equals(VaultUnlockPosture.sealedLocalProfile),
       );
       expect(session.verifyAndConnectCalls, equals(1));
       expect(session.clearPendingManifestCalls, equals(1));

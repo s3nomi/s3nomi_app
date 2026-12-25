@@ -78,3 +78,35 @@ class WebPickedDirectoryForUpload {
     required this.emptyDirs,
   });
 }
+
+/// Classification of locally saved Out-of-Band recovery artifacts discovered on device.
+enum LocalOobFileKind {
+  sealedManifestV3,
+  plainManifestNdjson,
+  completeRecoveryKit,
+  guardianKit,
+  guardianShare,
+  sealedProfileV3,
+}
+
+/// Non-secret metadata describing a locally saved Out-of-Band recovery file.
+class DetectedLocalOobRecoveryFile {
+  final String fileName;
+  final String filePath;
+  final LocalOobFileKind kind;
+  final int sizeBytes;
+  final int modifiedEpochMs;
+
+  const DetectedLocalOobRecoveryFile({
+    required this.fileName,
+    required this.filePath,
+    required this.kind,
+    required this.sizeBytes,
+    required this.modifiedEpochMs,
+  });
+
+  bool get isManifestOrGuardianKit =>
+      kind == LocalOobFileKind.sealedManifestV3 ||
+      kind == LocalOobFileKind.plainManifestNdjson ||
+      kind == LocalOobFileKind.guardianKit;
+}

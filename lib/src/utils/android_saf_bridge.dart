@@ -972,4 +972,60 @@ abstract final class AndroidSafBridge {
       await FilePicker.clearTemporaryFiles();
     } catch (_) {}
   }
+
+  /// Prompts Android SAF `ACTION_CREATE_DOCUMENT` **before** running
+  /// [produceBytes] so user cancellation aborts prior to network/sealing I/O
+  /// and leaves zero host-local copies. Zero-fills produced bytes in `finally`
+  /// and aborts with `deleteDocument: true` on production or stream failure.
+  static Future<({String savedTarget, T meta})?>
+  saveProducedBytesViaSafDocument<T>({
+    required String suggestedFileName,
+    required Future<({Uint8List bytes, T meta})> Function() produceBytes,
+  }) async {
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+    final picked = await createDocument(fileName: safeName);
+    if (picked == null) {
+      return null;
+    }
+    int? handleId;
+    Uint8List? producedBytes;
+    try {
+      final produced = await produceBytes();
+      producedBytes = produced.bytes;
+      handleId = await channel.invokeMethod<int>(
+        'openDocumentWriteStream',
+        <String, Object?>{'uri': picked.uri},
+      );
+      if (handleId == null) {
+        throw StateError(
+          'Android document provider did not return a write handle',
+        );
+      }
+      await channel.invokeMethod<int>(
+        'writeDocumentStreamChunk',
+        <String, Object?>{'handleId': handleId, 'bytes': producedBytes},
+      );
+      final closed = handleId;
+      handleId = null;
+      await channel.invokeMethod<bool>(
+        'closeDocumentWriteStream',
+        <String, Object?>{'handleId': closed},
+      );
+      return (savedTarget: picked.displayName, meta: produced.meta);
+    } catch (_) {
+      try {
+        await channel.invokeMethod<bool>(
+          'abortDocumentWriteStream',
+          <String, Object?>{
+            'handleId': handleId,
+            'uri': picked.uri,
+            'deleteDocument': true,
+          },
+        );
+      } catch (_) {}
+      rethrow;
+    } finally {
+      producedBytes?.fillRange(0, producedBytes.length, 0);
+    }
+  }
 }

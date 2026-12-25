@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Maximum number of custom Autonomi bootstrap multiaddr overrides accepted per session.
 pub const MAX_CUSTOM_OOB_BOOTSTRAP_SEEDS: usize = 64;
@@ -97,6 +97,28 @@ fn scrub_coord_map(map: &RwLock<HashMap<(String, String), ResolvedObjectCoordina
     }
 }
 
+/// Optional S3 gateway credentials and keyless `vk` retained strictly inside primary
+/// `OobRecoveryModeState` RAM so Read-Only Offline Manifest Recovery can reseal `.s3nomi-profile.v3`
+/// without discarding connection info (never cloned to worker sessions; zeroized on exit/drop).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct RecoverySealableCredentials {
+    pub endpoint: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub vault_key: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for RecoverySealableCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoverySealableCredentials")
+            .field("endpoint", &self.endpoint)
+            .field("access_key", &"***REDACTED***")
+            .field("secret_key", &"***REDACTED***")
+            .field("has_vault_key", &self.vault_key.is_some())
+            .finish()
+    }
+}
+
 /// Active Read-Only Gateway-Offline Sovereign Recovery state (`34.4`).
 #[derive(Clone, Debug)]
 pub struct OobRecoveryModeState {
@@ -112,6 +134,9 @@ pub struct OobRecoveryModeState {
     /// Pre-recovery gateway connection profile (with `passphrase` cleared) restored when exiting
     /// temporary Read-Only Offline Recovery mode (`None` on worker clones; zeroized on lock/forget/drop).
     pub pre_recovery_config: Option<ConnectionConfig>,
+    /// Optional S3 credentials & keyless `vk` retained for `.s3nomi-profile.v3` resealing during
+    /// decrypted Offline Manifest Recovery (`None` on worker clones or Ciphertext Mode).
+    pub sealable_credentials: Option<RecoverySealableCredentials>,
 }
 
 /// Session-scoped Out-of-Band routing, telemetry, custom bootstrap seeds, and recovery state (`34.4`).
@@ -154,6 +179,7 @@ impl SessionOobState {
             coordinates: Arc::clone(&r.coordinates),
             is_primary: false,
             pre_recovery_config: None,
+            sealable_credentials: None,
         });
         Self {
             telemetry: Arc::clone(&self.telemetry),
@@ -161,6 +187,41 @@ impl SessionOobState {
             hydrated_coordinates: Arc::clone(&self.hydrated_coordinates),
             recovery_mode,
             is_worker_clone: true,
+        }
+    }
+
+    /// Captures an isolated deep-copied snapshot of this `SessionOobState` (including deep-copied
+    /// `coordinates` / `hydrated_coordinates`, `pre_recovery_config`, and `sealable_credentials`)
+    /// so rolling back a cancelled live QR scan restores Offline Manifest Recovery intact without
+    /// aliasing maps scrubbed by `exit_recovery_mode()`.
+    pub fn snapshot_for_qr_rollback(&self) -> Self {
+        let hydrated_copy = {
+            let guard = self
+                .hydrated_coordinates
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.clone()
+        };
+        let recovery_mode = self.recovery_mode.as_ref().map(|r| {
+            let coords_copy = {
+                let guard = r.coordinates.read().unwrap_or_else(|e| e.into_inner());
+                guard.clone()
+            };
+            OobRecoveryModeState {
+                raw_ciphertext_only: r.raw_ciphertext_only,
+                archive_format_label: r.archive_format_label.clone(),
+                coordinates: Arc::new(RwLock::new(coords_copy)),
+                is_primary: true,
+                pre_recovery_config: r.pre_recovery_config.clone(),
+                sealable_credentials: r.sealable_credentials.clone(),
+            }
+        });
+        Self {
+            telemetry: Arc::clone(&self.telemetry),
+            custom_bootstrap_seeds: self.custom_bootstrap_seeds.clone(),
+            hydrated_coordinates: Arc::new(RwLock::new(hydrated_copy)),
+            recovery_mode,
+            is_worker_clone: self.is_worker_clone,
         }
     }
 
@@ -217,6 +278,24 @@ impl SessionOobState {
             .and_then(|r| r.pre_recovery_config.take())
     }
 
+    pub fn recovery_sealable_credentials(&self) -> Option<&RecoverySealableCredentials> {
+        self.recovery_mode
+            .as_ref()
+            .and_then(|r| r.sealable_credentials.as_ref())
+    }
+
+    pub fn set_recovery_sealable_credentials(
+        &mut self,
+        creds: Option<RecoverySealableCredentials>,
+    ) {
+        if let Some(ref mut rec) = self.recovery_mode {
+            if let Some(mut prev) = rec.sealable_credentials.take() {
+                prev.zeroize();
+            }
+            rec.sealable_credentials = creds;
+        }
+    }
+
     pub fn enter_recovery_mode(
         &mut self,
         raw_ciphertext_only: bool,
@@ -245,6 +324,7 @@ impl SessionOobState {
             coordinates: Arc::new(RwLock::new(map)),
             is_primary: true,
             pre_recovery_config,
+            sealable_credentials: None,
         });
     }
 
@@ -252,6 +332,9 @@ impl SessionOobState {
         let saved = if let Some(mut prev) = self.recovery_mode.take() {
             if prev.is_primary {
                 scrub_coord_map(&prev.coordinates);
+            }
+            if let Some(mut creds) = prev.sealable_credentials.take() {
+                creds.zeroize();
             }
             prev.pre_recovery_config.take()
         } else {

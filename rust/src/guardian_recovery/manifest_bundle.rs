@@ -539,6 +539,23 @@ pub fn mount_guardian_offline_manifest_session(
             imported.coordinates_by_key.clone(),
             None,
         );
+        if !claim.endpoint.trim().is_empty()
+            && !claim.access_key.trim().is_empty()
+            && !claim.secret_key.is_empty()
+        {
+            let seal_vk = claim.keyless_vault_key.filter(|vk| {
+                crate::crypto_v3::derive_master_key_from_vault_key(vk, &claim.tenant)
+                    .is_ok_and(|d| crate::crypto_v3::ct_eq_bytes(&d, &claim.vault_key))
+            });
+            inner.oob_state.set_recovery_sealable_credentials(Some(
+                crate::session_core::RecoverySealableCredentials {
+                    endpoint: claim.endpoint.trim().to_string(),
+                    access_key: claim.access_key.trim().to_string(),
+                    secret_key: claim.secret_key.clone(),
+                    vault_key: seal_vk,
+                },
+            ));
+        }
     }
 
     Ok((session, imported))

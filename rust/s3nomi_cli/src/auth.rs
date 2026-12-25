@@ -1011,6 +1011,60 @@ pub fn resolve_local_profile_passphrase(
     Ok(pass)
 }
 
+pub fn has_explicit_local_profile_passphrase(args: &GlobalArgs) -> bool {
+    args.local_passphrase_stdin
+        || args.local_passphrase_file.is_some()
+        || args.local_passphrase_env.is_some()
+        || env_var_zeroizing("S3NOMI_LOCAL_PASSPHRASE").is_some()
+}
+
+pub fn resolve_vault_passphrase(
+    args: &GlobalArgs,
+    prompt: &str,
+) -> Result<Zeroizing<String>, S3nomiError> {
+    let mut pass = Zeroizing::new(String::new());
+    if args.passphrase_stdin {
+        let mut vp = Zeroizing::new(String::new());
+        let n = std::io::stdin().lock().read_line(&mut vp).map_err(|e| {
+            S3nomiError::internal(format!("Failed reading vault passphrase from stdin: {e}"))
+        })?;
+        if n == 0 {
+            return Err(S3nomiError::missing_vault_key(
+                "EOF reached while reading vault passphrase from --passphrase-stdin",
+            ));
+        }
+        strip_single_trailing_newline(&mut vp);
+        pass = vp;
+    } else if let Some(ref pfile) = args.passphrase_file {
+        let mut loaded = read_verified_secret_file(pfile, MAX_PASSPHRASE_FILE_BYTES)?;
+        strip_single_trailing_newline(&mut loaded);
+        pass = loaded;
+    } else if let Some(ref var_name) = args.passphrase_env {
+        let trimmed_var = var_name.trim();
+        if trimmed_var.is_empty() {
+            return Err(S3nomiError::missing_vault_key(
+                "--passphrase-env variable name cannot be empty",
+            ));
+        }
+        pass = env_var_zeroizing(trimmed_var).ok_or_else(|| {
+            S3nomiError::missing_vault_key(format!(
+                "Environment variable '{trimmed_var}' specified by --passphrase-env is unset or empty"
+            ))
+        })?;
+    } else if let Some(p) = env_var_zeroizing("S3NOMI_PASSPHRASE") {
+        pass = p;
+    } else if std::io::stdin().is_terminal() {
+        pass = prompt_secret_tty(prompt)?;
+    }
+
+    if pass.trim().is_empty() {
+        return Err(S3nomiError::missing_vault_key(
+            "Vault passphrase is required for setup kits/tokens (\"m\": \"conn\") (pass S3NOMI_PASSPHRASE, --passphrase-env, --passphrase-file, or --passphrase-stdin)",
+        ));
+    }
+    Ok(pass)
+}
+
 fn env_var_zeroizing(name: &str) -> Option<Zeroizing<String>> {
     std::env::var(name)
         .ok()

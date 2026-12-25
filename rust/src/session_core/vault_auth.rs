@@ -104,6 +104,7 @@ pub struct VaultAuthState {
     pending_guardian_shares: Vec<GuardianShareCardV1>,
     pending_guardian_manifest: Option<Zeroizing<Vec<u8>>>,
     pending_unsealed_guardian_manifest: Option<Zeroizing<Vec<u8>>>,
+    qr_scan_checkpoint: Option<QrScanRollbackCheckpoint>,
 }
 
 impl Zeroize for VaultAuthState {
@@ -130,6 +131,7 @@ impl Zeroize for VaultAuthState {
         }
         self.clear_verified_vault_cache();
         self.clear_staged_guardian_shares();
+        self.clear_qr_scan_rollback_checkpoint();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
         if !self.is_worker_session {
@@ -182,6 +184,7 @@ impl VaultAuthState {
             pending_guardian_shares: Vec::new(),
             pending_guardian_manifest: None,
             pending_unsealed_guardian_manifest: None,
+            qr_scan_checkpoint: None,
         }
     }
 
@@ -712,6 +715,7 @@ impl VaultAuthState {
         self.pending_recovery_kit_save_gate = false;
         self.clear_verified_vault_cache();
         self.clear_staged_guardian_shares();
+        self.clear_qr_scan_rollback_checkpoint();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
         #[cfg(not(target_arch = "wasm32"))]
@@ -749,6 +753,7 @@ impl VaultAuthState {
             S3HttpClient::new(self.config.endpoint.clone(), String::new(), String::new());
         self.clear_verified_vault_cache();
         self.clear_staged_guardian_shares();
+        self.clear_qr_scan_rollback_checkpoint();
         self.vault_canary_guard_enabled = false;
         self.gateway_session_active = false;
         #[cfg(not(target_arch = "wasm32"))]
@@ -1027,6 +1032,165 @@ impl VaultAuthState {
     }
 }
 
+struct QrScanRollbackCheckpoint {
+    config: ConnectionConfig,
+    derived_key: Option<Zeroizing<[u8; 32]>>,
+    keyless_vault_key: Option<Zeroizing<[u8; 32]>>,
+    path_mode: ProfilePathMode,
+    path_mode_explicit: bool,
+    unlock_posture: VaultUnlockPosture,
+    pending_recovery_kit_save_gate: bool,
+    metrics_token: Option<Zeroizing<String>>,
+    gateway_session_active: bool,
+    vault_canary_guard_enabled: bool,
+    verified_vault_context: Option<(String, String, [u8; 32])>,
+    verified_vault_buckets: HashSet<String>,
+    pending_guardian_shares: Vec<GuardianShareCardV1>,
+    pending_guardian_manifest: Option<Zeroizing<Vec<u8>>>,
+    pending_unsealed_guardian_manifest: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl Zeroize for QrScanRollbackCheckpoint {
+    fn zeroize(&mut self) {
+        self.config.zeroize();
+        if let Some(mut k) = self.derived_key.take() {
+            k.zeroize();
+        }
+        if let Some(mut vk) = self.keyless_vault_key.take() {
+            vk.zeroize();
+        }
+        if let Some(mut tok) = self.metrics_token.take() {
+            tok.zeroize();
+        }
+        if let Some((_, _, mut h)) = self.verified_vault_context.take() {
+            h.zeroize();
+        }
+        for mut b in self.verified_vault_buckets.drain() {
+            b.zeroize();
+        }
+        for share in &mut self.pending_guardian_shares {
+            share.zeroize();
+        }
+        self.pending_guardian_shares.clear();
+        if let Some(mut m) = self.pending_guardian_manifest.take() {
+            m.zeroize();
+        }
+        if let Some(mut um) = self.pending_unsealed_guardian_manifest.take() {
+            um.zeroize();
+        }
+    }
+}
+
+impl Drop for QrScanRollbackCheckpoint {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for QrScanRollbackCheckpoint {}
+
+impl VaultAuthState {
+    pub(crate) fn clear_qr_scan_rollback_checkpoint(&mut self) {
+        if let Some(mut cp) = self.qr_scan_checkpoint.take() {
+            cp.zeroize();
+        }
+    }
+
+    pub(crate) fn stash_qr_scan_rollback_checkpoint(&mut self) {
+        self.clear_qr_scan_rollback_checkpoint();
+        let checkpoint = QrScanRollbackCheckpoint {
+            config: self.config.clone(),
+            derived_key: self
+                .derived_key
+                .as_ref()
+                .filter(|k| k.is_non_zero())
+                .map(|k| Zeroizing::new(*k.expose())),
+            keyless_vault_key: self
+                .keyless_vault_key
+                .as_ref()
+                .filter(|k| k.is_non_zero())
+                .map(|k| Zeroizing::new(*k.expose())),
+            path_mode: self.path_mode,
+            path_mode_explicit: self.path_mode_explicit,
+            unlock_posture: self.unlock_posture,
+            pending_recovery_kit_save_gate: self.pending_recovery_kit_save_gate,
+            metrics_token: self.metrics_token.clone(),
+            gateway_session_active: self.gateway_session_active,
+            vault_canary_guard_enabled: self.vault_canary_guard_enabled,
+            verified_vault_context: self.verified_vault_context.clone(),
+            verified_vault_buckets: self.verified_vault_buckets.clone(),
+            pending_guardian_shares: self.pending_guardian_shares.clone(),
+            pending_guardian_manifest: self.pending_guardian_manifest.clone(),
+            pending_unsealed_guardian_manifest: self.pending_unsealed_guardian_manifest.clone(),
+        };
+        self.qr_scan_checkpoint = Some(checkpoint);
+    }
+
+    pub(crate) fn restore_or_discard_qr_scan_rollback_checkpoint(&mut self, restore: bool) {
+        let Some(mut cp) = self.qr_scan_checkpoint.take() else {
+            return;
+        };
+        if !restore {
+            cp.zeroize();
+            return;
+        }
+
+        if let Some(mut prev_key) = self.derived_key.take() {
+            prev_key.zeroize();
+        }
+        self.derived_key = cp.derived_key.take().and_then(|mut k| {
+            let out = MlockedSecret32::try_new_nonzero(*k).ok();
+            k.zeroize();
+            out
+        });
+        if let Some(mut prev_vk) = self.keyless_vault_key.take() {
+            prev_vk.zeroize();
+        }
+        self.keyless_vault_key = cp.keyless_vault_key.take().and_then(|mut k| {
+            let out = MlockedSecret32::try_new_nonzero(*k).ok();
+            k.zeroize();
+            out
+        });
+
+        let restored_cfg = std::mem::replace(&mut cp.config, ConnectionConfig::default_config());
+        let http_client = S3HttpClient::new(
+            restored_cfg.endpoint.clone(),
+            restored_cfg.access_key.clone(),
+            restored_cfg.secret_key.clone(),
+        );
+        if !self.is_worker_session {
+            http_client.clear_advisory_headers();
+        }
+        self.http_client.zeroize();
+        self.http_client = http_client;
+        self.config.zeroize();
+        self.config = restored_cfg;
+
+        self.path_mode = cp.path_mode;
+        self.path_mode_explicit = cp.path_mode_explicit;
+        self.unlock_posture = cp.unlock_posture;
+        self.pending_recovery_kit_save_gate = cp.pending_recovery_kit_save_gate;
+
+        if let Some(mut prev_tok) = self.metrics_token.take() {
+            prev_tok.zeroize();
+        }
+        self.metrics_token = cp.metrics_token.take();
+        self.gateway_session_active = cp.gateway_session_active;
+        self.vault_canary_guard_enabled = cp.vault_canary_guard_enabled;
+
+        self.clear_verified_vault_cache();
+        self.verified_vault_context = cp.verified_vault_context.take();
+        self.verified_vault_buckets = std::mem::take(&mut cp.verified_vault_buckets);
+
+        self.clear_staged_guardian_shares();
+        self.pending_guardian_shares = std::mem::take(&mut cp.pending_guardian_shares);
+        self.pending_guardian_manifest = cp.pending_guardian_manifest.take();
+        self.pending_unsealed_guardian_manifest = cp.pending_unsealed_guardian_manifest.take();
+
+        cp.zeroize();
+    }
+}
+
 /// Lock-free network phase for per-bucket `.s3nomi-vault-canary.v3` verification and optional
 /// empty-bucket initialization (`29.5`, `30.11`).
 pub fn probe_or_init_bucket_vault_remote(
@@ -1271,4 +1435,30 @@ pub fn evaluate_passphrase_strength_info(passphrase: &str) -> PassphraseStrength
         feedback,
         is_acceptable,
     }
+}
+
+/// Checks whether `bucket` contains any objects or a `.s3nomi-vault-canary.v3` sentinel
+/// without deriving or verifying a vault key (used for pre-passphrase `m: conn` setup UI).
+///
+/// Never marks the bucket cryptographically verified on [`VaultAuthState`]; full canary
+/// verification runs when the user submits their passphrase via `verify_and_connect()`.
+pub fn probe_bucket_vault_presence_without_key(
+    http_client: &S3HttpClient,
+    bucket: &str,
+) -> Result<BucketVaultStatus, S3nomiError> {
+    let clean_bucket = normalize_bucket_name(bucket).to_string();
+    if clean_bucket.is_empty() {
+        return Ok(BucketVaultStatus::UninitializedEmptyVault);
+    }
+    validate_bucket_name(&clean_bucket)?;
+
+    let page = http_client.list_objects_page(&clean_bucket, None, 16)?;
+    if !page.objects.is_empty()
+        || http_client
+            .get_object_optional(&clean_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)?
+            .is_some_and(|bytes| !bytes.is_empty())
+    {
+        return Ok(BucketVaultStatus::VerifiedExistingVault);
+    }
+    Ok(BucketVaultStatus::UninitializedEmptyVault)
 }

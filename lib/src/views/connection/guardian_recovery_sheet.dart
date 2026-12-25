@@ -478,26 +478,45 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
 
   Future<void> _handleScanCamera({required bool offlineManifestOnly}) async {
     if (widget.controller.isBusy || widget.session.isDisposed) return;
+    final viewfinderLabels = QrScannerViewfinderLabels.fromL10n(context.l10n);
+    final cancelToken = QrScanCancellationToken();
+    var errorHandledInsideFrame = false;
     setState(() => _localRecoveryError = null);
-    QrLumaFrame? frame;
+    PairingConsumeOutcome? acceptedOutcome;
     try {
-      frame = await QrCameraBridge.captureQrLumaFrame();
-      if (frame == null || !mounted) return;
-      final outcome = await widget.controller.stageGuardianCameraFrame(
-        frame: frame,
-        offlineManifestOnly: offlineManifestOnly,
-        resolveL10n: () => context.l10n,
-        isMounted: () => mounted,
-        announce: _announce,
-        onConnected: _handleRecoveryConnected,
-        onOfflineRecoveryMounted: _handleRecoveryOfflineMounted,
+      final scanned = await QrCameraBridge.scanQrWithLiveViewfinder(
+        labels: viewfinderLabels,
+        cancelToken: cancelToken,
+        onFrame: (frame) async {
+          try {
+            return await widget.controller.tryStageGuardianQrLumaFrame(
+              frame: frame,
+              offlineManifestOnly: offlineManifestOnly,
+              resolveL10n: () => context.l10n,
+              isMounted: () => mounted,
+              announce: _announce,
+              onConnected: _handleRecoveryConnected,
+              onOfflineRecoveryMounted: _handleRecoveryOfflineMounted,
+              onOutcome: (outcome) => acceptedOutcome = outcome,
+              isCancelled: () => cancelToken.isCancelled,
+            );
+          } catch (_) {
+            errorHandledInsideFrame = true;
+            rethrow;
+          }
+        },
       );
-      if (mounted &&
-          outcome?.unlockedProfile != null &&
+      if (scanned &&
+          mounted &&
+          !cancelToken.isCancelled &&
+          acceptedOutcome?.unlockedProfile != null &&
           _isSessionUnlockedOnlineForReview()) {
         _closeSheet();
       }
     } on QrCameraException catch (e, st) {
+      if (e.kind == QrCameraFailureKind.cancelled) {
+        return;
+      }
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
         source: 'guardian_qr_camera',
@@ -516,17 +535,19 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
         widget.controller.reportPostureError(msg, _announce);
       }
     } catch (e, st) {
-      AppDiagnosticLogger.instance.recordOperationalError(
-        e,
-        source: 'guardian_qr_camera',
-        stackTrace: st,
-      );
+      if (!errorHandledInsideFrame) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'guardian_qr_camera',
+          stackTrace: st,
+        );
+      }
       if (!mounted) return;
       final msg = S3nomiErrorFormatter.format(e, context.l10n);
       setState(() => _localRecoveryError = msg);
-      widget.controller.reportPostureError(msg, _announce);
-    } finally {
-      frame?.scrub();
+      if (!errorHandledInsideFrame) {
+        widget.controller.reportPostureError(msg, _announce);
+      }
     }
   }
 

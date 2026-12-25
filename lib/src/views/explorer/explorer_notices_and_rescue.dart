@@ -3,7 +3,8 @@ import 'dart:async' show unawaited;
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
-import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:material_ui/material_ui.dart';
 
@@ -17,6 +18,7 @@ import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
+import 'explorer_dialogs.dart' show confirmOverwriteFilesDialog;
 
 class _NoticeBannerColors {
   final Color background;
@@ -336,14 +338,27 @@ String pickUniqueNonClobberingLapsedRescuePath({
   return candidate;
 }
 
+String _normalizeRescueManifestTargetPath(String rawPath) {
+  final trimmed = rawPath.trim();
+  final lastSep = trimmed.lastIndexOf(RegExp(r'[/\\]'));
+  final leaf = lastSep >= 0 ? trimmed.substring(lastSep + 1) : trimmed;
+  if (leaf.isNotEmpty && !leaf.contains('.')) {
+    return '$trimmed.s3nomi-manifest.v3';
+  }
+  return trimmed;
+}
+
 /// Executes the shared 1-click sovereign `.s3nomi-manifest.v3` rescue export
 /// and Read-Only Autonomi P2P recovery mount across both `BucketExplorerView`
 /// and pre-lapsed `ConnectionView` (`38.2`).
 ///
-/// Desktop routes strictly through Rust `fs_security.rs` (`AtomicPartFile`
-/// `O_NOFOLLOW` + `0600` + `(dev, ino)` with `overwrite: false`); iOS/Android/Web
-/// route through native/browser bridges and unconditionally zeroize in-memory
-/// manifest bytes in `finally`. Errors are always formatted & announced.
+/// Desktop prompts `FilePicker.getDirectoryPath` so the user can choose an
+/// external USB/removable drive while keeping 100% of writes strictly inside
+/// Rust `fs_security.rs` (`AtomicPartFile` `O_NOFOLLOW` + `0600` / NTFS DACL /
+/// `NonPersistentAclVolume` with non-clobbering `(N)` names); iOS/Android/Web
+/// prompt native/browser Save-As pickers *before* exporting and unconditionally
+/// zeroize in-memory manifest bytes in `finally`. Errors are always formatted
+/// & announced.
 Future<bool> executeLapsedManifestRescue({
   required BuildContext context,
   required S3NomiSession session,
@@ -374,10 +389,36 @@ Future<bool> executeLapsedManifestRescue({
           (shouldCommitUi != null && !shouldCommitUi())) {
         return false;
       }
+      final targetPath = _normalizeRescueManifestTargetPath(chosenPath);
+      var allowOverwrite = false;
+      if (localFileExistsSync(targetPath)) {
+        if (!context.mounted ||
+            session.isDisposed ||
+            (shouldCommitUi != null && !shouldCommitUi())) {
+          return false;
+        }
+        final active = session.activeDesignSystem(
+          osName: defaultTargetPlatform.name,
+        );
+        final confirmed = await confirmOverwriteFilesDialog(
+          context: context,
+          isCupertino: active == AppDesignSystem.cupertino,
+          isFluent: active == AppDesignSystem.fluent,
+          conflictCount: 1,
+          targetBaseDirPath: targetPath,
+        );
+        if (!confirmed ||
+            !context.mounted ||
+            session.isDisposed ||
+            (shouldCommitUi != null && !shouldCommitUi())) {
+          return false;
+        }
+        allowOverwrite = true;
+      }
       final exported = await session
           .exportLapsedManifestToPathAndMountOobRecovery(
-            targetPath: chosenPath.trim(),
-            overwrite: false,
+            targetPath: targetPath,
+            overwrite: allowOverwrite,
           );
       savedTarget = exported.savedPath;
     } else if (AppleStorageBridge.isIOSPlatform) {
@@ -386,24 +427,33 @@ Future<bool> executeLapsedManifestRescue({
         suggestedFileName: suggestedName,
       );
     } else if (kIsWeb) {
-      final manifestBytes = await session
-          .exportLapsedManifestAndMountOobRecovery();
-      try {
-        savedTarget = await saveBytesInteractiveOnWeb(
-          bytes: manifestBytes,
-          suggestedFileName: suggestedName,
-        );
-      } finally {
-        manifestBytes.fillRange(0, manifestBytes.length, 0);
+      final saved = await saveProducedBytesInteractiveOnWeb<int>(
+        suggestedFileName: suggestedName,
+        produceBytes: () async {
+          final manifestBytes = await session
+              .exportLapsedManifestAndMountOobRecovery();
+          return (bytes: manifestBytes, meta: 0);
+        },
+      );
+      if (saved == null) {
+        return false;
       }
+      savedTarget = saved.savedTarget;
     } else if (AndroidSafBridge.isAndroidPlatform) {
-      final manifestBytes = await session
-          .exportLapsedManifestAndMountOobRecovery();
       try {
-        savedTarget = await AndroidSafBridge.saveBytesViaSafDocument(
-          bytes: manifestBytes,
-          suggestedFileName: suggestedName,
-        );
+        final saved =
+            await AndroidSafBridge.saveProducedBytesViaSafDocument<int>(
+              suggestedFileName: suggestedName,
+              produceBytes: () async {
+                final manifestBytes = await session
+                    .exportLapsedManifestAndMountOobRecovery();
+                return (bytes: manifestBytes, meta: 0);
+              },
+            );
+        if (saved == null) {
+          return false;
+        }
+        savedTarget = saved.savedTarget;
       } on MissingPluginException {
         final dlDir = session.getDownloadsDir().trim();
         if (dlDir.isNotEmpty && !session.isDisposed) {
@@ -411,32 +461,44 @@ Future<bool> executeLapsedManifestRescue({
             directoryPath: dlDir,
             safeBucket: safeBucket,
           );
-          final exported = await session.exportBucketRecoveryManifestToPath(
-            targetPath: targetPath,
-            format: RecoveryManifestExportFormat.sealedV3,
-            overwrite: false,
-          );
+          final exported = session.isOobRecoveryOnly()
+              ? await session.exportBucketRecoveryManifestToPath(
+                  targetPath: targetPath,
+                  format: RecoveryManifestExportFormat.sealedV3,
+                  overwrite: false,
+                )
+              : await session.exportLapsedManifestToPathAndMountOobRecovery(
+                  targetPath: targetPath,
+                  overwrite: false,
+                );
           savedTarget = exported.savedPath;
         }
-      } finally {
-        manifestBytes.fillRange(0, manifestBytes.length, 0);
       }
     } else {
-      final dlDir = session.getDownloadsDir().trim();
-      final String targetDir;
-      if (dlDir.isNotEmpty) {
-        targetDir = dlDir;
-      } else {
+      String targetDir;
+      try {
         final selectedDir = await FilePicker.getDirectoryPath(
           dialogTitle: dialogTitle,
         );
-        if (selectedDir == null ||
-            selectedDir.trim().isEmpty ||
-            session.isDisposed ||
-            (shouldCommitUi != null && !shouldCommitUi())) {
+        if (selectedDir == null || selectedDir.trim().isEmpty) {
           return false;
         }
         targetDir = selectedDir.trim();
+      } on MissingPluginException {
+        final dlDir = session.getDownloadsDir().trim();
+        if (dlDir.isEmpty) {
+          return false;
+        }
+        targetDir = dlDir;
+      } on UnimplementedError {
+        final dlDir = session.getDownloadsDir().trim();
+        if (dlDir.isEmpty) {
+          return false;
+        }
+        targetDir = dlDir;
+      }
+      if (session.isDisposed || (shouldCommitUi != null && !shouldCommitUi())) {
+        return false;
       }
       final targetPath = pickUniqueNonClobberingLapsedRescuePath(
         directoryPath: targetDir,

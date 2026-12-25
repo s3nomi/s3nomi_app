@@ -302,10 +302,6 @@ class AppLocalizationsEs extends AppLocalizations {
   String get passphraseStrengthStrong => 'Bóveda fuerte de conocimiento cero';
 
   @override
-  String get zeroKnowledgeNotice =>
-      'Alcance de conocimiento cero: El contenido de los archivos se cifra localmente; los nombres de buckets S3, claves/rutas de objetos (nombres de archivo), ID de tenant, marcas de tiempo y tamaños son visibles para la pasarela (evite PII/PHI sensible en nombres de archivo). Si pierde la frase de contraseña de su bóveda, nadie podrá recuperarla.';
-
-  @override
   String get startingLocalServerSemantic =>
       'Iniciando servidor local s3nomi y configurando usuario en progreso';
 
@@ -2038,8 +2034,7 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get offlineRecoveryRawOnlyToggleTitle =>
-      'Modo de texto cifrado sin frase maestra (.ndjson / .json)';
+  String get offlineRecoveryRawOnlyToggleTitle => 'Modo de texto cifrado';
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
@@ -2572,11 +2567,11 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
-      'Este cubo de bóveda ya está inicializado con una clave de cifrado, y un archivo de solo conexión (.s3nomi-kit \"conn\") no contiene ninguna Clave de Bóveda. Importa tu Kit de Recuperación completo, tu frase de recuperación de 24 palabras, tus tarjetas de Guardián Familiar 2 de 3 o tu Frase de Contraseña Maestra.';
+      'Este bucket de bóveda ya está inicializado con una clave de cifrado y un archivo de solo conexión (\"conn\") no incluye ninguna clave de bóveda. Desbloquéalo con tu frase de contraseña, tu kit de recuperación completo o tus tarjetas de guardián familiar (2 de 3).';
 
   @override
   String get errorRecoveryKitBackupRequired =>
-      'Las subidas están bloqueadas hasta que guardes y confirmes tu Kit de Recuperación completo o tu frase de recuperación de 24 palabras para esta Clave de Bóveda recién generada.';
+      'Las subidas están bloqueadas hasta que guardes y confirmes tu kit de recuperación completo para esta nueva clave de bóveda.';
 
   @override
   String get errorWeakLocalProfilePassphrase =>
@@ -2587,14 +2582,6 @@ class AppLocalizationsEs extends AppLocalizations {
       'Postura de seguridad local de la bóveda (Cero llavero del sistema)';
 
   @override
-  String get vaultPostureColdKitTitle =>
-      'Desbloqueo con Kit de Recuperación frío / Guardián';
-
-  @override
-  String get vaultPostureColdKitSubtitle =>
-      'Desbloquea desde un archivo .s3nomi-kit sin conexión, frase de 24 palabras o tarjetas de Guardián 2 de 3. Las claves viven estrictamente en RAM (cero secretos en disco).';
-
-  @override
   String get vaultPostureSealedProfileTitle =>
       'Perfil local sellado (.s3nomi-profile.v3)';
 
@@ -2603,11 +2590,7 @@ class AppLocalizationsEs extends AppLocalizations {
       'Cifra las credenciales y la Clave de Bóveda en disco bajo una frase de desbloqueo local Argon2id de 64 MiB y una época de seguridad antidegradación.';
 
   @override
-  String get vaultPostureEphemeralTitle => 'Solo sesión efímera (Amnésica)';
-
-  @override
-  String get vaultPostureEphemeralSubtitle =>
-      'Mantiene las credenciales y la Clave de Bóveda estrictamente en RAM volátil solo para esta sesión. Cero bytes secretos tocan el disco o el llavero del sistema.';
+  String get vaultPostureEphemeralTitle => 'Efímero';
 
   @override
   String get localUnlockPassphraseLabel => 'Frase de desbloqueo local';
@@ -2626,7 +2609,8 @@ class AppLocalizationsEs extends AppLocalizations {
   String get deleteSealedLocalProfileButton => 'Borrar perfil local sellado';
 
   @override
-  String get importColdRecoveryKitButton => 'Importar .s3nomi-kit / Token';
+  String get importColdRecoveryKitButton =>
+      'Importar token de configuración o kit';
 
   @override
   String get webSealedProfileOptInDisclosure =>
@@ -2642,19 +2626,15 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'Tu archivo de conexión importado (\"conn\") no contenía clave de cifrado, por lo que s3nomi generó una nueva Clave de Bóveda de 256 bits en RAM. Descarga tu Kit de Recuperación completo o anota tu frase de recuperación de 24 palabras ahora; las subidas permanecerán bloqueadas hasta confirmarlo.';
+      'Tu archivo de conexión importado (\"conn\") no contenía ninguna clave de cifrado, por lo que s3nomi generó una nueva clave de bóveda de 256 bits en RAM. Descarga tu kit de recuperación completo ahora; las subidas permanecerán bloqueadas hasta confirmarlo.';
 
   @override
   String get downloadCompleteRecoveryKitButton =>
       'Descargar .s3nomi-kit completo';
 
   @override
-  String get showBip39RecoveryWordsButton =>
-      'Mostrar frase de recuperación de 24 palabras';
-
-  @override
   String get confirmRecoveryKitSavedCheckbox =>
-      'He guardado mi Kit de Recuperación completo o mi frase de 24 palabras sin conexión';
+      'He guardado mi kit de recuperación completo sin conexión';
 
   @override
   String get confirmAndUnlockUploadsButton =>
@@ -2668,10 +2648,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get offlineRecoveryMethodKit =>
-      'Kit de recuperación (.s3nomi-kit / Token)';
-
-  @override
-  String get offlineRecoveryMethodBip39 => 'Frase BIP-39 de 24 palabras';
+      'Kit de recuperación o token de configuración';
 
   @override
   String get offlineRecoveryMethodSealedProfile =>
@@ -2680,14 +2657,6 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get offlineRecoveryMethodGuardian =>
       'Tarjetas de Guardián Familiar 2 de 3';
-
-  @override
-  String get bip39RecoveryPhraseLabel =>
-      'Frase de recuperación BIP-39 de 24 palabras';
-
-  @override
-  String get bip39RecoveryPhraseHint =>
-      'Introduce las 24 palabras en inglés en minúsculas separadas por espacios';
 
   @override
   String get pickColdRecoveryKitFileButton => 'Seleccionar archivo .s3nomi-kit';
@@ -2732,8 +2701,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get onboardingOptionScanQrTitle => 'Escanear QR de vinculación';
 
   @override
-  String get onboardingOptionImportKitTitle =>
-      'Importar .s3nomi-kit o pegar token';
+  String get onboardingOptionImportKitTitle => 'Pegar token o importar kit';
 
   @override
   String get onboardingOptionPairCodeTitle =>
@@ -3219,4 +3187,170 @@ class AppLocalizationsEs extends AppLocalizations {
   String apkUpdateInstallFailedBanner(String details) {
     return 'Error del instalador de actualizaciones de Android: $details';
   }
+
+  @override
+  String get onboardingTokenInputHint =>
+      'Pega el token de configuración o la carga de recuperación';
+
+  @override
+  String get recoveryKitPlaintextKeyNotice =>
+      'Este archivo de kit de recuperación almacena tu clave de bóveda sin cifrar directamente en el disco. Cualquiera con este archivo puede desbloquear tu bóveda sin frase de contraseña; guárdalo sin conexión o cifrado y no lo mezcles con la configuración por contraseña en la misma bóveda.';
+
+  @override
+  String get connVaultPassphraseSetupTitle =>
+      'Introduce la frase de contraseña de la bóveda';
+
+  @override
+  String get connVaultPassphraseSetupNewTitle =>
+      'Crea la frase de contraseña de la bóveda';
+
+  @override
+  String connVaultPassphraseSetupBody(String bucket, String endpoint) {
+    return 'Se importaron los detalles de conexión de $bucket ($endpoint). Introduce tu frase de contraseña para desbloquear esta bóveda existente.';
+  }
+
+  @override
+  String connVaultPassphraseSetupNewBody(String bucket, String endpoint) {
+    return 'Se importaron los detalles de conexión de $bucket ($endpoint). Esta bóveda está vacía; elige una frase de contraseña segura y confírmala para inicializarla.';
+  }
+
+  @override
+  String get connVaultPassphraseProbingLabel =>
+      'Comprobando si esta bóveda es nueva o ya está inicializada...';
+
+  @override
+  String get connVaultPassphraseProbeOfflineNotice =>
+      'No se pudo comprobar el estado de la bóveda ahora mismo. Introduce tu frase de contraseña y lo comprobaremos al conectar.';
+
+  @override
+  String get connVaultInitializeSubmitButton =>
+      'Inicializar y desbloquear bóveda';
+
+  @override
+  String get connVaultUnlockSubmitButton => 'Desbloquear bóveda';
+
+  @override
+  String get connVaultCancelButton => 'Cancelar / Cambiar cuenta';
+
+  @override
+  String get wipeSealedProfileDialogTitle => '¿Borrar el perfil sellado local?';
+
+  @override
+  String get wipeSealedProfileDialogBody =>
+      'Esto sobrescribe y elimina permanentemente el perfil sellado local (.s3nomi-profile.v3) de este dispositivo. Los datos remotos de tu bóveda no se ven afectados, pero necesitarás tu frase de contraseña y los detalles de conexión S3 (o tu kit de recuperación completo / tarjetas de guardián 2 de 3) para volver a entrar.';
+
+  @override
+  String get wipeSealedProfileCancelButton => 'Cancelar';
+
+  @override
+  String get wipeSealedProfileConfirmButton => 'Borrar perfil local';
+
+  @override
+  String get wipeSealedProfileSuccessMessage =>
+      'El perfil sellado local (.s3nomi-profile.v3) se borró de forma segura y se eliminó de este dispositivo.';
+
+  @override
+  String get wipeSealedProfileAlreadyCleanMessage =>
+      'No había ningún perfil sellado local en este dispositivo: el almacenamiento local ya está limpio.';
+
+  @override
+  String wipeSealedProfileFailedMessage(String details) {
+    return 'No se pudo borrar el perfil sellado local: $details';
+  }
+
+  @override
+  String get offlineCiphertextModeDialogTitle =>
+      '¿Activar el modo de texto cifrado?';
+
+  @override
+  String get offlineCiphertextModeDialogBody =>
+      'El modo de texto cifrado omite el descifrado y hará que los archivos cifrados de la bóveda sean ilegibles dentro de la aplicación. Los archivos solo podrán descargarse como texto cifrado sin procesar y los manifiestos cifrados .s3nomi-manifest.v3 no se podrán abrir sin claves; solo funcionan los manifiestos de coordenadas .ndjson sin cifrar.';
+
+  @override
+  String get offlineCiphertextModeCancelButton => 'Mantener descifrado';
+
+  @override
+  String get offlineCiphertextModeConfirmButton => 'Activar modo cifrado';
+
+  @override
+  String get offlineAutodetectedCardBadge =>
+      'Se encontraron archivos de recuperación guardados en este dispositivo';
+
+  @override
+  String get offlineAutodetectedTitle =>
+      'Archivos de recuperación guardados detectados';
+
+  @override
+  String get offlineAutodetectedBody =>
+      'Encontramos archivos de recuperación guardados en este dispositivo. Úsalos para una recuperación rápida sin conexión o cambia a Recuperación avanzada para elegirlos manualmente.';
+
+  @override
+  String get offlineAutodetectedManifestSection => 'Manifiesto detectado';
+
+  @override
+  String get offlineAutodetectedCredentialSection =>
+      'Clave de desbloqueo detectada';
+
+  @override
+  String get offlineAutodetectedSealedProfileLabel =>
+      'Perfil sellado local (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineAutodetectedUseFilesButton => 'Usar archivos detectados';
+
+  @override
+  String get offlineAutodetectedAdvancedButton => 'Recuperación avanzada';
+
+  @override
+  String get offlineAutodetectedBackButton =>
+      'Usar archivos locales detectados';
+
+  @override
+  String get qrScannerAlignPrompt => 'Alinea el código QR dentro del marco';
+
+  @override
+  String get qrScannerCancelSemantic => 'Cancelar escaneo QR';
+
+  @override
+  String get qrScannerFlashOffLabel => 'Flash apagado';
+
+  @override
+  String get qrScannerFlashOnLabel => 'Flash encendido';
+
+  @override
+  String get qrScannerTurnFlashOnSemantic => 'Encender flash';
+
+  @override
+  String get qrScannerTurnFlashOffSemantic => 'Apagar flash';
+
+  @override
+  String get connSaveProfileSwitchTitle => 'Guardar perfil';
+
+  @override
+  String get connSaveProfileSwitchSubtitle =>
+      'Cifra y guarda un perfil local sellado (.s3nomi-profile.v3) en este dispositivo con tu frase de contraseña de la bóveda.';
+
+  @override
+  String get connEphemeralModeActiveSubtitle =>
+      'Efímero (solo RAM): No se guarda ningún perfil local. Las claves y credenciales se borran al bloquear o cerrar.';
+
+  @override
+  String get connEphemeralWarnDialogTitle => '¿Cambiar a modo efímero?';
+
+  @override
+  String get connEphemeralWarnDialogBody =>
+      'No se guardará ningún perfil local en este dispositivo. Tus credenciales y clave de bóveda permanecen solo en RAM y se borran al bloquear o cerrar la app. La próxima vez necesitarás tu QR de configuración o token de configuración (o credenciales S3) y tu frase de contraseña de la bóveda para volver a entrar.';
+
+  @override
+  String get connEphemeralWarnCancelButton => 'Mantener Guardar perfil';
+
+  @override
+  String get connEphemeralWarnConfirmButton => 'Usar modo efímero';
+
+  @override
+  String get activeVaultSessionTitle => 'Sesión de bóveda activa';
+
+  @override
+  String get activeManifestRecoverySessionSubtitle =>
+      'La recuperación de manifiesto sin conexión está activa. Puedes sellar un perfil local para desbloqueos futuros más rápidos o salir de la recuperación.';
 }

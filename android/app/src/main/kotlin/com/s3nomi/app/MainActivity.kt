@@ -32,17 +32,16 @@ class MainActivity : FlutterFragmentActivity() {
     private val manageUnknownSourcesLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { apkInstaller.completeManageUnknownAppSources() }
     private val cameraPermLauncher: ActivityResultLauncher<String> =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { qrCameraHandler.onPermissionResult(it) }
-    private val qrPreviewLauncher = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { qrCameraHandler.onBitmapResult(it) }
 
     init {
-        qrCameraHandler = QrCameraHandler.forActivity(this, { cameraPermLauncher.launch(Manifest.permission.CAMERA) }, { qrPreviewLauncher.launch(null) })
+        qrCameraHandler = QrCameraHandler.forActivity(this, { cameraPermLauncher.launch(Manifest.permission.CAMERA) })
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         storageChannel = MethodChannel(messenger, CHANNEL).also { it.setMethodCallHandler(::handleMethodCall) }
-        qrCameraChannel = MethodChannel(messenger, QrCameraHandler.CHANNEL).also { it.setMethodCallHandler(qrCameraHandler::handleMethodCall) }
+        qrCameraChannel = MethodChannel(messenger, QrCameraHandler.CHANNEL).also { it.setMethodCallHandler(qrCameraHandler::handleMethodCall); qrCameraHandler.attachChannel(it) }
         deepLinkHandler.attach(messenger, intent)
         TransferForegroundService.expirationNotifier = { dispatchBackgroundTransferExpiring() }.also { installedExpirationNotifier = it }
         apkInstaller.attachChannel(storageChannel)

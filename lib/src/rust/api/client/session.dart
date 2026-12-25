@@ -17,8 +17,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `bucket_has_existing_vault_state`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards_with_optional_manifest`, `compute_held_guardian_share_id`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `decode_held_guardian_record_bytes`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `probe_conn_kit_no_existing_canary`, `read_inner`, `read_ui_prefs`, `record_private_save_acl_disposition`, `remove_keys`, `remove_prefix`, `resolve_pairing_site_origin`, `seal_verified_guardian_card_to_pairing_code`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `with_card_and_manifest`, `write_inner`, `write_ui_prefs`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DecodedHeldGuardianRecord`, `HeldGuardianRecordV1`, `MintedGuardianSetInternal`, `S3nomiSessionInner`
+// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards_with_optional_manifest`, `compute_held_guardian_share_id`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `decode_held_guardian_record_bytes`, `exit_recovery_and_restore_profile`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `record_private_save_acl_disposition`, `remove_keys`, `remove_prefix`, `resolve_pairing_site_origin`, `seal_verified_guardian_card_to_pairing_code`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `with_card_and_manifest`, `write_inner`, `write_ui_prefs`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DecodedHeldGuardianRecord`, `HeldGuardianRecordV1`, `MintedGuardianSetInternal`, `S3nomiSessionInner`, `SessionQrScanRollbackCheckpoint`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `drop`, `eq`, `fmt`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `install_cli_unlocked_material`, `is_transfer_cancelled`, `list_objects`, `record_raw_wire_key_override`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
 
@@ -579,9 +579,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// QR URI from bytes (zeroizing the input buffer immediately) (`33.1`).
   ///
   /// - `"claim"`: installs endpoint/tenant/bucket/S3 creds + keyless `vk` (`derived_key = BLAKE3(vk, tenant)`).
-  /// - `"conn"`: probes `HEAD /.s3nomi-vault-canary.v3` + leading objects BEFORE minting any key; fails
-  ///   closed with `ConnKitCanaryAlreadyExists` if the vault already exists remotely, otherwise mints a
-  ///   fresh CSPRNG 256-bit `vk` and sets `requires_recovery_kit_backup = true`.
+  /// - `"conn"`: installs endpoint/tenant/bucket/S3 creds and `path_mode` with NO vault key and
+  ///   returns `requires_vault_passphrase = true` so the user enters their Vault Passphrase for
+  ///   either initial setup or connecting another device to an existing passphrase vault.
   /// - `"rotate"`: rotates S3 `ak`/`sk` on an already-unlocked vault with matching `(endpoint, tenant)`
   ///   while preserving `derived_key`, `keyless_vault_key`, `verified_vault_buckets`,
   ///   `vault_canary_guard_enabled`, and `current_bucket()`.
@@ -832,6 +832,11 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required bool rawCiphertext,
   });
 
+  /// Restores (`restore = true`) or zeroizes and discards (`restore = false`) the previously
+  /// stashed `ZeroizeOnDrop` QR scan rollback checkpoint inside Rust RAM without exposing
+  /// secret material to Dart.
+  void restoreOrDiscardQrScanRollbackCheckpoint({required bool restore});
+
   /// Restores persisted `client_instance_id` and monotonic `.s3nomi-vault-epoch.v3` clocks
   /// from durable local storage JSON (`38.1`).
   static void restorePersistedVaultEpochStateJson({
@@ -968,9 +973,39 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     String? siteOrigin,
   });
 
+  /// Captures a `ZeroizeOnDrop` in-RAM rollback checkpoint of `VaultAuthState`, `oob_state`
+  /// (including Offline Manifest Recovery coordinates & sealable credentials), `catalog`, and
+  /// `quota` before live camera QR scanning mutates session state.
+  void stashQrScanRollbackCheckpoint();
+
   /// Gracefully stops the session's spawned local `s3nomi` daemon while preserving its
   /// Fjall database (`s3nomi.db`), `spool/`, and `credentials.env` across restarts (`29.9`, `29.68`).
   bool stopSpawnedServer();
+
+  /// Non-mutating live camera frame variant of [`Self::import_claim_qr_payload`].
+  ///
+  /// Returns `Ok(None)` when no valid QR matrix is detected in this video frame (leaving session
+  /// state untouched), `Ok(Some(summary))` when a valid `s3nomi` QR code is imported, and `Err`
+  /// on invalid frame dimensions or when a decoded QR code is not a valid `s3nomi` payload.
+  Future<UnlockedProfileSummary?> tryImportClaimQrLumaFrame({
+    required List<int> luma,
+    required int width,
+    required int height,
+    required VaultUnlockPosture posture,
+  });
+
+  /// Non-mutating live camera frame variant of [`Self::stage_guardian_qr_luma_frame_or_unlock`].
+  ///
+  /// Returns `Ok(None)` when no valid QR matrix is detected in this video frame (leaving staged
+  /// shares and session state untouched), `Ok(Some(outcome))` when a valid Guardian QR share is
+  /// staged or unlocks the vault, and `Err` on invalid frame dimensions or when a decoded QR code
+  /// is not a valid Guardian share payload.
+  Future<PairingConsumeOutcome?> tryStageGuardianQrLumaFrameOrUnlock({
+    required List<int> luma,
+    required int width,
+    required int height,
+    required VaultUnlockPosture posture,
+  });
 
   /// Reads, verifies, and unlocks the native `.s3nomi-profile.v3` file on disk (`0600`, symlink-free),
   /// transparently re-sealing if `sealed_epoch < COMPILED_SECURITY_EPOCH` (`33.1`).

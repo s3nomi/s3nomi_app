@@ -9,7 +9,7 @@ import '../../transfer_engine/oob_router.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `collect_recovery_entries_from_session`, `commit_mounted_offline_recovery`, `format_label_for_manifest`, `import_guardian_archive_bytes`, `import_manifest_bytes_with_fallback`, `import_manifest_path_with_fallback`, `resolve_offline_material`, `resolve_recovery_bucket_name`, `suggested_manifest_filename`
+// These functions are ignored because they are not marked as `pub`: `collect_recovery_entries_from_session`, `commit_mounted_offline_recovery`, `format_label_for_manifest`, `import_guardian_archive_bytes`, `import_manifest_bytes_with_fallback`, `import_manifest_path_with_fallback`, `non_empty_normalized_bucket`, `non_empty_sealable_creds`, `resolve_effective_recovery_bucket`, `resolve_offline_material`, `resolve_recovery_bucket_name`, `suggested_manifest_filename`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ResolvedOfflineMaterial`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `drop`, `eq`, `fmt`, `from`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `mount_offline_manifest_recovery_with_prederived_key_from_bytes`, `mount_offline_manifest_recovery_with_prederived_key_from_path`

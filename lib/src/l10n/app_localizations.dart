@@ -550,12 +550,6 @@ abstract class AppLocalizations {
   /// **'Strong Zero-Knowledge Vault'**
   String get passphraseStrengthStrong;
 
-  /// Security disclosure explaining what metadata remains visible to the S3 gateway and warning against PII/PHI in keys.
-  ///
-  /// In en, this message translates to:
-  /// **'Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.'**
-  String get zeroKnowledgeNotice;
-
   /// Accessibility label on the dev sandbox button while the local s3nomi server is starting.
   ///
   /// In en, this message translates to:
@@ -3132,10 +3126,10 @@ abstract class AppLocalizations {
   /// **'Selected archive: {fileName}'**
   String selectedRecoveryManifestLabel(String fileName);
 
-  /// Switch label in the Offline Out-of-Band Autonomi Recovery dialog enabling passphrase-free raw ciphertext downloads.
+  /// Toggle label enabling Ciphertext Mode for unencrypted offline coordinate manifests.
   ///
   /// In en, this message translates to:
-  /// **'Passphrase-free Raw Ciphertext Mode (.ndjson / .json)'**
+  /// **'Ciphertext Mode'**
   String get offlineRecoveryRawOnlyToggleTitle;
 
   /// Helper subtitle beneath the passphrase-free Raw Ciphertext Mode toggle in the Offline Recovery dialog.
@@ -3942,16 +3936,16 @@ abstract class AppLocalizations {
   /// **'This sealed local vault profile was created by a newer security epoch of s3nomi. Refusing to open on an older binary to block downgrade attacks—update s3nomi to unlock.'**
   String get errorProfileSecurityEpochDowngrade;
 
-  /// Error summary when importing a connection-only "conn" .s3nomi-kit on a bucket that already contains an initialized .s3nomi-vault-canary.v3.
+  /// Error summary when a connection-only setup payload cannot initialize a bucket that already has a vault canary.
   ///
   /// In en, this message translates to:
-  /// **'This vault bucket is already initialized with an encryption key, and a connection-only (.s3nomi-kit \"conn\") file carries no Vault Key. Import your full Recovery Kit, 24-word recovery phrase, 2-of-3 Family Guardian cards, or Master Passphrase.'**
+  /// **'This vault bucket is already initialized with an encryption key, and a connection-only setup file (\"conn\") carries no Vault Key. Unlock with your Vault Passphrase, Complete Recovery Kit, or 2-of-3 Family Guardian cards.'**
   String get errorConnKitCanaryAlreadyExists;
 
-  /// Error summary blocking uploads until the user saves and confirms their complete Recovery Kit or 24-word phrase for a newly minted Vault Key.
+  /// Error summary blocking uploads until the user saves and confirms their complete Recovery Kit.
   ///
   /// In en, this message translates to:
-  /// **'Uploads are locked until you save and confirm your complete Recovery Kit or 24-word recovery phrase for this newly minted Vault Key.'**
+  /// **'Uploads are locked until you save and confirm your complete Recovery Kit for this newly minted Vault Key.'**
   String get errorRecoveryKitBackupRequired;
 
   /// Validation error shown when the Local Unlock Passphrase for a sealed profile fails the 12-character and entropy floor.
@@ -3965,18 +3959,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Local Vault Security Posture (Zero OS Keychain)'**
   String get vaultPostureSectionTitle;
-
-  /// Radio option title for Cold Recovery Kit or Guardian unlock posture with keys kept strictly in RAM.
-  ///
-  /// In en, this message translates to:
-  /// **'Cold Recovery Kit / Guardian Unlock'**
-  String get vaultPostureColdKitTitle;
-
-  /// Subtitle describing Cold Recovery Kit / Guardian unlock using offline .s3nomi-kit files, 24-word phrases, or 2-of-3 Guardian cards.
-  ///
-  /// In en, this message translates to:
-  /// **'Unlock from an offline .s3nomi-kit file, 24-word phrase, or 2-of-3 Guardian cards. Keys live strictly in RAM (zero disk secrets).'**
-  String get vaultPostureColdKitSubtitle;
 
   /// Radio option title for the Argon2id-encrypted .s3nomi-profile.v3 sealed local profile posture.
   ///
@@ -3993,14 +3975,8 @@ abstract class AppLocalizations {
   /// Radio option title for Ephemeral Session Only (Amnesic) posture with zero persistent disk secrets.
   ///
   /// In en, this message translates to:
-  /// **'Ephemeral Session Only (Amnesic)'**
+  /// **'Ephemeral'**
   String get vaultPostureEphemeralTitle;
-
-  /// Subtitle explaining that Ephemeral Session Only mode keeps credentials and Vault Key strictly in volatile RAM.
-  ///
-  /// In en, this message translates to:
-  /// **'Holds credentials and Vault Key strictly in volatile RAM for this session only. Zero secret bytes touch disk or OS Keychain.'**
-  String get vaultPostureEphemeralSubtitle;
 
   /// Input field label for the Local Unlock Passphrase used to seal or unseal a .s3nomi-profile.v3 file.
   ///
@@ -4032,10 +4008,10 @@ abstract class AppLocalizations {
   /// **'Wipe Sealed Local Profile'**
   String get deleteSealedLocalProfileButton;
 
-  /// Button label to import an offline .s3nomi-kit file or s3nomi-kit-v1 token under Cold Recovery Kit unlock.
+  /// Button and field label to import a setup token or offline recovery kit.
   ///
   /// In en, this message translates to:
-  /// **'Import .s3nomi-kit / Token'**
+  /// **'Import Setup Token or Kit'**
   String get importColdRecoveryKitButton;
 
   /// Disclosure warning shown on Web before opting in to saving a sealed profile in browser storage.
@@ -4056,10 +4032,10 @@ abstract class AppLocalizations {
   /// **'Save Your Complete Recovery Kit Before Uploading'**
   String get saveCompleteRecoveryKitGateTitle;
 
-  /// Explanation inside the recovery-kit backup gate warning that the imported "conn" file lacked an encryption key and uploads remain locked until backed up.
+  /// Body copy explaining that uploads remain locked until the newly minted complete Recovery Kit is downloaded and confirmed.
   ///
   /// In en, this message translates to:
-  /// **'Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit or record your 24-word recovery phrase now—uploads stay locked until confirmed.'**
+  /// **'Your imported connection file (\"conn\") contained no encryption key, so s3nomi minted a new 256-bit Vault Key in RAM. Download your complete Recovery Kit now—uploads stay locked until confirmed.'**
   String get saveCompleteRecoveryKitGateBody;
 
   /// Action button label to download the complete "claim" .s3nomi-kit file containing the newly minted Vault Key.
@@ -4068,16 +4044,10 @@ abstract class AppLocalizations {
   /// **'Download Complete .s3nomi-kit'**
   String get downloadCompleteRecoveryKitButton;
 
-  /// Action button label to reveal the 24-word BIP-39 recovery phrase for manual offline backup.
+  /// Checkbox label confirming the user has saved their complete Recovery Kit offline.
   ///
   /// In en, this message translates to:
-  /// **'Show 24-Word Recovery Phrase'**
-  String get showBip39RecoveryWordsButton;
-
-  /// Checkbox label confirming the user has saved their complete Recovery Kit or 24-word phrase offline.
-  ///
-  /// In en, this message translates to:
-  /// **'I have saved my complete Recovery Kit or 24-word phrase offline'**
+  /// **'I have saved my complete Recovery Kit offline'**
   String get confirmRecoveryKitSavedCheckbox;
 
   /// Primary button label confirming offline backup and unlocking uploads for the newly initialized vault.
@@ -4098,17 +4068,11 @@ abstract class AppLocalizations {
   /// **'Master Passphrase'**
   String get offlineRecoveryMethodPassphrase;
 
-  /// Offline key source option selecting a .s3nomi-kit file or token.
+  /// Offline recovery key source option selecting a complete recovery kit or setup token.
   ///
   /// In en, this message translates to:
-  /// **'Recovery Kit (.s3nomi-kit / Token)'**
+  /// **'Recovery Kit or Setup Token'**
   String get offlineRecoveryMethodKit;
-
-  /// Offline key source option selecting a 24-word BIP-39 recovery phrase.
-  ///
-  /// In en, this message translates to:
-  /// **'24-Word BIP-39 Phrase'**
-  String get offlineRecoveryMethodBip39;
 
   /// Offline key source option selecting a sealed .s3nomi-profile.v3 file.
   ///
@@ -4121,18 +4085,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'2-of-3 Family Guardian Cards'**
   String get offlineRecoveryMethodGuardian;
-
-  /// Input field label for entering a 24-word BIP-39 recovery phrase.
-  ///
-  /// In en, this message translates to:
-  /// **'24-Word BIP-39 Recovery Phrase'**
-  String get bip39RecoveryPhraseLabel;
-
-  /// Input field hint instructing the user to enter 24 lowercase English BIP-39 words separated by spaces.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter all 24 lowercase English words separated by spaces'**
-  String get bip39RecoveryPhraseHint;
 
   /// Button label to open a file picker for selecting a local .s3nomi-kit recovery kit file.
   ///
@@ -4200,10 +4152,10 @@ abstract class AppLocalizations {
   /// **'Scan Pairing QR'**
   String get onboardingOptionScanQrTitle;
 
-  /// Tab label for onboarding by importing a .s3nomi-kit file or pasting a setup token.
+  /// Onboarding option tab label for pasting a setup token or importing a recovery kit.
   ///
   /// In en, this message translates to:
-  /// **'Import .s3nomi-kit or Paste Token'**
+  /// **'Paste Setup Token or Import Kit'**
   String get onboardingOptionImportKitTitle;
 
   /// Tab label for pairing a device using a 12-character SLOT4-SAS4-PIN4 relay code.
@@ -4950,6 +4902,282 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Android update installer failed: {details}'**
   String apkUpdateInstallFailedBanner(String details);
+
+  /// Placeholder hint for setup token and recovery payload text inputs without exposing file extensions.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste setup token or recovery payload'**
+  String get onboardingTokenInputHint;
+
+  /// Security disclosure warning that complete recovery kit files contain unencrypted vault keys directly on disk.
+  ///
+  /// In en, this message translates to:
+  /// **'This Recovery Kit file stores your unencrypted vault key directly on disk. Anyone with this file can unlock your vault without a passphrase—keep it offline or encrypted, and do not mix it with Passphrase Setup on the same vault.'**
+  String get recoveryKitPlaintextKeyNotice;
+
+  /// Heading for the inline passphrase prompt shown after importing connection details for an existing passphrase vault.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter Vault Passphrase'**
+  String get connVaultPassphraseSetupTitle;
+
+  /// Heading for the inline passphrase setup prompt shown after importing connection details for an empty vault.
+  ///
+  /// In en, this message translates to:
+  /// **'Create Vault Passphrase'**
+  String get connVaultPassphraseSetupNewTitle;
+
+  /// Summary copy explaining imported connection details and prompting for the existing vault passphrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection details imported for {bucket} ({endpoint}). Enter your Vault Passphrase to unlock this existing vault.'**
+  String connVaultPassphraseSetupBody(String bucket, String endpoint);
+
+  /// Summary copy explaining imported connection details for an empty vault requiring a new confirmed passphrase.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection details imported for {bucket} ({endpoint}). This vault is empty—choose a strong Vault Passphrase and confirm it to initialize your vault.'**
+  String connVaultPassphraseSetupNewBody(String bucket, String endpoint);
+
+  /// Progress text shown while checking whether an imported connection vault already has a canary.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking whether this vault is new or already initialized...'**
+  String get connVaultPassphraseProbingLabel;
+
+  /// Notice shown when probing the imported connection vault fails offline before the user submits.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not check vault status right now. Enter your Vault Passphrase and we will check when connecting.'**
+  String get connVaultPassphraseProbeOfflineNotice;
+
+  /// Primary action button to initialize a brand-new empty vault with the chosen passphrase and connect.
+  ///
+  /// In en, this message translates to:
+  /// **'Initialize & Unlock Vault'**
+  String get connVaultInitializeSubmitButton;
+
+  /// Primary action button to unlock an existing passphrase-protected vault after importing connection details.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock Vault'**
+  String get connVaultUnlockSubmitButton;
+
+  /// Secondary button to leave the inline vault passphrase prompt and return to onboarding options.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel / Change Account'**
+  String get connVaultCancelButton;
+
+  /// Confirmation dialog heading shown before permanently wiping the local sealed profile.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe Local Sealed Profile?'**
+  String get wipeSealedProfileDialogTitle;
+
+  /// Warning body explaining permanent local deletion and sign-in requirements after wiping .s3nomi-profile.v3.
+  ///
+  /// In en, this message translates to:
+  /// **'This permanently overwrites and deletes the local sealed profile (.s3nomi-profile.v3) from this device. Your remote vault data is untouched, but you will need your Vault Passphrase and S3 connection details (or your Complete Recovery Kit / 2-of-3 Family Guardian cards) to sign back in.'**
+  String get wipeSealedProfileDialogBody;
+
+  /// Safe cancel button label inside the wipe local sealed profile confirmation dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get wipeSealedProfileCancelButton;
+
+  /// Destructive confirmation button label that executes wiping the local sealed profile.
+  ///
+  /// In en, this message translates to:
+  /// **'Wipe Local Profile'**
+  String get wipeSealedProfileConfirmButton;
+
+  /// Positive acknowledgement shown when an existing local sealed profile is securely deleted and verified absent.
+  ///
+  /// In en, this message translates to:
+  /// **'Local sealed profile (.s3nomi-profile.v3) securely wiped and removed from this device.'**
+  String get wipeSealedProfileSuccessMessage;
+
+  /// Acknowledgement shown when wiping completes as a no-op because no local sealed profile existed.
+  ///
+  /// In en, this message translates to:
+  /// **'No local sealed profile was present on this device — local storage is already clean.'**
+  String get wipeSealedProfileAlreadyCleanMessage;
+
+  /// Error acknowledgement shown when wiping or verifying removal of the local sealed profile fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to wipe local sealed profile: {details}'**
+  String wipeSealedProfileFailedMessage(String details);
+
+  /// Confirmation dialog heading shown before enabling Ciphertext Mode in offline recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Ciphertext Mode?'**
+  String get offlineCiphertextModeDialogTitle;
+
+  /// Warning body explaining that Ciphertext Mode skips decryption and renders encrypted vault files unreadable inside the app.
+  ///
+  /// In en, this message translates to:
+  /// **'Ciphertext Mode skips decryption and will make encrypted vault files unreadable within the app. Files can only be downloaded as raw encrypted ciphertext, and encrypted .s3nomi-manifest.v3 manifests cannot be opened without unlocking keys—only unencrypted .ndjson coordinate manifests work in Ciphertext Mode.'**
+  String get offlineCiphertextModeDialogBody;
+
+  /// Safe cancel button label keeping offline recovery decryption enabled instead of entering Ciphertext Mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep Decryption On'**
+  String get offlineCiphertextModeCancelButton;
+
+  /// Warning confirmation button label enabling Ciphertext Mode in offline recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Ciphertext Mode'**
+  String get offlineCiphertextModeConfirmButton;
+
+  /// Subtle summary badge shown on the offline recovery card when local saved recovery artifacts are detected.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved recovery files found on this device'**
+  String get offlineAutodetectedCardBadge;
+
+  /// Heading for the quick offline recovery view displayed when local saved recovery files are detected.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved Recovery Files Detected'**
+  String get offlineAutodetectedTitle;
+
+  /// Explanation copy offering quick offline recovery with detected local files or switching to Advanced Recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'We found recovery file(s) saved on this device. Use them for quick offline recovery, or switch to Advanced Recovery to pick files manually.'**
+  String get offlineAutodetectedBody;
+
+  /// Section heading above the detected local manifest file selector in quick offline recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Detected Manifest'**
+  String get offlineAutodetectedManifestSection;
+
+  /// Section heading above the detected recovery kit or local sealed profile unlock source.
+  ///
+  /// In en, this message translates to:
+  /// **'Detected Unlock Key'**
+  String get offlineAutodetectedCredentialSection;
+
+  /// Display label indicating that the device's local sealed profile will be used to unlock the detected manifest.
+  ///
+  /// In en, this message translates to:
+  /// **'Local Sealed Profile (.s3nomi-profile.v3)'**
+  String get offlineAutodetectedSealedProfileLabel;
+
+  /// Primary action button mounting offline recovery directly from autodetected local files.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Detected Files'**
+  String get offlineAutodetectedUseFilesButton;
+
+  /// Secondary button switching from quick autodetected offline recovery to the full manual recovery form.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced Recovery'**
+  String get offlineAutodetectedAdvancedButton;
+
+  /// Link button at the top of Advanced Recovery allowing users to return to detected local recovery files.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Detected Local Files'**
+  String get offlineAutodetectedBackButton;
+
+  /// Instruction text shown inside the native live camera QR scanner viewfinder overlay.
+  ///
+  /// In en, this message translates to:
+  /// **'Align QR code inside frame'**
+  String get qrScannerAlignPrompt;
+
+  /// Accessibility label announced for the Cancel button inside the native live camera QR scanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel QR scan'**
+  String get qrScannerCancelSemantic;
+
+  /// Button label shown on the native QR scanner torch toggle when the camera flash is currently off.
+  ///
+  /// In en, this message translates to:
+  /// **'Flash Off'**
+  String get qrScannerFlashOffLabel;
+
+  /// Button label shown on the native QR scanner torch toggle when the camera flash is currently on.
+  ///
+  /// In en, this message translates to:
+  /// **'Flash On'**
+  String get qrScannerFlashOnLabel;
+
+  /// Accessibility label announced for the native QR scanner torch button when flash is currently off.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn flash on'**
+  String get qrScannerTurnFlashOnSemantic;
+
+  /// Accessibility label announced for the native QR scanner torch button when flash is currently on.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn flash off'**
+  String get qrScannerTurnFlashOffSemantic;
+
+  /// Label on the passphrase setup card toggle selecting persistent local sealed profile storage.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Profile'**
+  String get connSaveProfileSwitchTitle;
+
+  /// Helper text under the passphrase setup toggle when Save Profile is enabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypts and saves a local sealed profile (.s3nomi-profile.v3) on this device under your vault passphrase.'**
+  String get connSaveProfileSwitchSubtitle;
+
+  /// Helper text under the passphrase setup toggle when Ephemeral RAM-only mode is selected.
+  ///
+  /// In en, this message translates to:
+  /// **'Ephemeral (RAM only): No local profile is saved. Keys and credentials are wiped when locked or closed.'**
+  String get connEphemeralModeActiveSubtitle;
+
+  /// Confirmation dialog title shown when toggling passphrase setup from Save Profile to Ephemeral mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch to Ephemeral Mode?'**
+  String get connEphemeralWarnDialogTitle;
+
+  /// Confirmation dialog body warning that Ephemeral mode skips saving a local sealed profile to disk.
+  ///
+  /// In en, this message translates to:
+  /// **'No local profile will be saved on this device. Your credentials and vault key stay in RAM only and are wiped when the app locks or closes. Next time, you will need your Setup QR or Setup Token (or S3 credentials) and your Vault Passphrase to sign back in.'**
+  String get connEphemeralWarnDialogBody;
+
+  /// Cancel button in the Ephemeral mode warning dialog that preserves Save Profile.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep Save Profile'**
+  String get connEphemeralWarnCancelButton;
+
+  /// Confirm button in the Ephemeral mode warning dialog that enables RAM-only sign-in.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Ephemeral Mode'**
+  String get connEphemeralWarnConfirmButton;
+
+  /// Header title shown on the Connection view while a server or offline manifest recovery session is unlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Active Vault Session'**
+  String get activeVaultSessionTitle;
+
+  /// Subtitle explaining local profile sealing and exit controls during an active offline manifest recovery session.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline manifest recovery is active. You can seal a local profile for faster future unlocks or exit recovery.'**
+  String get activeManifestRecoverySessionSubtitle;
 }
 
 class _AppLocalizationsDelegate

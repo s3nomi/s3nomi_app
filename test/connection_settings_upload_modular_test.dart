@@ -16,6 +16,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
+import 'package:s3nomi_app/src/shells/fluent_shell.dart';
+import 'package:s3nomi_app/src/shells/material_shell.dart';
 import 'package:s3nomi_app/src/shells/shell_navigation_mixin.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/utils/diagnostic_logger.dart';
@@ -569,18 +572,11 @@ void main() {
 
         var baselineBuilds = formBuilds;
         expect(find.byKey(AppKeys.insecureEndpointWarning), findsNothing);
-        expect(
-          tester
-              .widget<OutlinedButton>(find.byKey(AppKeys.btnLockVault))
-              .onPressed,
-          isNull,
-        );
-        expect(
-          tester
-              .widget<OutlinedButton>(find.byKey(AppKeys.btnForgetCredentials))
-              .onPressed,
-          isNull,
-        );
+        expect(find.byKey(AppKeys.radioPostureSealedProfile), findsNothing);
+        expect(find.byKey(AppKeys.radioPostureEphemeral), findsNothing);
+        expect(find.byKey(AppKeys.btnSaveSealedLocalProfile), findsNothing);
+        expect(find.byKey(AppKeys.btnLockVault), findsNothing);
+        expect(find.byKey(AppKeys.btnForgetCredentials), findsNothing);
 
         // Type cleartext remote HTTP endpoint -> warning appears with ZERO full-form rebuilds!
         await tester.ensureVisible(find.byKey(AppKeys.connectionTabAdvanced));
@@ -820,13 +816,24 @@ void main() {
     );
 
     testWidgets(
-      'Three Local Vault Postures switch cleanly across Material, Cupertino, and Fluent without 375dp/2.0x overflow and preserve >= 48dp hit targets',
+      'Active vault session reseal panel hides login tabs and posture radios across Material, Cupertino, and Fluent without 375dp/2.0x overflow and preserves >= 48dp hit targets',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(375, 812));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        final session = S3NomiSession(
+          config: const ConnectionConfig(
+            endpoint: 'https://s3.example.test',
+            tenant: 'ui-tenant',
+            bucket: 'ui-bucket',
+            accessKey: 'AKIA_UI_TEST',
+            secretKey: 'SECRET_UI_TEST',
+            passphrase: 'Strong-Ui-Test-Passphrase!2026',
+          ),
+        );
         addTearDown(session.dispose);
+        await tester.runAsync(() => session.warmVaultKey());
+        session.setGatewaySessionActive(active: true);
 
         for (final locale in const [Locale('en'), Locale('ar')]) {
           for (final brightness in const [Brightness.light, Brightness.dark]) {
@@ -865,6 +872,7 @@ void main() {
                       child: Scaffold(
                         body: ConnectionView(
                           session: session,
+                          isShellSessionAuthenticated: true,
                           enableDevServerOverride: false,
                           onConnected: () {},
                         ),
@@ -878,60 +886,47 @@ void main() {
                 tester.takeException(),
                 isNull,
                 reason:
-                    '3 Local Vault Postures must not overflow (${locale.languageCode}, ${brightness.name}, ${system.name})',
+                    'Active vault session card must not overflow (${locale.languageCode}, ${brightness.name}, ${system.name})',
               );
 
-              for (final postureKey in const [
-                AppKeys.radioPostureColdKit,
-                AppKeys.radioPostureSealedProfile,
-                AppKeys.radioPostureEphemeral,
-              ]) {
-                final finder = find.byKey(postureKey);
-                expect(finder, findsOneWidget);
-                expect(tester.getSize(finder).height, greaterThanOrEqualTo(48));
-                await tester.ensureVisible(finder);
-                await tester.tap(finder);
-                await tester.pumpAndSettleAsync();
-                expect(tester.takeException(), isNull);
+              expect(find.byKey(AppKeys.radioPostureColdKit), findsNothing);
+              expect(
+                find.byKey(AppKeys.radioPostureSealedProfile),
+                findsNothing,
+              );
+              expect(find.byKey(AppKeys.radioPostureEphemeral), findsNothing);
+              expect(find.byKey(AppKeys.connectionTabSignIn), findsNothing);
+              expect(find.byKey(AppKeys.connectionTabAdvanced), findsNothing);
+              expect(find.byKey(AppKeys.connectionTabRecovery), findsNothing);
+              expect(
+                find.byKey(AppKeys.btnUnlockSealedLocalProfile),
+                findsNothing,
+              );
+              expect(
+                find.byKey(AppKeys.panelActiveVaultSession),
+                findsOneWidget,
+              );
 
-                if (postureKey == AppKeys.radioPostureColdKit) {
-                  for (final btnKey in const [
-                    AppKeys.btnPostureJumpImportKit,
-                    AppKeys.btnPostureJumpRecovery,
-                  ]) {
-                    final btnFinder = find.byKey(btnKey);
-                    expect(btnFinder, findsOneWidget);
-                    expect(
-                      tester.getSize(btnFinder).height,
-                      greaterThanOrEqualTo(48),
-                    );
-                    expect(
-                      tester.getSize(btnFinder).width,
-                      greaterThanOrEqualTo(48),
-                    );
-                  }
-                } else if (postureKey == AppKeys.radioPostureSealedProfile) {
-                  final l10n = AppLocalizations.of(
-                    tester.element(find.byType(ConnectionView)),
-                  )!;
-                  expect(
-                    find.text(l10n.allowLowEntropyTabletPinSwitchLabel),
-                    findsOneWidget,
-                  );
-                  for (final controlKey in const [
-                    AppKeys.switchAllowLowEntropyTabletPin,
-                    AppKeys.btnUnlockSealedLocalProfile,
-                    AppKeys.btnSaveSealedLocalProfile,
-                    AppKeys.btnDeleteSealedLocalProfile,
-                  ]) {
-                    final ctrlFinder = find.byKey(controlKey);
-                    expect(ctrlFinder, findsOneWidget);
-                    expect(
-                      tester.getSize(ctrlFinder).height,
-                      greaterThanOrEqualTo(48),
-                    );
-                  }
-                }
+              final l10n = AppLocalizations.of(
+                tester.element(find.byType(ConnectionView)),
+              )!;
+              expect(
+                find.text(l10n.allowLowEntropyTabletPinSwitchLabel),
+                findsOneWidget,
+              );
+              for (final controlKey in const [
+                AppKeys.switchAllowLowEntropyTabletPin,
+                AppKeys.btnSaveSealedLocalProfile,
+                AppKeys.btnDeleteSealedLocalProfile,
+                AppKeys.btnLockVault,
+                AppKeys.btnForgetCredentials,
+              ]) {
+                final ctrlFinder = find.byKey(controlKey);
+                expect(ctrlFinder, findsOneWidget);
+                expect(
+                  tester.getSize(ctrlFinder).height,
+                  greaterThanOrEqualTo(48),
+                );
               }
             }
           }
@@ -1062,9 +1057,21 @@ void main() {
                 findsOneWidget,
               );
 
+              expect(
+                find.byKey(AppKeys.btnShowBip39RecoveryWords),
+                findsNothing,
+              );
+              expect(
+                find.byKey(AppKeys.cardBip39RecoveryWordsList),
+                findsNothing,
+              );
+              expect(
+                find.byKey(AppKeys.bannerRecoveryKitPlaintextNotice),
+                findsOneWidget,
+              );
+
               for (final key in const [
                 AppKeys.btnDownloadCompleteRecoveryKit,
-                AppKeys.btnShowBip39RecoveryWords,
                 AppKeys.checkboxConfirmRecoveryKitSaved,
                 AppKeys.btnConfirmAndUnlockUploads,
                 AppKeys.switchWebSealedProfileOptIn,
@@ -1426,17 +1433,22 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(AppKeys.btnPostureJumpImportKit));
-        await tester.tap(find.byKey(AppKeys.btnPostureJumpImportKit));
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabImportKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
 
         final claimL10n = AppLocalizations.of(
           tester.element(find.byType(ConnectionView)),
         )!;
         final onboardingFinder = find.byKey(AppKeys.cardKeylessOnboarding);
+        expect(
+          find.byKey(AppKeys.bannerRecoveryKitPlaintextNotice),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.inputColdBip39Phrase), findsNothing);
+        expect(find.byKey(AppKeys.btnUnlockWithBip39), findsNothing);
         await tester.enterText(
           find
               .descendant(
@@ -1458,44 +1470,27 @@ void main() {
 
         expect(claimSession.hasVaultKey(), isTrue);
         expect(claimSession.isRecoveryKitBackupRequired(), isFalse);
-        expect(claimConnected, equals(1));
+        expect(
+          claimSession.getUnlockPosture(),
+          equals(VaultUnlockPosture.sealedLocalProfile),
+        );
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsOneWidget,
+        );
         expect(
           find.byKey(AppKeys.cardSaveCompleteRecoveryKitGate),
           findsNothing,
         );
-
-        // Test 24-word BIP-39 unlock against same initialized bucket
-        claimSession.lockVault();
-        await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.pumpAndSettleAsync();
         await tester.ensureVisible(
-          find.byKey(AppKeys.btnOnboardingTabImportKit),
+          find.byKey(AppKeys.btnSkipInitialProfileSeal),
         );
-        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+        await tester.tap(find.byKey(AppKeys.btnSkipInitialProfileSeal));
         await tester.pumpAndSettleAsync();
-        await tester.enterText(
-          find
-              .descendant(
-                of: onboardingFinder,
-                matching: find.byType(TextField),
-              )
-              .last,
-          bundle.bip39Words.join(' '),
-        );
-        final bip39Btn = find.descendant(
-          of: onboardingFinder,
-          matching: find.text(claimL10n.offlineRecoveryMethodBip39),
-        );
-        await tester.ensureVisible(bip39Btn);
-        await tester.tap(bip39Btn);
-        await tester.pumpAndSettleAsync();
-        expect(claimSession.hasVaultKey(), isTrue);
-        expect(claimConnected, equals(2));
+        expect(claimConnected, equals(1));
 
-        // 2) "m": "conn" split-brain rejection when bucket already has .s3nomi-vault-canary.v3
-        final splitBrainConnKitJson = jsonEncode(<String, Object?>{
+        // 2) "m": "conn" against already-initialized bucket -> inline single-passphrase unlock card (no split-brain rejection!)
+        final existingConnKitJson = jsonEncode(<String, Object?>{
           'v': 1,
           'm': 'conn',
           'ep': mockServer.endpoint,
@@ -1505,11 +1500,11 @@ void main() {
           'sk': 'SECRET_MOCK_TEST_KEY',
           'pm': 'siv',
         });
-        final connRejectSession = S3NomiSession(
+        final connExistingSession = S3NomiSession(
           config: ConnectionConfig.defaultConfig(),
         );
-        addTearDown(connRejectSession.dispose);
-        var connRejectConnected = 0;
+        addTearDown(connExistingSession.dispose);
+        var connExistingConnected = 0;
         await tester.pumpWidget(
           MaterialApp(
             key: UniqueKey(),
@@ -1518,19 +1513,18 @@ void main() {
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: ConnectionView(
-                session: connRejectSession,
+                session: connExistingSession,
                 enableDevServerOverride: false,
-                onConnected: () => connRejectConnected++,
+                onConnected: () => connExistingConnected++,
               ),
             ),
           ),
         );
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(AppKeys.btnPostureJumpImportKit));
-        await tester.tap(find.byKey(AppKeys.btnPostureJumpImportKit));
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabImportKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
 
         await tester.enterText(
@@ -1540,30 +1534,51 @@ void main() {
                 matching: find.byType(TextField),
               )
               .first,
-          splitBrainConnKitJson,
+          existingConnKitJson,
         );
-        final rejectImportBtn = find
+        final existingImportBtn = find
             .descendant(
               of: onboardingFinder,
               matching: find.text(claimL10n.importColdRecoveryKitButton),
             )
             .last;
-        await tester.ensureVisible(rejectImportBtn);
-        await tester.tap(rejectImportBtn);
+        await tester.ensureVisible(existingImportBtn);
+        await tester.tap(existingImportBtn);
         await tester.pumpAndSettleAsync();
 
-        expect(connRejectConnected, equals(0));
-        expect(connRejectSession.hasVaultKey(), isFalse);
-        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
+        expect(connExistingConnected, equals(0));
+        expect(connExistingSession.hasVaultKey(), isFalse);
         expect(
-          find.descendant(
-            of: find.byKey(AppKeys.statusBanner),
-            matching: find.textContaining('.s3nomi-vault-canary.v3'),
-          ),
+          find.byKey(AppKeys.cardSaveCompleteRecoveryKitGate),
+          findsNothing,
+        );
+        expect(
+          find.byKey(AppKeys.cardConnVaultPassphraseSetup),
           findsOneWidget,
         );
+        expect(
+          find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
+          findsNothing,
+        );
+        // Entering a passphrase against a vk-initialized canary must fail closed and keep the card open.
+        await tester.enterText(
+          find.byKey(AppKeys.inputConnVaultPassphrase),
+          'Correct-Horse-Battery-Staple-Claim-Test!',
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSubmitConnVaultPassphrase),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSubmitConnVaultPassphrase));
+        await tester.pumpAndSettleAsync();
+        expect(connExistingConnected, equals(0));
+        expect(connExistingSession.hasVaultKey(), isFalse);
+        expect(
+          find.byKey(AppKeys.cardConnVaultPassphraseSetup),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
 
-        // 3) "m": "conn" against fresh empty account/bucket -> mandatory blocking Save Your Complete Recovery Kit Gate!
+        // 3) "m": "conn" against fresh empty account/bucket -> inline new-vault passphrase setup with confirm + auto profile seal
         final freshConnServer = await tester.runAsync(
           () => MockS3Server.start(),
         );
@@ -1589,16 +1604,19 @@ void main() {
         final tmpDir = await tester.runAsync(
           () => Directory.systemTemp.createTemp('s3nomi_conn_kit_gate_'),
         );
+        final prevProfileOverride =
+            ConnectionAuthController.debugCustomSealedProfilePathOverride;
+        ConnectionAuthController.debugCustomSealedProfilePathOverride =
+            '${tmpDir!.path}/conn-sealed.s3nomi-profile.v3';
         addTearDown(() async {
-          if (tmpDir != null && tmpDir.existsSync()) {
+          ConnectionAuthController.debugCustomSealedProfilePathOverride =
+              prevProfileOverride;
+          if (tmpDir.existsSync()) {
             tmpDir.deleteSync(recursive: true);
           }
         });
-        final pickedConnFile = File('${tmpDir!.path}/provisioned.s3nomi-kit')
+        final pickedConnFile = File('${tmpDir.path}/provisioned.s3nomi-kit')
           ..writeAsStringSync(freshConnKitJson);
-        final exportedKitFile = File(
-          '${tmpDir.path}/exported-complete.s3nomi-kit',
-        );
         KeylessOnboardingCard.debugKitFilePickerOverride = () async =>
             PickedColdRecoveryKitFile(
               fileName: 'provisioned.s3nomi-kit',
@@ -1607,9 +1625,6 @@ void main() {
         addTearDown(
           () => KeylessOnboardingCard.debugKitFilePickerOverride = null,
         );
-        SaveCompleteRecoveryKitGateCard.debugSaveCompleteKitPathOverride = (
-          _,
-        ) async => exportedKitFile.path;
 
         final freshSession = S3NomiSession(
           config: ConnectionConfig.defaultConfig(),
@@ -1632,11 +1647,10 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.tap(find.byKey(AppKeys.radioPostureColdKit));
-        await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(AppKeys.btnPostureJumpImportKit));
-        await tester.tap(find.byKey(AppKeys.btnPostureJumpImportKit));
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabImportKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
         await tester.pumpAndSettleAsync();
 
         final pickKitBtn = find
@@ -1649,100 +1663,65 @@ void main() {
         await tester.tap(pickKitBtn);
         await tester.pumpAndSettleAsync();
 
-        // Gate MUST block navigation until backup is confirmed!
         expect(freshConnected, equals(0));
-        expect(freshSession.isRecoveryKitBackupRequired(), isTrue);
         expect(
           find.byKey(AppKeys.cardSaveCompleteRecoveryKitGate),
+          findsNothing,
+        );
+        expect(
+          find.byKey(AppKeys.cardConnVaultPassphraseSetup),
           findsOneWidget,
         );
         expect(
-          tester
-              .widget<FilledButton>(
-                find.byKey(AppKeys.btnConfirmAndUnlockUploads),
-              )
-              .onPressed,
+          find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
+          findsOneWidget,
+        );
+
+        // Pre-canary seal validation guard rejects weak passphrase BEFORE writing canary!
+        await tester.enterText(
+          find.byKey(AppKeys.inputConnVaultPassphrase),
+          'weak',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
+          'weak',
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSubmitConnVaultPassphrase),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSubmitConnVaultPassphrase));
+        await tester.pumpAndSettleAsync();
+        expect(freshConnected, equals(0));
+        expect(
+          await freshConnServer.getStoredObjectBytes(
+            freshConnBucket,
+            '.s3nomi-vault-canary.v3',
+          ),
           isNull,
         );
-        final canaryErr = await tester.runAsync(() async {
-          try {
-            await freshSession.initializeBucketVaultCanary();
-            return null;
-          } on S3nomiError catch (e) {
-            return e;
-          }
-        });
-        expect(
-          canaryErr?.code,
-          equals(S3nomiErrorCode.recoveryKitBackupRequired),
-        );
 
-        final uploadErr = await tester.runAsync(() async {
-          try {
-            await freshSession.uploadObject(
-              key: 'blocked-until-kit-saved.bin',
-              rawBytes: const <int>[1, 2, 3],
-            );
-            return null;
-          } on S3nomiError catch (e) {
-            return e;
-          }
-        });
-        expect(
-          uploadErr?.code,
-          equals(S3nomiErrorCode.recoveryKitBackupRequired),
+        // Strong matching passphrase initializes canary, auto-seals .s3nomi-profile.v3, and connects without double-prompt!
+        const strongConnPassphrase = 'Cobalt-Harbor-Lantern-Compass-92!';
+        await tester.enterText(
+          find.byKey(AppKeys.inputConnVaultPassphrase),
+          strongConnPassphrase,
         );
-
-        // Download complete .s3nomi-kit + toggle 24-word English BIP-39 LTR view
+        await tester.enterText(
+          find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
+          strongConnPassphrase,
+        );
         await tester.ensureVisible(
-          find.byKey(AppKeys.btnDownloadCompleteRecoveryKit),
+          find.byKey(AppKeys.btnSubmitConnVaultPassphrase),
         );
-        await tester.tap(find.byKey(AppKeys.btnDownloadCompleteRecoveryKit));
-        await tester.pumpAndSettleAsync();
-        expect(exportedKitFile.existsSync(), isTrue);
-        final exportedText = exportedKitFile.readAsStringSync();
-        expect(exportedText, contains('"m":"claim"'));
-        expect(exportedText, contains('"vk":'));
-
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnShowBip39RecoveryWords),
-        );
-        await tester.tap(find.byKey(AppKeys.btnShowBip39RecoveryWords));
-        await tester.pumpAndSettleAsync();
-        expect(find.byKey(AppKeys.cardBip39RecoveryWordsList), findsOneWidget);
-        final dirWidget = tester.widget<Directionality>(
-          find
-              .ancestor(
-                of: find.byKey(AppKeys.cardBip39RecoveryWordsList),
-                matching: find.byType(Directionality),
-              )
-              .first,
-        );
-        expect(dirWidget.textDirection, equals(TextDirection.ltr));
-
-        // Check required confirmation box -> Unlock Uploads button activates -> Canary created!
-        await tester.ensureVisible(
-          find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved),
-        );
-        await tester.tap(find.byKey(AppKeys.checkboxConfirmRecoveryKitSaved));
-        await tester.pumpAndSettleAsync();
-        expect(
-          tester
-              .widget<FilledButton>(
-                find.byKey(AppKeys.btnConfirmAndUnlockUploads),
-              )
-              .onPressed,
-          isNotNull,
-        );
-
-        await tester.ensureVisible(
-          find.byKey(AppKeys.btnConfirmAndUnlockUploads),
-        );
-        await tester.tap(find.byKey(AppKeys.btnConfirmAndUnlockUploads));
+        await tester.tap(find.byKey(AppKeys.btnSubmitConnVaultPassphrase));
         await tester.pumpAndSettleAsync();
 
         expect(freshConnected, equals(1));
         expect(freshSession.isRecoveryKitBackupRequired(), isFalse);
+        expect(
+          find.byKey(AppKeys.bannerInitialProfileSealPrompt),
+          findsNothing,
+        );
         expect(
           await freshConnServer.getStoredObjectBytes(
             freshConnBucket,
@@ -1750,6 +1729,67 @@ void main() {
           ),
           isNotNull,
         );
+        expect(
+          File('${tmpDir.path}/conn-sealed.s3nomi-profile.v3').existsSync(),
+          isTrue,
+        );
+
+        // 4) Reconnecting a 2nd device to that passphrase-initialized bucket shows single passphrase field and unlocks!
+        final reconnectSession = S3NomiSession(
+          config: ConnectionConfig.defaultConfig(),
+        );
+        addTearDown(reconnectSession.dispose);
+        var reconnectConnected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: reconnectSession,
+                enableDevServerOverride: false,
+                onConnected: () => reconnectConnected++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnOnboardingTabImportKit),
+        );
+        await tester.tap(find.byKey(AppKeys.btnOnboardingTabImportKit));
+        await tester.pumpAndSettleAsync();
+        final reconnectPickBtn = find
+            .descendant(
+              of: onboardingFinder,
+              matching: find.text(claimL10n.importColdRecoveryKitButton),
+            )
+            .last;
+        await tester.ensureVisible(reconnectPickBtn);
+        await tester.tap(reconnectPickBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          find.byKey(AppKeys.cardConnVaultPassphraseSetup),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(AppKeys.inputConnVaultConfirmPassphrase),
+          findsNothing,
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputConnVaultPassphrase),
+          strongConnPassphrase,
+        );
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnSubmitConnVaultPassphrase),
+        );
+        await tester.tap(find.byKey(AppKeys.btnSubmitConnVaultPassphrase));
+        await tester.pumpAndSettleAsync();
+        expect(reconnectConnected, equals(1));
+        expect(reconnectSession.hasVaultKey(), isTrue);
       },
     );
 
@@ -1791,6 +1831,7 @@ void main() {
         );
         addTearDown(session1.dispose);
         await tester.runAsync(() => session1.warmVaultKey());
+        session1.setGatewaySessionActive(active: true);
 
         final theme = ThemeColors.buildMaterialTheme(
           getPresetDetails(preset: AppColorPreset.oceanBlue),
@@ -1805,6 +1846,7 @@ void main() {
             home: Scaffold(
               body: ConnectionView(
                 session: session1,
+                isShellSessionAuthenticated: true,
                 enableDevServerOverride: false,
                 onConnected: () {},
               ),
@@ -1813,15 +1855,9 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.pumpAndSettleAsync();
-
-        await tester.ensureVisible(
-          find.byKey(AppKeys.radioPostureSealedProfile),
-        );
-        await tester.tap(find.byKey(AppKeys.radioPostureSealedProfile));
-        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsOneWidget);
+        expect(find.byKey(AppKeys.connectionTabSignIn), findsNothing);
+        expect(find.byKey(AppKeys.btnUnlockSealedLocalProfile), findsNothing);
 
         // Weak 6-digit PIN is blocked unless dedicated tablet toggle is enabled.
         await tester.enterText(
@@ -2020,13 +2056,86 @@ void main() {
           isFalse,
         );
 
-        // Wipe sealed local profile removes the file safely.
+        // Wipe sealed local profile opens confirmation warning dialog first; Cancel preserves the file.
         await tester.ensureVisible(
           find.byKey(AppKeys.btnDeleteSealedLocalProfile),
         );
         await tester.tap(find.byKey(AppKeys.btnDeleteSealedLocalProfile));
         await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.dialogConfirmWipeSealedLocalProfile),
+          findsOneWidget,
+        );
+        expect(File(profilePath).existsSync(), isTrue);
+        await tester.tap(find.byKey(AppKeys.btnCancelWipeSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.byKey(AppKeys.dialogConfirmWipeSealedLocalProfile),
+          findsNothing,
+        );
+        expect(File(profilePath).existsSync(), isTrue);
+
+        // Confirming wipe deletes the file safely and shows positive acknowledgement.
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnDeleteSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnDeleteSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnConfirmWipeSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
         expect(File(profilePath).existsSync(), isFalse);
+        expect(
+          find.byKey(AppKeys.bannerSealedProfileWipeFeedback),
+          findsOneWidget,
+        );
+        final wipeL10n = AppLocalizations.of(
+          tester.element(find.byType(ConnectionView)),
+        )!;
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.bannerSealedProfileWipeFeedback),
+            matching: find.text(wipeL10n.wipeSealedProfileSuccessMessage),
+          ),
+          findsOneWidget,
+        );
+
+        // After wiping while logged out, unlock panel hides while wipe feedback stays visible.
+        expect(find.byKey(AppKeys.panelUnlockSavedLocalProfile), findsNothing);
+        expect(find.byKey(AppKeys.btnDeleteSealedLocalProfile), findsNothing);
+
+        // From an active logged-in session, wiping again when already absent shows
+        // the distinct already-clean acknowledgement.
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: theme,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session1,
+                isShellSessionAuthenticated: true,
+                enableDevServerOverride: false,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(
+          find.byKey(AppKeys.btnDeleteSealedLocalProfile),
+        );
+        await tester.tap(find.byKey(AppKeys.btnDeleteSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(AppKeys.btnConfirmWipeSealedLocalProfile));
+        await tester.pumpAndSettleAsync();
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.bannerSealedProfileWipeFeedback),
+            matching: find.text(wipeL10n.wipeSealedProfileAlreadyCleanMessage),
+          ),
+          findsOneWidget,
+        );
 
         // Web Posture 2 opt-in disclosure blocks save until explicit switch consent is toggled on.
         final webPrefs = InMemoryPreferencesBackend();
@@ -2044,6 +2153,7 @@ void main() {
             home: Scaffold(
               body: ConnectionView(
                 session: session1,
+                isShellSessionAuthenticated: true,
                 enableDevServerOverride: false,
                 onConnected: () {},
               ),
@@ -2051,14 +2161,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(
-          find.byKey(AppKeys.radioPostureSealedProfile),
-        );
-        await tester.tap(find.byKey(AppKeys.radioPostureSealedProfile));
-        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsOneWidget);
         expect(
           find.byKey(AppKeys.bannerWebSealedProfileDisclosure),
           findsOneWidget,
@@ -2750,7 +2853,756 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    test('stale-epoch failure during passphrase setup does not overwrite locked or switched account credentials', () async {
+      final warmGate = Completer<void>();
+      final sessionA = _StaleEpochConnSession(
+        config: const ConnectionConfig(
+          endpoint: 'https://s3.example.test',
+          tenant: 'tenant-a',
+          bucket: 'bucket-a',
+          accessKey: 'AKIA_ACCOUNT_A',
+          secretKey: 'SECRET_ACCOUNT_A',
+          passphrase: '',
+        ),
+        bucket: 'bucket-a',
+        warmGate: warmGate,
+      );
+      final sessionB = _StaleEpochConnSession(
+        config: const ConnectionConfig(
+          endpoint: 'https://s3.example.test',
+          tenant: 'tenant-b',
+          bucket: 'bucket-b',
+          accessKey: 'AKIA_ACCOUNT_B',
+          secretKey: 'SECRET_ACCOUNT_B',
+          passphrase: '',
+        ),
+        bucket: 'bucket-b',
+      );
+      final controller = ConnectionAuthController(
+        session: sessionA,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+      controller.setUnlockPosture(VaultUnlockPosture.ephemeralRamOnly);
+
+      final submitFuture = controller.submitConnVaultPassphraseSetup(
+        passphrase: 'Strong-Account-A-Passphrase-2026!',
+        confirmPassphrase: '',
+        resolveL10n: () => AppLocalizationsEn(),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () {},
+      );
+
+      // Wait until warmVaultKey() is in flight for Account A.
+      await sessionA.warmStarted.future;
+      final updatesBeforeSwitch = sessionA.updateConfigCalls;
+
+      // Simulate user switching/clearing credentials while Argon2id is running.
+      controller.syncWithWidgetUpdate(
+        nextSession: sessionB,
+        sessionOrRevisionChanged: true,
+      );
+      // Overwrite Account A's underlying config to prove scrubUnverifiedKey never restores it.
+      sessionA.config = const ConnectionConfig(
+        endpoint: '',
+        tenant: '',
+        bucket: '',
+        accessKey: '',
+        secretKey: '',
+        passphrase: '',
+      );
+
+      warmGate.completeError(Exception('late derivation failure'));
+      final ok = await submitFuture;
+      expect(ok, isFalse);
+      expect(sessionA.updateConfigCalls, equals(updatesBeforeSwitch));
+      expect(sessionA.config.accessKey, isEmpty);
+      expect(sessionB.updateConfigCalls, equals(0));
+      expect(sessionB.config.accessKey, equals('AKIA_ACCOUNT_B'));
+    });
+
+    testWidgets(
+      'wipe local sealed profile confirmation dialog renders without overflow across all three shells and reports redacted failure cleanly',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 812));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final preset = getPresetDetails(preset: AppColorPreset.oceanBlue);
+        final prevInstance = AppPersistenceService.instance;
+        final failingPersistence = _FailingWipePersistenceService();
+        AppPersistenceService.debugSetInstance(failingPersistence);
+        addTearDown(() => AppPersistenceService.debugSetInstance(prevInstance));
+
+        for (final system in const [
+          AppDesignSystem.material,
+          AppDesignSystem.cupertino,
+          AppDesignSystem.fluent,
+        ]) {
+          final sess = S3NomiSession(config: ConnectionConfig.defaultConfig());
+          sess.setDesignSystem(system: system);
+          addTearDown(sess.dispose);
+
+          final theme = ThemeColors.buildMaterialTheme(preset, Brightness.dark);
+          final fluentTheme = ThemeColors.buildFluentTheme(
+            preset,
+            Brightness.dark,
+          );
+          final auth = ConnectionAuthController(
+            session: sess,
+            enableAutoPairingPollTimer: false,
+            areDevBinariesAvailableOverride: () => false,
+          );
+          addTearDown(auth.dispose);
+
+          await tester.pumpWidget(
+            MediaQuery(
+              data: const MediaQueryData(
+                size: Size(375, 812),
+                textScaler: TextScaler.linear(2.0),
+              ),
+              child: MaterialApp(
+                key: UniqueKey(),
+                theme: theme,
+                localizationsDelegates: const [
+                  fluent.FluentLocalizations.delegate,
+                  cupertino.DefaultCupertinoLocalizations.delegate,
+                  ...s3nomiLocalizationsDelegates,
+                ],
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: fluent.FluentTheme(
+                  data: fluentTheme,
+                  child: Scaffold(
+                    body: SingleChildScrollView(
+                      child: ListenableBuilder(
+                        listenable: auth,
+                        builder: (ctx, _) => SealedLocalProfilePosturePanel(
+                          session: sess,
+                          isBusy: auth.isBusy,
+                          canSaveSealedProfileListenable:
+                              auth.canSaveSealedProfileListenable,
+                          allowLowEntropyTabletPin: false,
+                          lowEntropyPinWarningActive: false,
+                          webSealedProfileConsent: false,
+                          hasSavedSealedProfile: true,
+                          wipeFeedbackMessage: auth.sealedProfileWipeMessage,
+                          wipeFeedbackSucceeded:
+                              auth.sealedProfileWipeSucceeded,
+                          onDismissWipeFeedback:
+                              auth.clearSealedProfileWipeFeedback,
+                          onAllowLowEntropyTabletPinChanged: (_) {},
+                          onWebSealedProfileConsentChanged: (_) {},
+                          onUnlockSealedProfile: (_) async {},
+                          onSealAndSaveLocalProfile: (_) async => false,
+                          onWipeSealedLocalProfile: () =>
+                              auth.wipeSealedLocalProfile(
+                                resolveL10n: () => AppLocalizationsEn(),
+                                announce: (_) {},
+                              ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnDeleteSealedLocalProfile),
+          );
+          await tester.tap(find.byKey(AppKeys.btnDeleteSealedLocalProfile));
+          await tester.pumpAndSettleAsync();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason:
+                'Wipe confirmation dialog overflowed on ${system.name} at 375x812 @ 2.0x',
+          );
+          expect(
+            find.byKey(AppKeys.dialogConfirmWipeSealedLocalProfile),
+            findsOneWidget,
+          );
+          await tester.ensureVisible(
+            find.byKey(AppKeys.btnConfirmWipeSealedLocalProfile),
+          );
+          await tester.pumpAndSettleAsync();
+          await tester.tap(
+            find.byKey(AppKeys.btnConfirmWipeSealedLocalProfile),
+          );
+          await tester.pumpAndSettleAsync();
+
+          expect(auth.sealedProfileWipeSucceeded, isFalse);
+          expect(auth.isSuccess, isFalse);
+          expect(
+            find.byKey(AppKeys.bannerSealedProfileWipeFeedback),
+            findsOneWidget,
+          );
+          expect(
+            auth.sealedProfileWipeMessage,
+            isNot(contains('AKIAIOSFODNN7EXAMPLE')),
+          );
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+
+    test('scrubs unverified passphrase when verifyAndConnect populates blank tenant or bucket before failing', () async {
+      final session = _PrefillFailingConnSession();
+      final controller = ConnectionAuthController(
+        session: session,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+      controller.setUnlockPosture(VaultUnlockPosture.ephemeralRamOnly);
+
+      final ok = await controller.submitConnVaultPassphraseSetup(
+        passphrase: 'Wrong-Passphrase-After-Prefill-2026!',
+        confirmPassphrase: '',
+        resolveL10n: () => AppLocalizationsEn(),
+        isMounted: () => true,
+        announce: (_) {},
+        onConnected: () {},
+      );
+
+      expect(ok, isFalse);
+      expect(session.config.tenant, equals('resolved-tenant'));
+      expect(session.config.bucket, equals('resolved-bucket'));
+      expect(session.config.passphrase, isEmpty);
+    });
+
+    testWidgets(
+      'active server session hides login tabs until Lock Vault is tapped and unlocks saved profile card when logged out',
+      (tester) async {
+        final session = S3NomiSession(
+          config: const ConnectionConfig(
+            endpoint: 'https://s3.example.test',
+            tenant: 'live-tenant',
+            bucket: 'live-bucket',
+            accessKey: 'AKIA_LIVE',
+            secretKey: 'SECRET_LIVE',
+            passphrase: 'Live-Strong-Passphrase!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+        await tester.runAsync(() => session.warmVaultKey());
+        session.setGatewaySessionActive(active: true);
+
+        var lockedCalls = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session,
+                isShellSessionAuthenticated: true,
+                enableDevServerOverride: false,
+                onVaultLocked: () => lockedCalls++,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsOneWidget);
+        expect(find.byKey(AppKeys.btnSaveSealedLocalProfile), findsOneWidget);
+        expect(find.byKey(AppKeys.btnUnlockSealedLocalProfile), findsNothing);
+        expect(find.byKey(AppKeys.radioPostureSealedProfile), findsNothing);
+        expect(find.byKey(AppKeys.radioPostureEphemeral), findsNothing);
+        expect(find.byKey(AppKeys.connectionTabSignIn), findsNothing);
+        expect(find.byKey(AppKeys.connectionTabAdvanced), findsNothing);
+        expect(find.byKey(AppKeys.connectionTabRecovery), findsNothing);
+
+        await tester.ensureVisible(find.byKey(AppKeys.btnLockVault));
+        await tester.tap(find.byKey(AppKeys.btnLockVault));
+        await tester.pumpAndSettleAsync();
+
+        expect(lockedCalls, equals(1));
+        expect(session.hasVaultKey(), isFalse);
+        expect(session.isGatewaySessionActive(), isFalse);
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsNothing);
+        expect(find.byKey(AppKeys.connectionTabSignIn), findsOneWidget);
+        expect(find.byKey(AppKeys.connectionTabAdvanced), findsOneWidget);
+        expect(find.byKey(AppKeys.connectionTabRecovery), findsOneWidget);
+      },
+    );
+
+    test('sealAndSaveLocalProfile during offline manifest recovery preserves previously saved endpoint', () async {
+      final prevInstance = AppPersistenceService.instance;
+      final prefs = InMemoryPreferencesBackend();
+      await prefs.setString(
+        AppPersistenceService.prefKeyEndpoint,
+        'https://s3.s3nomi.net',
+      );
+      final service = AppPersistenceService(prefs: prefs, forceWebMode: false);
+      AppPersistenceService.debugSetInstance(service);
+      addTearDown(() => AppPersistenceService.debugSetInstance(prevInstance));
+
+      final session = _OobManifestSealSession();
+      final controller = ConnectionAuthController(
+        session: session,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+
+      final saved = await controller.sealAndSaveLocalProfile(
+        localPassphrase: 'Strong-Oob-Reseal-Passphrase!2026',
+        resolveL10n: () => AppLocalizationsEn(),
+        isMounted: () => true,
+        announce: (_) {},
+      );
+
+      expect(saved, isTrue);
+      expect(session.saveCalls, equals(1));
+      expect(
+        await prefs.getString(AppPersistenceService.prefKeyEndpoint),
+        equals('https://s3.s3nomi.net'),
+      );
+    });
+
+    testWidgets(
+      'standalone ConnectionView hides login tabs after Advanced Entry login completes',
+      (tester) async {
+        final mockServer = await tester.runAsync(() => MockS3Server.start());
+        addTearDown(mockServer!.stop);
+        mockServer.registerKey('AKIA_ADV_HIDE', 'SECRET_ADV_HIDE');
+
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(session.dispose);
+
+        var connectedCount = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session,
+                initialTab: ConnectionTab.advanced,
+                enableDevServerOverride: false,
+                onConnected: () => connectedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputEndpoint),
+          mockServer.endpoint,
+        );
+        await tester.enterText(find.byKey(AppKeys.inputTenant), 'adv-tenant');
+        await tester.enterText(find.byKey(AppKeys.inputBucket), 'adv-bucket');
+        await tester.enterText(
+          find.byKey(AppKeys.inputAccessKey),
+          'AKIA_ADV_HIDE',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputSecretKey),
+          'SECRET_ADV_HIDE',
+        );
+        await tester.enterText(
+          find.byKey(AppKeys.inputPassphrase),
+          'Adv-Strong-Passphrase!2026',
+        );
+        await tester.pumpAndSettleAsync();
+
+        // First Connect probes empty bucket and asks to confirm passphrase.
+        await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+        await tester.tap(find.byKey(AppKeys.btnConnect));
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputConfirmPassphrase),
+          'Adv-Strong-Passphrase!2026',
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+        await tester.tap(find.byKey(AppKeys.btnConnect));
+        await tester.pumpAndSettleAsync();
+
+        expect(connectedCount, equals(1));
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsOneWidget);
+        expect(find.byKey(AppKeys.connectionTabSignIn), findsNothing);
+        expect(find.byKey(AppKeys.connectionTabAdvanced), findsNothing);
+        expect(find.byKey(AppKeys.connectionTabRecovery), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'authenticated gateway session stays active across Material, Cupertino, and Fluent shell switches until locked',
+      (tester) async {
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'tri-shell-auth-tenant',
+            bucket: 'tri-shell-auth-bkt',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'TriShellAuthPassphrase!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+
+        // Pre-populated unverified session must still show login tabs before authenticating.
+        await tester.pumpWidget(
+          MaterialShell(
+            key: const ValueKey('shell_unverified_mat'),
+            session: session,
+            onThemeChanged: () {},
+            locale: const Locale('en'),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.connectionTabSignIn), findsOneWidget);
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsNothing);
+
+        // Authenticate the session (same transition performed by ConnectionAuthController on connect).
+        final connectStatus = await tester.runAsync(
+          () => session.verifyAndConnect(),
+        );
+        expect(connectStatus?.isConnected, isTrue);
+        AppPersistenceService.markGatewaySessionAuthenticated(session);
+
+        // Switch across MaterialShell -> CupertinoShell -> FluentShell over the same S3NomiSession.
+        for (final shell in <Widget>[
+          MaterialShell(
+            key: const ValueKey('shell_auth_mat'),
+            session: session,
+            onThemeChanged: () {},
+            locale: const Locale('en'),
+          ),
+          CupertinoShell(
+            key: const ValueKey('shell_auth_cup'),
+            session: session,
+            onThemeChanged: () {},
+            locale: const Locale('en'),
+          ),
+          FluentShell(
+            key: const ValueKey('shell_auth_flu'),
+            session: session,
+            onThemeChanged: () {},
+            locale: const Locale('en'),
+          ),
+        ]) {
+          await tester.pumpWidget(shell);
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(AppKeys.panelActiveVaultSession), findsOneWidget);
+          expect(find.byKey(AppKeys.connectionTabSignIn), findsNothing);
+          expect(find.byKey(AppKeys.connectionTabAdvanced), findsNothing);
+          expect(find.byKey(AppKeys.connectionTabRecovery), findsNothing);
+        }
+
+        // Locking the vault clears authentication and restores the login tabs.
+        final lockBtn = find.byKey(AppKeys.btnLockVault);
+        await tester.ensureVisible(lockBtn);
+        await tester.tap(lockBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          AppPersistenceService.isGatewaySessionAuthenticated(session),
+          isFalse,
+        );
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsNothing);
+        expect(find.byKey(AppKeys.connectionTabSignIn), findsOneWidget);
+      },
+    );
+
+    test('wipeSealedLocalProfile during active offline manifest recovery preserves in-memory vault key, tenant, and reseal eligibility', () async {
+      final prevInstance = AppPersistenceService.instance;
+      final prefs = InMemoryPreferencesBackend();
+      final service = AppPersistenceService(prefs: prefs, forceWebMode: false);
+      AppPersistenceService.debugSetInstance(service);
+      addTearDown(() => AppPersistenceService.debugSetInstance(prevInstance));
+
+      final session = _OobManifestSealSession();
+      final controller = ConnectionAuthController(
+        session: session,
+        enableAutoPairingPollTimer: false,
+        areDevBinariesAvailableOverride: () => false,
+      );
+      addTearDown(controller.dispose);
+      expect(controller.canSaveSealedProfileListenable.value, isTrue);
+
+      final tmpDir = Directory.systemTemp.createTempSync('s3nomi_oob_wipe_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) {
+          tmpDir.deleteSync(recursive: true);
+        }
+      });
+      final profilePath = '${tmpDir.path}/test.s3nomi-profile.v3';
+      File(profilePath).writeAsBytesSync(<int>[0x53, 0x33, 0x50, 0x46, 0x03]);
+
+      await controller.wipeSealedLocalProfile(
+        resolveL10n: () => AppLocalizationsEn(),
+        announce: (_) {},
+        customPath: profilePath,
+      );
+
+      expect(File(profilePath).existsSync(), isFalse);
+      expect(session.updateConfigCalls, equals(0));
+      expect(session.hasVaultKey(), isTrue);
+      expect(session.getConfig().tenant, equals('oob-tenant'));
+      expect(session.getConfig().bucket, equals('oob-bucket'));
+      expect(controller.canSaveSealedProfileListenable.value, isTrue);
+      expect(controller.sealedProfileWipeSucceeded, isTrue);
+    });
   });
+}
+
+class _FailingWipePersistenceService extends AppPersistenceService {
+  _FailingWipePersistenceService()
+    : super(prefs: InMemoryPreferencesBackend(), forceWebMode: false);
+
+  @override
+  Future<bool> wipeSealedLocalProfileStrict({String? customPath}) async {
+    throw StateError('Permission denied for AKIAIOSFODNN7EXAMPLE');
+  }
+}
+
+class _OobManifestSealSession implements S3NomiSession {
+  int saveCalls = 0;
+  int updateConfigCalls = 0;
+  VaultUnlockPosture posture = VaultUnlockPosture.ephemeralRamOnly;
+
+  @override
+  void updateConfig({required ConnectionConfig config}) {
+    updateConfigCalls++;
+  }
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  ConnectionConfig getConfig() => const ConnectionConfig(
+    endpoint: '',
+    tenant: 'oob-tenant',
+    bucket: 'oob-bucket',
+    accessKey: '',
+    secretKey: '',
+    passphrase: '',
+  );
+
+  @override
+  String currentBucket() => 'oob-bucket';
+
+  @override
+  LocalServerInfo? getSpawnedServer() => null;
+
+  @override
+  bool hasVaultKey() => true;
+
+  @override
+  bool isOobRecoveryOnly() => true;
+
+  @override
+  bool isGatewaySessionActive() => false;
+
+  @override
+  bool isRecoveryKitBackupRequired() => false;
+
+  @override
+  VaultUnlockPosture getUnlockPosture() => posture;
+
+  @override
+  void setUnlockPosture({required VaultUnlockPosture posture}) {
+    this.posture = posture;
+  }
+
+  @override
+  ObjectPathEncryptionMode getObjectPathEncryptionMode() =>
+      ObjectPathEncryptionMode.encryptedSiv;
+
+  @override
+  void setObjectPathEncryptionMode({required ObjectPathEncryptionMode mode}) {}
+
+  @override
+  AppDesignSystem getDesignSystem() => AppDesignSystem.material;
+
+  @override
+  AppThemeMode getThemeMode() => AppThemeMode.system;
+
+  @override
+  AppColorPreset getColorPreset() => AppColorPreset.oceanBlue;
+
+  @override
+  AppScreenLayoutPreference getScreenLayoutPreference() =>
+      AppScreenLayoutPreference.auto;
+
+  @override
+  bool isFastMode() => false;
+
+  @override
+  bool allowEnterpriseOsRoots() => false;
+
+  @override
+  bool privacyProxyRead() => false;
+
+  @override
+  Future<String> saveSealedProfileToDisk({
+    required String localPassphrase,
+    required bool allowLowEntropyTabletPin,
+    int? minSecurityEpoch,
+    String? customPath,
+  }) async {
+    saveCalls++;
+    return '/tmp/mock.s3nomi-profile.v3';
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _StaleEpochConnSession implements S3NomiSession {
+  ConnectionConfig config;
+  String bucket;
+  int updateConfigCalls = 0;
+  final Completer<void> warmStarted = Completer<void>();
+  final Completer<void>? warmGate;
+
+  _StaleEpochConnSession({
+    required this.config,
+    required this.bucket,
+    this.warmGate,
+  });
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  ConnectionConfig getConfig() => config;
+
+  @override
+  String currentBucket() => bucket;
+
+  @override
+  LocalServerInfo? getSpawnedServer() => null;
+
+  @override
+  bool hasVaultKey() => false;
+
+  @override
+  bool isRecoveryKitBackupRequired() => false;
+
+  @override
+  VaultUnlockPosture getUnlockPosture() => VaultUnlockPosture.ephemeralRamOnly;
+
+  @override
+  void setUnlockPosture({required VaultUnlockPosture posture}) {}
+
+  @override
+  ObjectPathEncryptionMode getObjectPathEncryptionMode() =>
+      ObjectPathEncryptionMode.encryptedSiv;
+
+  @override
+  void setObjectPathEncryptionMode({required ObjectPathEncryptionMode mode}) {}
+
+  @override
+  void updateConfig({required ConnectionConfig config}) {
+    updateConfigCalls++;
+    this.config = config;
+    if (config.bucket.trim().isNotEmpty) {
+      bucket = config.bucket.trim();
+    }
+  }
+
+  @override
+  Future<BucketVaultStatus> probeBucketVaultStatus() async =>
+      BucketVaultStatus.verifiedExistingVault;
+
+  @override
+  Future<U8Array32> warmVaultKey() async {
+    if (!warmStarted.isCompleted) {
+      warmStarted.complete();
+    }
+    if (warmGate != null) {
+      await warmGate!.future;
+    }
+    throw Exception('warmVaultKey unexpected completion');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _PrefillFailingConnSession implements S3NomiSession {
+  ConnectionConfig config = const ConnectionConfig(
+    endpoint: 'https://s3.example.test',
+    tenant: '',
+    bucket: '',
+    accessKey: 'AKIA_PREFILL',
+    secretKey: 'SECRET_PREFILL',
+    passphrase: '',
+  );
+  String bucket = '';
+
+  @override
+  bool get isDisposed => false;
+
+  @override
+  ConnectionConfig getConfig() => config;
+
+  @override
+  String currentBucket() => bucket;
+
+  @override
+  LocalServerInfo? getSpawnedServer() => null;
+
+  @override
+  bool hasVaultKey() => false;
+
+  @override
+  bool isRecoveryKitBackupRequired() => false;
+
+  @override
+  VaultUnlockPosture getUnlockPosture() => VaultUnlockPosture.ephemeralRamOnly;
+
+  @override
+  void setUnlockPosture({required VaultUnlockPosture posture}) {}
+
+  @override
+  ObjectPathEncryptionMode getObjectPathEncryptionMode() =>
+      ObjectPathEncryptionMode.encryptedSiv;
+
+  @override
+  void setObjectPathEncryptionMode({required ObjectPathEncryptionMode mode}) {}
+
+  @override
+  void updateConfig({required ConnectionConfig config}) {
+    this.config = config;
+    bucket = config.bucket.trim();
+  }
+
+  @override
+  Future<BucketVaultStatus> probeBucketVaultStatus() async =>
+      BucketVaultStatus.verifiedExistingVault;
+
+  @override
+  Future<U8Array32> warmVaultKey() async => U8Array32(Uint8List(32));
+
+  @override
+  Future<ConnectionStatus> verifyAndConnect() async {
+    // Mimic Rust preflight resolving blank tenant/bucket prior to canary failure.
+    config = ConnectionConfig(
+      endpoint: config.endpoint,
+      tenant: 'resolved-tenant',
+      bucket: 'resolved-bucket',
+      accessKey: config.accessKey,
+      secretKey: config.secretKey,
+      passphrase: config.passphrase,
+    );
+    bucket = 'resolved-bucket';
+    throw StateError('vault canary mismatch');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _HousekeepingProbeSession implements S3NomiSession {

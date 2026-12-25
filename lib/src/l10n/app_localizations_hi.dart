@@ -297,10 +297,6 @@ class AppLocalizationsHi extends AppLocalizations {
   String get passphraseStrengthStrong => 'मज़बूत शून्य-ज्ञान वॉल्ट';
 
   @override
-  String get zeroKnowledgeNotice =>
-      'शून्य-ज्ञान दायरा: फ़ाइल की सामग्री स्थानीय रूप से एन्क्रिप्ट होती है; S3 बकेट नाम, ऑब्जेक्ट कुंजी/पथ (फ़ाइल नाम), टेनेंट आईडी, समय-चिह्न और आकार गेटवे को दिखाई देते हैं (फ़ाइल नामों में संवेदनशील PII/PHI न रखें)। यदि आपका वॉल्ट पासफ़्रेज़ खो जाता है, तो कोई भी इसे पुनः प्राप्त नहीं कर सकता।';
-
-  @override
   String get startingLocalServerSemantic =>
       'स्थानीय s3nomi सर्वर शुरू हो रहा है और उपयोगकर्ता सेटअप प्रगति पर है';
 
@@ -2012,8 +2008,7 @@ class AppLocalizationsHi extends AppLocalizations {
   }
 
   @override
-  String get offlineRecoveryRawOnlyToggleTitle =>
-      'पासफ़्रेज़-मुक्त कच्चा साइफ़रटेक्स्ट मोड (.ndjson / .json)';
+  String get offlineRecoveryRawOnlyToggleTitle => 'साइफ़रटेक्स्ट मोड';
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
@@ -2539,11 +2534,11 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
-      'यह वॉल्ट बकेट पहले से ही एक एन्क्रिप्शन कुंजी के साथ प्रारंभ किया गया है, और केवल-कनेक्शन (.s3nomi-kit \"conn\") फ़ाइल में कोई वॉल्ट कुंजी नहीं होती। अपनी पूर्ण रिकवरी किट, 24-शब्दों का रिकवरी वाक्यांश, 2-में-से-3 फ़ैमिली गार्जियन कार्ड या मास्टर पासफ़्रेज़ आयात करें।';
+      'यह वॉल्ट बकेट पहले से ही एक एन्क्रिप्शन कुंजी के साथ प्रारंभ किया गया है, और केवल-कनेक्शन सेटअप फ़ाइल (\"conn\") में कोई वॉल्ट कुंजी नहीं होती। अपने वॉल्ट पासफ़्रेज़, पूरी रिकवरी किट, या 2-में-से-3 फैमिली गार्जियन कार्ड से अनलॉक करें।';
 
   @override
   String get errorRecoveryKitBackupRequired =>
-      'इस नई बनाई गई वॉल्ट कुंजी के लिए जब तक आप अपनी पूर्ण रिकवरी किट या 24-शब्दों का रिकवरी वाक्यांश सहेजकर पुष्टि नहीं कर देते, तब तक अपलोड लॉक रहेंगे।';
+      'इस नई बनाई गई वॉल्ट कुंजी के लिए अपनी पूरी रिकवरी किट सहेजने और पुष्टि करने तक अपलोड लॉक हैं।';
 
   @override
   String get errorWeakLocalProfilePassphrase =>
@@ -2554,13 +2549,6 @@ class AppLocalizationsHi extends AppLocalizations {
       'स्थानीय वॉल्ट सुरक्षा मुद्रा (शून्य OS कीचेन)';
 
   @override
-  String get vaultPostureColdKitTitle => 'कोल्ड रिकवरी किट / गार्जियन अनलॉक';
-
-  @override
-  String get vaultPostureColdKitSubtitle =>
-      'ऑफ़लाइन .s3nomi-kit फ़ाइल, 24-शब्दों के वाक्यांश या 2-में-से-3 गार्जियन कार्ड से अनलॉक करें। कुंजियाँ सख़्ती से RAM में रहती हैं (डिस्क पर शून्य गुप्त डेटा)।';
-
-  @override
   String get vaultPostureSealedProfileTitle =>
       'सील की गई स्थानीय प्रोफ़ाइल (.s3nomi-profile.v3)';
 
@@ -2569,11 +2557,7 @@ class AppLocalizationsHi extends AppLocalizations {
       '64 MiB Argon2id स्थानीय अनलॉक पासफ़्रेज़ और एंटी-डाउनग्रेड सुरक्षा युग के अंतर्गत डिस्क पर क्रेडेंशियल और वॉल्ट कुंजी को एन्क्रिप्ट करता है।';
 
   @override
-  String get vaultPostureEphemeralTitle => 'केवल अस्थायी सत्र (एम्नेसिक)';
-
-  @override
-  String get vaultPostureEphemeralSubtitle =>
-      'केवल इस सत्र के लिए क्रेडेंशियल और वॉल्ट कुंजी को सख़्ती से अस्थिर RAM में रखता है। कोई भी गुप्त बाइट डिस्क या OS Keychain को नहीं छूता।';
+  String get vaultPostureEphemeralTitle => 'अस्थायी';
 
   @override
   String get localUnlockPassphraseLabel => 'स्थानीय अनलॉक पासफ़्रेज़';
@@ -2594,7 +2578,7 @@ class AppLocalizationsHi extends AppLocalizations {
       'सील की गई स्थानीय प्रोफ़ाइल मिटाएँ';
 
   @override
-  String get importColdRecoveryKitButton => '.s3nomi-kit / टोकन आयात करें';
+  String get importColdRecoveryKitButton => 'सेटअप टोकन या किट आयात करें';
 
   @override
   String get webSealedProfileOptInDisclosure =>
@@ -2610,19 +2594,15 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'आपकी आयातित कनेक्शन फ़ाइल (\"conn\") में कोई एन्क्रिप्शन कुंजी नहीं थी, इसलिए s3nomi ने RAM में एक नई 256-बिट वॉल्ट कुंजी बनाई। अभी अपनी पूर्ण रिकवरी किट डाउनलोड करें या अपना 24-शब्दों का रिकवरी वाक्यांश लिख लें—पुष्टि होने तक अपलोड लॉक रहेंगे।';
+      'आपकी आयातित कनेक्शन फ़ाइल (\"conn\") में कोई एन्क्रिप्शन कुंजी नहीं थी, इसलिए s3nomi ने RAM में एक नई 256-बिट वॉल्ट कुंजी बनाई। अभी अपनी पूरी रिकवरी किट डाउनलोड करें—पुष्टि होने तक अपलोड लॉक रहेंगे।';
 
   @override
   String get downloadCompleteRecoveryKitButton =>
       'पूर्ण .s3nomi-kit डाउनलोड करें';
 
   @override
-  String get showBip39RecoveryWordsButton =>
-      '24-शब्दों का रिकवरी वाक्यांश दिखाएँ';
-
-  @override
   String get confirmRecoveryKitSavedCheckbox =>
-      'मैंने अपनी पूर्ण रिकवरी किट या 24-शब्दों का वाक्यांश ऑफ़लाइन सहेज लिया है';
+      'मैंने अपनी पूरी रिकवरी किट ऑफ़लाइन सहेज ली है';
 
   @override
   String get confirmAndUnlockUploadsButton =>
@@ -2635,10 +2615,7 @@ class AppLocalizationsHi extends AppLocalizations {
   String get offlineRecoveryMethodPassphrase => 'मास्टर पासफ़्रेज़';
 
   @override
-  String get offlineRecoveryMethodKit => 'रिकवरी किट (.s3nomi-kit / टोकन)';
-
-  @override
-  String get offlineRecoveryMethodBip39 => '24-शब्दों का BIP-39 वाक्यांश';
+  String get offlineRecoveryMethodKit => 'रिकवरी किट या सेटअप टोकन';
 
   @override
   String get offlineRecoveryMethodSealedProfile =>
@@ -2647,13 +2624,6 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get offlineRecoveryMethodGuardian =>
       '2-में-से-3 फ़ैमिली गार्जियन कार्ड';
-
-  @override
-  String get bip39RecoveryPhraseLabel => '24-शब्दों का BIP-39 रिकवरी वाक्यांश';
-
-  @override
-  String get bip39RecoveryPhraseHint =>
-      'स्पेस से अलग किए गए सभी 24 छोटे अंग्रेज़ी शब्द दर्ज करें';
 
   @override
   String get pickColdRecoveryKitFileButton => '.s3nomi-kit फ़ाइल चुनें';
@@ -2697,7 +2667,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get onboardingOptionImportKitTitle =>
-      '.s3nomi-kit आयात करें या टोकन चिपकाएँ';
+      'सेटअप टोकन पेस्ट करें या किट आयात करें';
 
   @override
   String get onboardingOptionPairCodeTitle => '12-अक्षर कोड से पेयर करें';
@@ -3176,4 +3146,167 @@ class AppLocalizationsHi extends AppLocalizations {
   String apkUpdateInstallFailedBanner(String details) {
     return 'Android अपडेट इंस्टॉलर विफल रहा: $details';
   }
+
+  @override
+  String get onboardingTokenInputHint =>
+      'सेटअप टोकन या रिकवरी पेलोड पेस्ट करें';
+
+  @override
+  String get recoveryKitPlaintextKeyNotice =>
+      'यह रिकवरी किट फ़ाइल आपकी अनएन्क्रिप्टेड वॉल्ट कुंजी को सीधे डिस्क पर सहेजती है। इस फ़ाइल वाला कोई भी व्यक्ति बिना पासफ़्रेज़ के आपका वॉल्ट अनलॉक कर सकता है—इसे ऑफ़लाइन या एन्क्रिप्टेड रखें, और उसी वॉल्ट पर पासफ़्रेज़ सेटअप के साथ न मिलाएँ।';
+
+  @override
+  String get connVaultPassphraseSetupTitle => 'वॉल्ट पासफ़्रेज़ दर्ज करें';
+
+  @override
+  String get connVaultPassphraseSetupNewTitle => 'वॉल्ट पासफ़्रेज़ बनाएँ';
+
+  @override
+  String connVaultPassphraseSetupBody(String bucket, String endpoint) {
+    return '$bucket ($endpoint) के कनेक्शन विवरण आयात हो गए हैं। इस मौजूदा वॉल्ट को अनलॉक करने के लिए अपना वॉल्ट पासफ़्रेज़ दर्ज करें।';
+  }
+
+  @override
+  String connVaultPassphraseSetupNewBody(String bucket, String endpoint) {
+    return '$bucket ($endpoint) के कनेक्शन विवरण आयात हो गए हैं। यह वॉल्ट खाली है—इसे प्रारंभ करने के लिए एक मजबूत वॉल्ट पासफ़्रेज़ चुनें और पुष्टि करें।';
+  }
+
+  @override
+  String get connVaultPassphraseProbingLabel =>
+      'जाँच की जा रही है कि यह वॉल्ट नया है या पहले से प्रारंभ किया हुआ है...';
+
+  @override
+  String get connVaultPassphraseProbeOfflineNotice =>
+      'अभी वॉल्ट की स्थिति जाँची नहीं जा सकी। अपना वॉल्ट पासफ़्रेज़ दर्ज करें, कनेक्ट करते समय जाँच की जाएगी।';
+
+  @override
+  String get connVaultInitializeSubmitButton => 'वॉल्ट प्रारंभ और अनलॉक करें';
+
+  @override
+  String get connVaultUnlockSubmitButton => 'वॉल्ट अनलॉक करें';
+
+  @override
+  String get connVaultCancelButton => 'रद्द करें / खाता बदलें';
+
+  @override
+  String get wipeSealedProfileDialogTitle => 'स्थानीय सीलबंद प्रोफ़ाइल मिटाएँ?';
+
+  @override
+  String get wipeSealedProfileDialogBody =>
+      'यह इस डिवाइस से स्थानीय सीलबंद प्रोफ़ाइल (.s3nomi-profile.v3) को स्थायी रूप से ओवरराइट और हटा देगा। आपका रिमोट वॉल्ट डेटा सुरक्षित रहेगा, लेकिन दोबारा साइन इन करने के लिए आपको अपने वॉल्ट पासफ़्रेज़ और S3 कनेक्शन विवरण (या पूरी रिकवरी किट / 2-में-से-3 फैमिली गार्जियन कार्ड) की आवश्यकता होगी।';
+
+  @override
+  String get wipeSealedProfileCancelButton => 'रद्द करें';
+
+  @override
+  String get wipeSealedProfileConfirmButton => 'स्थानीय प्रोफ़ाइल मिटाएँ';
+
+  @override
+  String get wipeSealedProfileSuccessMessage =>
+      'स्थानीय सीलबंद प्रोफ़ाइल (.s3nomi-profile.v3) को इस डिवाइस से सुरक्षित रूप से मिटा और हटा दिया गया है।';
+
+  @override
+  String get wipeSealedProfileAlreadyCleanMessage =>
+      'इस डिवाइस पर कोई स्थानीय सीलबंद प्रोफ़ाइल मौजूद नहीं थी — स्थानीय स्टोरेज पहले से साफ़ है।';
+
+  @override
+  String wipeSealedProfileFailedMessage(String details) {
+    return 'स्थानीय सीलबंद प्रोफ़ाइल मिटाने में विफल: $details';
+  }
+
+  @override
+  String get offlineCiphertextModeDialogTitle =>
+      'साइफ़रटेक्स्ट मोड सक्षम करें?';
+
+  @override
+  String get offlineCiphertextModeDialogBody =>
+      'साइफ़रटेक्स्ट मोड डिक्रिप्शन को छोड़ देता है और इससे एन्क्रिप्टेड वॉल्ट फ़ाइलें ऐप के भीतर अपठनीय हो जाएँगी। फ़ाइलें केवल कच्चे एन्क्रिप्टेड साइफ़रटेक्स्ट के रूप में डाउनलोड की जा सकेंगी, और बिना कुंजी अनलॉक किए एन्क्रिप्टेड .s3nomi-manifest.v3 मैनिफ़ेस्ट नहीं खोले जा सकेंगे — इस मोड में केवल अनएन्क्रिप्टेड .ndjson कोऑर्डिनेट मैनिफ़ेस्ट ही काम करते हैं।';
+
+  @override
+  String get offlineCiphertextModeCancelButton => 'डिक्रिप्शन चालू रखें';
+
+  @override
+  String get offlineCiphertextModeConfirmButton =>
+      'साइफ़रटेक्स्ट मोड सक्षम करें';
+
+  @override
+  String get offlineAutodetectedCardBadge =>
+      'इस डिवाइस पर सहेजी गई रिकवरी फ़ाइलें मिलीं';
+
+  @override
+  String get offlineAutodetectedTitle => 'सहेजी गई रिकवरी फ़ाइलें मिलीं';
+
+  @override
+  String get offlineAutodetectedBody =>
+      'हमें इस डिवाइस पर सहेजी गई रिकवरी फ़ाइलें मिली हैं। त्वरित ऑफ़लाइन रिकवरी के लिए उनका उपयोग करें, या फ़ाइलें मैन्युअल रूप से चुनने के लिए उन्नत रिकवरी पर स्विच करें।';
+
+  @override
+  String get offlineAutodetectedManifestSection => 'मिला हुआ मैनिफ़ेस्ट';
+
+  @override
+  String get offlineAutodetectedCredentialSection => 'मिली हुई अनलॉक कुंजी';
+
+  @override
+  String get offlineAutodetectedSealedProfileLabel =>
+      'स्थानीय सीलबंद प्रोफ़ाइल (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineAutodetectedUseFilesButton =>
+      'मिली हुई फ़ाइलों का उपयोग करें';
+
+  @override
+  String get offlineAutodetectedAdvancedButton => 'उन्नत रिकवरी';
+
+  @override
+  String get offlineAutodetectedBackButton =>
+      'मिली हुई स्थानीय फ़ाइलों पर लौटें';
+
+  @override
+  String get qrScannerAlignPrompt => 'QR कोड को फ़्रेम के भीतर रखें';
+
+  @override
+  String get qrScannerCancelSemantic => 'QR स्कैन रद्द करें';
+
+  @override
+  String get qrScannerFlashOffLabel => 'फ़्लैश बंद';
+
+  @override
+  String get qrScannerFlashOnLabel => 'फ़्लैश चालू';
+
+  @override
+  String get qrScannerTurnFlashOnSemantic => 'फ़्लैश चालू करें';
+
+  @override
+  String get qrScannerTurnFlashOffSemantic => 'फ़्लैश बंद करें';
+
+  @override
+  String get connSaveProfileSwitchTitle => 'प्रोफ़ाइल सहेजें';
+
+  @override
+  String get connSaveProfileSwitchSubtitle =>
+      'आपके वॉल्ट पासफ़्रेज़ के तहत इस डिवाइस पर एक स्थानीय सीलबंद प्रोफ़ाइल (.s3nomi-profile.v3) एन्क्रिप्ट करके सहेजता है।';
+
+  @override
+  String get connEphemeralModeActiveSubtitle =>
+      'अस्थायी (केवल RAM): कोई स्थानीय प्रोफ़ाइल नहीं सहेजी जाती। लॉक या बंद होने पर कुंजियाँ और क्रेडेंशियल मिटा दिए जाते हैं।';
+
+  @override
+  String get connEphemeralWarnDialogTitle => 'अस्थायी मोड में बदलें?';
+
+  @override
+  String get connEphemeralWarnDialogBody =>
+      'इस डिवाइस पर कोई स्थानीय प्रोफ़ाइल नहीं सहेजी जाएगी। आपके क्रेडेंशियल और वॉल्ट कुंजी केवल RAM में रहते हैं और ऐप लॉक या बंद होने पर मिट जाते हैं। अगली बार साइन इन करने के लिए आपको अपना सेटअप QR या सेटअप टोकन (या S3 क्रेडेंशियल) और वॉल्ट पासफ़्रेज़ चाहिए होगा।';
+
+  @override
+  String get connEphemeralWarnCancelButton => 'प्रोफ़ाइल सहेजना जारी रखें';
+
+  @override
+  String get connEphemeralWarnConfirmButton => 'अस्थायी मोड का उपयोग करें';
+
+  @override
+  String get activeVaultSessionTitle => 'सक्रिय वॉल्ट सत्र';
+
+  @override
+  String get activeManifestRecoverySessionSubtitle =>
+      'ऑफ़लाइन मैनिफ़ेस्ट रिकवरी सक्रिय है। तेज़ भविष्य के अनलॉक के लिए आप स्थानीय प्रोफ़ाइल सील कर सकते हैं या रिकवरी से बाहर निकल सकते हैं।';
 }

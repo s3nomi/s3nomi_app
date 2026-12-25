@@ -771,6 +771,22 @@ class _SettingsViewState extends State<SettingsView> {
     return '$safeBucket$ext';
   }
 
+  String _normalizeManifestSaveTargetPath(
+    String rawPath,
+    RecoveryManifestExportFormat format,
+  ) {
+    final trimmed = rawPath.trim();
+    final lastSep = trimmed.lastIndexOf(RegExp(r'[/\\]'));
+    final leaf = lastSep >= 0 ? trimmed.substring(lastSep + 1) : trimmed;
+    if (leaf.isNotEmpty && !leaf.contains('.')) {
+      final ext = format == RecoveryManifestExportFormat.sealedV3
+          ? '.s3nomi-manifest.v3'
+          : '.manifest.ndjson';
+      return '$trimmed$ext';
+    }
+    return trimmed;
+  }
+
   Future<void> _handleExportRecoveryManifest(
     RecoveryManifestExportFormat format,
   ) async {
@@ -794,27 +810,44 @@ class _SettingsViewState extends State<SettingsView> {
         );
         savedTarget = iosExport.savedPath;
         exportedCount = iosExport.exportedEntries;
-      } else if (debugPathPicker == null &&
-          (kIsWeb || AndroidSafBridge.isAndroidPlatform)) {
-        final bundle = await targetSession.exportBucketRecoveryManifestToBytes(
-          format: format,
+      } else if (debugPathPicker == null && kIsWeb) {
+        final suggested = _suggestedManifestFilename(targetSession, format);
+        final saved = await saveProducedBytesInteractiveOnWeb<int>(
+          suggestedFileName: suggested,
+          produceBytes: () async {
+            final bundle = await targetSession
+                .exportBucketRecoveryManifestToBytes(format: format);
+            return (
+              bytes: bundle.archiveBytes,
+              meta: bundle.exportedEntries.toInt(),
+            );
+          },
         );
-        try {
-          exportedCount = bundle.exportedEntries.toInt();
-          if (kIsWeb) {
-            savedTarget = await saveBytesInteractiveOnWeb(
-              bytes: bundle.archiveBytes,
-              suggestedFileName: bundle.suggestedFilename,
-            );
-          } else {
-            savedTarget = await AndroidSafBridge.saveBytesViaSafDocument(
-              bytes: bundle.archiveBytes,
-              suggestedFileName: bundle.suggestedFilename,
-            );
-          }
-        } finally {
-          bundle.archiveBytes.fillRange(0, bundle.archiveBytes.length, 0);
+        if (saved == null) {
+          return;
         }
+        savedTarget = saved.savedTarget;
+        exportedCount = saved.meta;
+      } else if (debugPathPicker == null &&
+          AndroidSafBridge.isAndroidPlatform) {
+        final suggested = _suggestedManifestFilename(targetSession, format);
+        final saved =
+            await AndroidSafBridge.saveProducedBytesViaSafDocument<int>(
+              suggestedFileName: suggested,
+              produceBytes: () async {
+                final bundle = await targetSession
+                    .exportBucketRecoveryManifestToBytes(format: format);
+                return (
+                  bytes: bundle.archiveBytes,
+                  meta: bundle.exportedEntries.toInt(),
+                );
+              },
+            );
+        if (saved == null) {
+          return;
+        }
+        savedTarget = saved.savedTarget;
+        exportedCount = saved.meta;
       } else {
         final suggested = _suggestedManifestFilename(targetSession, format);
         final dialogTitle = format == RecoveryManifestExportFormat.sealedV3
@@ -828,6 +861,9 @@ class _SettingsViewState extends State<SettingsView> {
             fileName: suggested,
           );
         } else {
+          // Use getDirectoryPath on Desktop so 100% of manifest writes go
+          // through Rust's AtomicPartFile (O_NOFOLLOW + 0600 / NTFS DACL /
+          // NonPersistentAclVolume) rather than file_picker's unguarded write.
           final selectedDir = await FilePicker.getDirectoryPath(
             dialogTitle: dialogTitle,
           );
@@ -844,7 +880,7 @@ class _SettingsViewState extends State<SettingsView> {
         if (chosenPath == null || chosenPath.trim().isEmpty) {
           return;
         }
-        final targetPath = chosenPath.trim();
+        final targetPath = _normalizeManifestSaveTargetPath(chosenPath, format);
         var allowOverwrite = false;
         if (localFileExistsSync(targetPath)) {
           if (!mounted ||

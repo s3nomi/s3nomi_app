@@ -2974,7 +2974,8 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
     )
     .expect("cmd_claim SVG offline");
 
-    // 3. Conn setup kit on a fresh tenant account/bucket requires --export-complete-kit before canary init.
+    // 3. Conn setup kit uses a Vault Passphrase (rejects --export-complete-kit), derives the
+    //    passphrase vault key, initializes the canary, and seals `.s3nomi-profile.v3` (`vault_key: None`).
     let conn_srv = MockServer::start(MockStore {
         buckets: vec!["fresh-conn-bucket".to_string()],
         ..Default::default()
@@ -2994,9 +2995,16 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
         &conn_file,
         conn_kit.to_canonical_json_bytes().expect("conn"),
     );
+    let conn_pass_file = tmp.path().join("conn_pass.txt");
+    write_test_secret_file(&conn_pass_file, "correct-horse-battery-staple-cli\n");
+
+    let mut conn_args = args.clone();
+    conn_args.passphrase_file = Some(conn_pass_file.clone());
+    conn_args.local_passphrase_file = None;
+
     let exported_kit = tmp.path().join("exported.s3nomi-kit");
-    crate::onboarding_cmds::cmd_claim(
-        &args,
+    let export_err = crate::onboarding_cmds::cmd_claim(
+        &conn_args,
         Some(&conn_file.display().to_string()),
         false,
         None,
@@ -3006,7 +3014,51 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
         false,
         &state,
     )
-    .expect("cmd_claim conn + --export-complete-kit");
+    .expect_err("conn kit must reject --export-complete-kit");
+    assert_eq!(export_err.code, S3nomiErrorCode::MissingVaultKey);
+
+    let conn_prof_path = tmp.path().join("conn.s3nomi-profile.v3");
+
+    // Weak Vault Passphrase with --seal-profile must fail closed BEFORE creating the remote canary.
+    let weak_pass_file = tmp.path().join("weak_conn_pass.txt");
+    write_test_secret_file(&weak_pass_file, "1234\n");
+    let mut weak_conn_args = conn_args.clone();
+    weak_conn_args.passphrase_file = Some(weak_pass_file);
+    let weak_err = crate::onboarding_cmds::cmd_claim(
+        &weak_conn_args,
+        Some(&conn_file.display().to_string()),
+        false,
+        Some(&conn_prof_path),
+        None,
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect_err("weak passphrase with --seal-profile must fail closed before canary init");
+    assert_eq!(weak_err.code, S3nomiErrorCode::WeakLocalProfilePassphrase);
+    assert!(
+        conn_srv
+            .store
+            .lock()
+            .expect("lock")
+            .latest_obj("fresh-conn-bucket", ".s3nomi-vault-canary.v3")
+            .is_none(),
+        "weak --seal-profile passphrase must NOT materialize remote vault canary"
+    );
+
+    crate::onboarding_cmds::cmd_claim(
+        &conn_args,
+        Some(&conn_file.display().to_string()),
+        false,
+        Some(&conn_prof_path),
+        None,
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("cmd_claim conn with vault passphrase + --seal-profile");
     assert!(
         conn_srv
             .store
@@ -3014,7 +3066,30 @@ fn test_cli_claim_kit_token_qr_conn_and_seal_profile() {
             .expect("lock")
             .latest_obj("fresh-conn-bucket", ".s3nomi-vault-canary.v3")
             .is_some(),
-        "conn + --export-complete-kit must initialize vault canary"
+        "conn + vault passphrase must initialize vault canary"
+    );
+
+    // Sealed passphrase profile unseals using the Vault Passphrase fallback on subsequent CLI invocation.
+    let mut conn_prof_args = args.clone();
+    conn_prof_args.profile = Some(conn_prof_path);
+    conn_prof_args.local_passphrase_file = Some(conn_pass_file);
+    let mut conn_resolved = crate::auth::ResolvedCliConfig::resolve_with_state(
+        &conn_prof_args,
+        Some(&state),
+        true,
+        true,
+    )
+    .expect("resolve sealed conn --profile");
+    let conn_built = conn_resolved
+        .build_session(Some("fresh-conn-bucket"))
+        .expect("build session from sealed conn profile");
+    assert!(conn_built.has_vault_key());
+    assert_eq!(
+        conn_built
+            .export_complete_recovery_kit_bundle()
+            .expect_err("passphrase-sealed profile has no keyless vk")
+            .code,
+        S3nomiErrorCode::MissingVaultKey
     );
 
     // 4. Subsequent --profile commands work without passphrase or --tenant!
@@ -4286,20 +4361,20 @@ fn claim_export_complete_kit_initializes_canary_on_lazy_unmaterialized_bucket() 
 
     // Deliberately leave `lazy-unmaterialized` OUT of `store.buckets` so ListObjects returns 404 NoSuchBucket.
     let srv = MockServer::start(MockStore::default());
-    let conn_kit = ParsedRecoveryKitV1 {
-        mode: KitMode::Conn,
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
         endpoint: srv.url(),
         tenant: "cli-test-tenant".to_string(),
         bucket: "lazy-unmaterialized".to_string(),
         access_key: "CLI_TEST_AK".to_string(),
         secret_key: "CLI_TEST_SK".to_string(),
-        vault_key: None,
+        vault_key: Some([0x61u8; 32]),
         path_mode: ProfilePathMode::Siv,
     };
-    let conn_path = tmp.path().join("setup.s3nomi-kit");
+    let claim_path = tmp.path().join("claim.s3nomi-kit");
     write_test_secret_file(
-        &conn_path,
-        conn_kit.to_canonical_json_bytes().expect("conn kit json"),
+        &claim_path,
+        claim_kit.to_canonical_json_bytes().expect("claim kit json"),
     );
     let exported_kit = tmp.path().join("complete.s3nomi-kit");
 
@@ -4311,7 +4386,7 @@ fn claim_export_complete_kit_initializes_canary_on_lazy_unmaterialized_bucket() 
 
     crate::onboarding_cmds::cmd_claim(
         &args,
-        Some(&conn_path.display().to_string()),
+        Some(&claim_path.display().to_string()),
         false,
         None,
         Some(&exported_kit),
@@ -4328,6 +4403,54 @@ fn claim_export_complete_kit_initializes_canary_on_lazy_unmaterialized_bucket() 
             VAULT_CANARY_OBJECT_KEY.to_string(),
         )),
         "claim --export-complete-kit must materialize .s3nomi-vault-canary.v3 even on lazy bucket"
+    );
+
+    // Also verify `m: conn` + Vault Passphrase initializes canary on a lazy unmaterialized bucket.
+    let conn_srv = MockServer::start(MockStore::default());
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: conn_srv.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: "lazy-conn-unmaterialized".to_string(),
+        access_key: "CLI_TEST_AK".to_string(),
+        secret_key: "CLI_TEST_SK".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
+    };
+    let conn_path = tmp.path().join("setup.s3nomi-kit");
+    write_test_secret_file(
+        &conn_path,
+        conn_kit.to_canonical_json_bytes().expect("conn kit json"),
+    );
+    let conn_pass_path = tmp.path().join("lazy_conn_pass.txt");
+    write_test_secret_file(&conn_pass_path, "lazy-conn-passphrase-2026\n");
+
+    let mut conn_args = test_global_args(&conn_srv.url(), &state_dir);
+    conn_args.endpoint = None;
+    conn_args.tenant = None;
+    conn_args.bucket = None;
+    conn_args.access_key = None;
+    conn_args.passphrase_file = Some(conn_pass_path);
+
+    crate::onboarding_cmds::cmd_claim(
+        &conn_args,
+        Some(&conn_path.display().to_string()),
+        false,
+        None,
+        None,
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("cmd_claim conn + passphrase on lazy bucket");
+
+    assert!(
+        conn_srv.store.lock().expect("lock").objects.contains_key(&(
+            "lazy-conn-unmaterialized".to_string(),
+            VAULT_CANARY_OBJECT_KEY.to_string(),
+        )),
+        "conn + passphrase must materialize .s3nomi-vault-canary.v3 even on lazy bucket"
     );
 }
 

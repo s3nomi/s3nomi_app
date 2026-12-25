@@ -298,10 +298,6 @@ class AppLocalizationsRu extends AppLocalizations {
   String get passphraseStrengthStrong => 'Стойкая защита сейфа';
 
   @override
-  String get zeroKnowledgeNotice =>
-      'Границы нулевого разглашения: содержимое файлов шифруется локально; имена бакетов S3, ключи/пути объектов (имена файлов), ID тенанта, метки времени и размеры остаются видимыми шлюзу (избегайте чувствительных данных PII/PHI в именах файлов). При утере мастер-фразы восстановить её невозможно.';
-
-  @override
   String get startingLocalServerSemantic =>
       'Выполняется запуск локального сервера s3nomi и настройка пользователя';
 
@@ -2021,8 +2017,7 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String get offlineRecoveryRawOnlyToggleTitle =>
-      'Режим исходного шифротекста без пароля (.ndjson / .json)';
+  String get offlineRecoveryRawOnlyToggleTitle => 'Режим шифротекста';
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
@@ -2550,11 +2545,11 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get errorConnKitCanaryAlreadyExists =>
-      'Этот бакет сейфа уже инициализирован ключом шифрования, а файл только для подключения (.s3nomi-kit \"conn\") не содержит ключа сейфа. Импортируйте полный набор восстановления, фразу из 24 слов, 2 из 3 карт семейного хранителя или мастер-фразу.';
+      'Этот бакет хранилища уже инициализирован с ключом шифрования, а файл только для подключения (\"conn\") не содержит ключа хранилища. Откройте его с помощью парольной фразы, полного комплекта восстановления или карт семейных хранителей (2 из 3).';
 
   @override
   String get errorRecoveryKitBackupRequired =>
-      'Загрузки заблокированы, пока вы не сохраните и не подтвердите полный набор восстановления или фразу из 24 слов для этого нового ключа сейфа.';
+      'Загрузка заблокирована, пока вы не сохраните и не подтвердите полный комплект восстановления для этого нового ключа хранилища.';
 
   @override
   String get errorWeakLocalProfilePassphrase =>
@@ -2565,14 +2560,6 @@ class AppLocalizationsRu extends AppLocalizations {
       'Локальный режим безопасности сейфа (без связки ключей ОС)';
 
   @override
-  String get vaultPostureColdKitTitle =>
-      'Холодный набор восстановления / разблокировка хранителем';
-
-  @override
-  String get vaultPostureColdKitSubtitle =>
-      'Разблокировка из офлайн-файла .s3nomi-kit, фразы из 24 слов или 2 из 3 карт хранителя. Ключи находятся строго в RAM (ноль секретов на диске).';
-
-  @override
   String get vaultPostureSealedProfileTitle =>
       'Запечатанный локальный профиль (.s3nomi-profile.v3)';
 
@@ -2581,11 +2568,7 @@ class AppLocalizationsRu extends AppLocalizations {
       'Шифрует учётные данные и ключ сейфа на диске локальной фразой разблокировки Argon2id (64 MiB) и эпохой безопасности с защитой от отката.';
 
   @override
-  String get vaultPostureEphemeralTitle => 'Только эфемерный сеанс (амнезия)';
-
-  @override
-  String get vaultPostureEphemeralSubtitle =>
-      'Хранит учётные данные и ключ сейфа строго в энергозависимой RAM только на время этого сеанса. Ни один секретный байт не попадает на диск или в OS Keychain.';
+  String get vaultPostureEphemeralTitle => 'Временный';
 
   @override
   String get localUnlockPassphraseLabel => 'Локальная фраза разблокировки';
@@ -2604,7 +2587,8 @@ class AppLocalizationsRu extends AppLocalizations {
   String get deleteSealedLocalProfileButton => 'Стереть запечатанный профиль';
 
   @override
-  String get importColdRecoveryKitButton => 'Импорт .s3nomi-kit / токена';
+  String get importColdRecoveryKitButton =>
+      'Импортировать токен настройки или комплект';
 
   @override
   String get webSealedProfileOptInDisclosure =>
@@ -2620,18 +2604,14 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get saveCompleteRecoveryKitGateBody =>
-      'Импортированный файл подключения (\"conn\") не содержал ключа шифрования, поэтому s3nomi сгенерировал новый 256-битный ключ сейфа в RAM. Скачайте полный набор восстановления или запишите фразу из 24 слов сейчас — загрузки заблокированы до подтверждения.';
+      'Импортированный файл подключения (\"conn\") не содержал ключа шифрования, поэтому s3nomi создал новый 256-битный ключ хранилища в ОЗУ. Скачайте полный комплект восстановления сейчас — загрузка останется заблокированной до подтверждения.';
 
   @override
   String get downloadCompleteRecoveryKitButton => 'Скачать полный .s3nomi-kit';
 
   @override
-  String get showBip39RecoveryWordsButton =>
-      'Показать фразу восстановления (24 слова)';
-
-  @override
   String get confirmRecoveryKitSavedCheckbox =>
-      'Я сохранил полный набор восстановления или фразу из 24 слов офлайн';
+      'Я сохранил полный комплект восстановления офлайн';
 
   @override
   String get confirmAndUnlockUploadsButton =>
@@ -2645,10 +2625,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get offlineRecoveryMethodKit =>
-      'Набор восстановления (.s3nomi-kit / токен)';
-
-  @override
-  String get offlineRecoveryMethodBip39 => 'Фраза BIP-39 из 24 слов';
+      'Комплект восстановления или токен настройки';
 
   @override
   String get offlineRecoveryMethodSealedProfile =>
@@ -2656,14 +2633,6 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get offlineRecoveryMethodGuardian => '2 из 3 карт семейного хранителя';
-
-  @override
-  String get bip39RecoveryPhraseLabel =>
-      'Фраза восстановления BIP-39 из 24 слов';
-
-  @override
-  String get bip39RecoveryPhraseHint =>
-      'Введите все 24 английских слова в нижнем регистре через пробел';
 
   @override
   String get pickColdRecoveryKitFileButton => 'Выбрать файл .s3nomi-kit';
@@ -2709,7 +2678,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get onboardingOptionImportKitTitle =>
-      'Импорт .s3nomi-kit или вставка токена';
+      'Вставить токен или импортировать комплект';
 
   @override
   String get onboardingOptionPairCodeTitle => 'Привязка по 12-символьному коду';
@@ -3191,4 +3160,171 @@ class AppLocalizationsRu extends AppLocalizations {
   String apkUpdateInstallFailedBanner(String details) {
     return 'Сбой установщика обновлений Android: $details';
   }
+
+  @override
+  String get onboardingTokenInputHint =>
+      'Вставьте токен настройки или данные восстановления';
+
+  @override
+  String get recoveryKitPlaintextKeyNotice =>
+      'Этот файл комплекта восстановления хранит незашифрованный ключ хранилища прямо на диске. Любой, у кого есть этот файл, сможет открыть хранилище без парольной фразы — храните его офлайн или зашифрованным и не смешивайте с настройкой парольной фразы для того же хранилища.';
+
+  @override
+  String get connVaultPassphraseSetupTitle =>
+      'Введите парольную фразу хранилища';
+
+  @override
+  String get connVaultPassphraseSetupNewTitle =>
+      'Создайте парольную фразу хранилища';
+
+  @override
+  String connVaultPassphraseSetupBody(String bucket, String endpoint) {
+    return 'Данные подключения для $bucket ($endpoint) импортированы. Введите парольную фразу, чтобы разблокировать существующее хранилище.';
+  }
+
+  @override
+  String connVaultPassphraseSetupNewBody(String bucket, String endpoint) {
+    return 'Данные подключения для $bucket ($endpoint) импортированы. Это хранилище пустое — придумайте надёжную парольную фразу и подтвердите её для инициализации.';
+  }
+
+  @override
+  String get connVaultPassphraseProbingLabel =>
+      'Проверяем, новое ли это хранилище или оно уже инициализировано...';
+
+  @override
+  String get connVaultPassphraseProbeOfflineNotice =>
+      'Не удалось проверить состояние хранилища прямо сейчас. Введите парольную фразу — мы проверим её при подключении.';
+
+  @override
+  String get connVaultInitializeSubmitButton =>
+      'Инициализировать и открыть хранилище';
+
+  @override
+  String get connVaultUnlockSubmitButton => 'Открыть хранилище';
+
+  @override
+  String get connVaultCancelButton => 'Отмена / Сменить аккаунт';
+
+  @override
+  String get wipeSealedProfileDialogTitle =>
+      'Удалить локальный запечатанный профиль?';
+
+  @override
+  String get wipeSealedProfileDialogBody =>
+      'Это навсегда перезапишет и удалит локальный запечатанный профиль (.s3nomi-profile.v3) с этого устройства. Данные в удалённом хранилище останутся нетронутыми, но для повторного входа понадобятся парольная фраза и данные подключения S3 (или полный комплект восстановления / карты хранителей 2 из 3).';
+
+  @override
+  String get wipeSealedProfileCancelButton => 'Отмена';
+
+  @override
+  String get wipeSealedProfileConfirmButton => 'Удалить профиль';
+
+  @override
+  String get wipeSealedProfileSuccessMessage =>
+      'Локальный запечатанный профиль (.s3nomi-profile.v3) надёжно перезаписан и удалён с этого устройства.';
+
+  @override
+  String get wipeSealedProfileAlreadyCleanMessage =>
+      'На этом устройстве не было локального запечатанного профиля — локальное хранилище уже очищено.';
+
+  @override
+  String wipeSealedProfileFailedMessage(String details) {
+    return 'Не удалось удалить локальный запечатанный профиль: $details';
+  }
+
+  @override
+  String get offlineCiphertextModeDialogTitle => 'Включить режим шифротекста?';
+
+  @override
+  String get offlineCiphertextModeDialogBody =>
+      'Режим шифротекста пропускает расшифровку, из-за чего зашифрованные файлы хранилища станут нечитаемыми внутри приложения. Файлы можно скачивать только как сырой шифротекст, а зашифрованные манифесты .s3nomi-manifest.v3 нельзя открыть без ключей — в этом режиме работают только незашифрованные координатные манифесты .ndjson.';
+
+  @override
+  String get offlineCiphertextModeCancelButton => 'Оставить расшифровку';
+
+  @override
+  String get offlineCiphertextModeConfirmButton => 'Включить режим шифротекста';
+
+  @override
+  String get offlineAutodetectedCardBadge =>
+      'На этом устройстве найдены сохранённые файлы восстановления';
+
+  @override
+  String get offlineAutodetectedTitle =>
+      'Обнаружены сохранённые файлы восстановления';
+
+  @override
+  String get offlineAutodetectedBody =>
+      'На этом устройстве найдены файлы восстановления. Используйте их для быстрого офлайн-восстановления или перейдите к расширенному восстановлению для ручного выбора.';
+
+  @override
+  String get offlineAutodetectedManifestSection => 'Найденный манифест';
+
+  @override
+  String get offlineAutodetectedCredentialSection =>
+      'Найденный ключ разблокировки';
+
+  @override
+  String get offlineAutodetectedSealedProfileLabel =>
+      'Локальный запечатанный профиль (.s3nomi-profile.v3)';
+
+  @override
+  String get offlineAutodetectedUseFilesButton =>
+      'Использовать найденные файлы';
+
+  @override
+  String get offlineAutodetectedAdvancedButton => 'Расширенное восстановление';
+
+  @override
+  String get offlineAutodetectedBackButton => 'Вернуться к найденным файлам';
+
+  @override
+  String get qrScannerAlignPrompt => 'Поместите QR-код в рамку';
+
+  @override
+  String get qrScannerCancelSemantic => 'Отменить сканирование QR-кода';
+
+  @override
+  String get qrScannerFlashOffLabel => 'Вспышка выкл.';
+
+  @override
+  String get qrScannerFlashOnLabel => 'Вспышка вкл.';
+
+  @override
+  String get qrScannerTurnFlashOnSemantic => 'Включить вспышку';
+
+  @override
+  String get qrScannerTurnFlashOffSemantic => 'Выключить вспышку';
+
+  @override
+  String get connSaveProfileSwitchTitle => 'Сохранить профиль';
+
+  @override
+  String get connSaveProfileSwitchSubtitle =>
+      'Шифрует и сохраняет локальный запечатанный профиль (.s3nomi-profile.v3) на этом устройстве под парольной фразой хранилища.';
+
+  @override
+  String get connEphemeralModeActiveSubtitle =>
+      'Временный режим (только ОЗУ): локальный профиль не сохраняется. Ключи и учётные данные стираются при блокировке или закрытии.';
+
+  @override
+  String get connEphemeralWarnDialogTitle =>
+      'Переключиться во временный режим?';
+
+  @override
+  String get connEphemeralWarnDialogBody =>
+      'Локальный профиль не будет сохранён на этом устройстве. Учётные данные и ключ хранилища хранятся только в ОЗУ и стираются при блокировке или закрытии приложения. В следующий раз для входа понадобятся QR-код или токен настройки (либо учётные данные S3) и парольная фраза хранилища.';
+
+  @override
+  String get connEphemeralWarnCancelButton => 'Оставить сохранение профиля';
+
+  @override
+  String get connEphemeralWarnConfirmButton => 'Использовать временный режим';
+
+  @override
+  String get activeVaultSessionTitle => 'Активная сессия хранилища';
+
+  @override
+  String get activeManifestRecoverySessionSubtitle =>
+      'Активно автономное восстановление манифеста. Можно запечатать локальный профиль для быстрого входа в будущем или выйти из восстановления.';
 }

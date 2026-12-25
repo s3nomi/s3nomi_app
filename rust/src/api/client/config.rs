@@ -676,6 +676,7 @@ pub struct UnlockedProfileSummary {
     pub path_mode: KeylessPathMode,
     pub posture: VaultUnlockPosture,
     pub requires_recovery_kit_backup: bool,
+    pub requires_vault_passphrase: bool,
     pub vault_fingerprint: String,
     pub upgraded_security_epoch: bool,
     pub low_entropy_pin_warning: bool,

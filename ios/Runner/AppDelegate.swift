@@ -1203,13 +1203,27 @@ final class S3nomiSecurityScopedTracker {
   }
 }
 
-/// On-demand single-frame iOS QR luminance camera bridge over `com.s3nomi.app/qr_camera`.
+/// Native iOS QR camera bridge over `com.s3nomi.app/qr_camera`.
+///
+/// Supports both the live in-app viewfinder + aiming reticule session
+/// (`startQrScanSession` / `stopQrScanSession` with streaming `onQrLumaFrame`
+/// and `onQrScanClosed` callbacks) and legacy single-frame `captureQrLumaFrame`.
 final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
   static let channelName = "com.s3nomi.app/qr_camera"
+  static let methodStartQrScanSession = "startQrScanSession"
+  static let methodStopQrScanSession = "stopQrScanSession"
   static let methodCaptureQrLumaFrame = "captureQrLumaFrame"
+  static let eventOnQrLumaFrame = "onQrLumaFrame"
+  static let eventOnQrScanClosed = "onQrScanClosed"
   static let maxLumaDimension = 1024
+  static let defaultScanMaxDimension = 1440
+  static let minScanMaxDimension = 480
+  static let maxScanMaxDimension = 2048
+  static let scanCropPercent = 75
+  static let warmupSeconds: CFAbsoluteTime = 0.15
 
   private let channel: FlutterMethodChannel
+  private weak var registrar: FlutterPluginRegistrar?
   private let sessionControlQueue = DispatchQueue(
     label: "com.s3nomi.app.ios_qr_camera_control",
     qos: .userInitiated
@@ -1220,14 +1234,31 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
   )
   private let stateLock = NSLock()
 
+  // Legacy single-frame state.
   private var pendingResult: FlutterResult?
   private var frameHandled: Bool = false
   private var warmupFramesSkipped: Int = 0
-  private var captureSession: AVCaptureSession?
-  private var videoOutput: AVCaptureVideoDataOutput?
   private var timeoutWorkItem: DispatchWorkItem?
 
+  // Live streaming scan session state.
+  private var activeSessionId: UInt64 = 0
+  private var isLiveSessionActive: Bool = false
+  private var liveSessionStarted: Bool = false
+  private var liveSessionStartResult: FlutterResult?
+  private var liveSessionMaxDimension: Int = defaultScanMaxDimension
+  private var liveSessionStrings: S3nomiQrScannerStrings = .defaults
+  private var liveSessionStartedAt: CFAbsoluteTime = 0
+  private var liveFrameInFlight: Bool = false
+  private var liveClosedEmitted: Bool = false
+  private var scannerViewController: S3nomiQrScannerViewController?
+  private var runtimeErrorObserver: NSObjectProtocol?
+
+  private var captureDevice: AVCaptureDevice?
+  private var captureSession: AVCaptureSession?
+  private var videoOutput: AVCaptureVideoDataOutput?
+
   init(registrar: FlutterPluginRegistrar) {
+    self.registrar = registrar
     self.channel = FlutterMethodChannel(
       name: Self.channelName,
       binaryMessenger: registrar.messenger()
@@ -1239,20 +1270,438 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
   }
 
   deinit {
-    finishPendingWithError(
-      code: "camera_cancelled",
-      message: "QR camera capture cancelled during teardown."
-    )
-    stopAndReleaseSession()
+    let legacyCb = pendingResult
+    pendingResult = nil
+    frameHandled = true
+    timeoutWorkItem?.cancel()
+    timeoutWorkItem = nil
+
+    let liveStartCb = liveSessionStartResult
+    liveSessionStartResult = nil
+    isLiveSessionActive = false
+    liveSessionStarted = false
+    liveFrameInFlight = false
+    let vc = scannerViewController
+    scannerViewController = nil
+    let observer = runtimeErrorObserver
+    runtimeErrorObserver = nil
+    let device = captureDevice
+    let session = captureSession
+    let output = videoOutput
+    captureDevice = nil
+    captureSession = nil
+    videoOutput = nil
+
+    if let observer = observer {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    output?.setSampleBufferDelegate(nil, queue: nil)
+    if let device = device, device.hasTorch, device.torchMode != .off {
+      do {
+        try device.lockForConfiguration()
+        device.torchMode = .off
+        device.unlockForConfiguration()
+      } catch {
+      }
+    }
+    sessionControlQueue.async {
+      if let session = session, session.isRunning {
+        session.stopRunning()
+      }
+    }
+    DispatchQueue.main.async {
+      if let vc = vc, vc.presentingViewController != nil {
+        vc.dismiss(animated: false)
+      }
+      legacyCb?(FlutterError(
+        code: "camera_cancelled",
+        message: "QR camera capture cancelled during teardown.",
+        details: nil
+      ))
+      liveStartCb?(FlutterError(
+        code: "camera_cancelled",
+        message: "QR scan session cancelled during teardown.",
+        details: nil
+      ))
+    }
   }
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-    guard call.method == Self.methodCaptureQrLumaFrame else {
+    switch call.method {
+    case Self.methodStartQrScanSession:
+      handleStartScanSession(call: call, result: result)
+    case Self.methodStopQrScanSession:
+      stopLiveSession(emitClosed: false, reason: nil, message: nil)
+      result(true)
+    case Self.methodCaptureQrLumaFrame:
+      handleLegacySingleFrame(result: result)
+    default:
       result(FlutterMethodNotImplemented)
+    }
+  }
+
+  // MARK: - Live Viewfinder Scan Session
+
+  private func handleStartScanSession(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any]
+    let rawMax = (args?["maxDimension"] as? NSNumber)?.intValue
+    let clampedMax = Self.clampScanMaxDimension(rawMax)
+    let scannerStrings = S3nomiQrScannerStrings.fromArgs(args)
+
+    stateLock.lock()
+    if pendingResult != nil || isLiveSessionActive {
+      stateLock.unlock()
+      result(
+        FlutterError(
+          code: "camera_busy",
+          message: "Another QR camera capture or scan session is already active.",
+          details: nil
+        )
+      )
       return
     }
+    activeSessionId &+= 1
+    let sessionId = activeSessionId
+    isLiveSessionActive = true
+    liveSessionStarted = false
+    liveSessionStartResult = result
+    liveSessionMaxDimension = clampedMax
+    liveSessionStrings = scannerStrings
+    liveFrameInFlight = false
+    liveClosedEmitted = false
+    stateLock.unlock()
+
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized:
+      startLiveSessionAfterAuth(sessionId: sessionId)
+    case .notDetermined:
+      AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+        guard let self = self else { return }
+        if granted {
+          self.startLiveSessionAfterAuth(sessionId: sessionId)
+        } else {
+          self.failLiveSessionStart(
+            sessionId: sessionId,
+            code: "camera_permission_denied",
+            message: "Camera access was denied"
+          )
+        }
+      }
+    case .denied, .restricted:
+      failLiveSessionStart(
+        sessionId: sessionId,
+        code: "camera_permission_denied",
+        message: "Camera access was denied"
+      )
+    @unknown default:
+      failLiveSessionStart(
+        sessionId: sessionId,
+        code: "camera_permission_denied",
+        message: "Camera access was denied"
+      )
+    }
+  }
+
+  private func startLiveSessionAfterAuth(sessionId: UInt64) {
+    sessionControlQueue.async { [weak self] in
+      guard let self = self else { return }
+      self.stateLock.lock()
+      let stillValid = self.isLiveSessionActive && self.activeSessionId == sessionId
+      self.stateLock.unlock()
+      guard stillValid else { return }
+
+      let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+        ?? AVCaptureDevice.default(for: .video)
+      guard let selectedDevice = device else {
+        self.failLiveSessionStart(
+          sessionId: sessionId,
+          code: "camera_unavailable",
+          message: "No video camera is available on this device."
+        )
+        return
+      }
+
+      do {
+        Self.configureDeviceForQr(selectedDevice)
+        let input = try AVCaptureDeviceInput(device: selectedDevice)
+        let session = AVCaptureSession()
+        session.beginConfiguration()
+        if session.canSetSessionPreset(.hd1920x1080) {
+          session.sessionPreset = .hd1920x1080
+        } else if session.canSetSessionPreset(.hd1280x720) {
+          session.sessionPreset = .hd1280x720
+        } else if session.canSetSessionPreset(.vga640x480) {
+          session.sessionPreset = .vga640x480
+        }
+
+        let output = AVCaptureVideoDataOutput()
+        output.alwaysDiscardsLateVideoFrames = true
+        output.videoSettings = [
+          kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        ]
+        guard session.canAddInput(input), session.canAddOutput(output) else {
+          session.commitConfiguration()
+          self.failLiveSessionStart(
+            sessionId: sessionId,
+            code: "camera_unavailable",
+            message: "Unable to configure video capture session for QR scanning."
+          )
+          return
+        }
+        session.addInput(input)
+        session.addOutput(output)
+        session.commitConfiguration()
+        output.setSampleBufferDelegate(self, queue: self.videoOutputQueue)
+
+        let observer = NotificationCenter.default.addObserver(
+          forName: .AVCaptureSessionRuntimeError,
+          object: session,
+          queue: nil
+        ) { [weak self] notification in
+          guard let self = self else { return }
+          let nsError = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError
+          let detail = nsError?.localizedDescription ?? "Camera capture session encountered a runtime error."
+          self.stateLock.lock()
+          let matches = self.isLiveSessionActive && self.activeSessionId == sessionId
+          let wasStarted = self.liveSessionStarted
+          self.stateLock.unlock()
+          guard matches else { return }
+          if !wasStarted {
+            self.failLiveSessionStart(sessionId: sessionId, code: "camera_unavailable", message: detail)
+          } else {
+            self.stopLiveSessionIfMatch(
+              sessionId: sessionId,
+              emitClosed: true,
+              reason: "error",
+              message: detail
+            )
+          }
+        }
+
+        self.stateLock.lock()
+        guard self.isLiveSessionActive && self.activeSessionId == sessionId else {
+          self.stateLock.unlock()
+          NotificationCenter.default.removeObserver(observer)
+          output.setSampleBufferDelegate(nil, queue: nil)
+          return
+        }
+        self.captureDevice = selectedDevice
+        self.captureSession = session
+        self.videoOutput = output
+        self.runtimeErrorObserver = observer
+        self.stateLock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+          guard let self = self else { return }
+          self.presentScannerUI(
+            sessionId: sessionId,
+            session: session,
+            device: selectedDevice
+          )
+        }
+      } catch {
+        self.failLiveSessionStart(
+          sessionId: sessionId,
+          code: "camera_unavailable",
+          message: "Failed opening camera input: \(error.localizedDescription)"
+        )
+      }
+    }
+  }
+
+  private func presentScannerUI(
+    sessionId: UInt64,
+    session: AVCaptureSession,
+    device: AVCaptureDevice
+  ) {
     stateLock.lock()
-    if pendingResult != nil {
+    let stillValid = isLiveSessionActive && activeSessionId == sessionId
+    let uiStrings = liveSessionStrings
+    stateLock.unlock()
+    guard stillValid else { return }
+
+    guard let presenter = topViewController() else {
+      failLiveSessionStart(
+        sessionId: sessionId,
+        code: "camera_unavailable",
+        message: "Unable to locate an active view controller to present the QR scanner."
+      )
+      return
+    }
+
+    let scannerVC = S3nomiQrScannerViewController(
+      captureSession: session,
+      hasTorch: device.hasTorch,
+      strings: uiStrings,
+      onCancel: { [weak self] in
+        self?.stopLiveSessionIfMatch(
+          sessionId: sessionId,
+          emitClosed: true,
+          reason: "cancelled",
+          message: nil
+        )
+      },
+      onToggleTorch: { [weak self] enabled in
+        self?.setTorch(enabled: enabled, for: sessionId) ?? false
+      }
+    )
+    scannerVC.modalPresentationStyle = .fullScreen
+
+    stateLock.lock()
+    scannerViewController = scannerVC
+    stateLock.unlock()
+
+    presenter.present(scannerVC, animated: true) { [weak self] in
+      guard let self = self else {
+        if scannerVC.presentingViewController != nil {
+          scannerVC.dismiss(animated: false)
+        }
+        return
+      }
+      self.stateLock.lock()
+      let stillActive = self.isLiveSessionActive && self.activeSessionId == sessionId
+      guard stillActive else {
+        self.stateLock.unlock()
+        if scannerVC.presentingViewController != nil {
+          scannerVC.dismiss(animated: false)
+        }
+        return
+      }
+      self.liveSessionStarted = true
+      self.liveSessionStartedAt = CFAbsoluteTimeGetCurrent()
+      let startCb = self.liveSessionStartResult
+      self.liveSessionStartResult = nil
+      self.stateLock.unlock()
+
+      self.sessionControlQueue.async { [weak self] in
+        guard let self = self else {
+          if session.isRunning {
+            session.stopRunning()
+          }
+          return
+        }
+        self.stateLock.lock()
+        let stillActive = self.isLiveSessionActive &&
+          self.activeSessionId == sessionId &&
+          self.captureSession === session
+        self.stateLock.unlock()
+        guard stillActive else {
+          if session.isRunning {
+            session.stopRunning()
+          }
+          return
+        }
+        if !session.isRunning {
+          session.startRunning()
+        }
+      }
+      startCb?(true)
+    }
+  }
+
+  private func setTorch(enabled: Bool, for sessionId: UInt64) -> Bool {
+    stateLock.lock()
+    let matches = isLiveSessionActive && activeSessionId == sessionId
+    let device = captureDevice
+    stateLock.unlock()
+    guard matches, let target = device, target.hasTorch, target.isTorchAvailable else {
+      return false
+    }
+    let mode: AVCaptureDevice.TorchMode = enabled ? .on : .off
+    guard target.isTorchModeSupported(mode) else { return false }
+    do {
+      try target.lockForConfiguration()
+      target.torchMode = mode
+      target.unlockForConfiguration()
+      return enabled
+    } catch {
+      return false
+    }
+  }
+
+  private func failLiveSessionStart(sessionId: UInt64, code: String, message: String) {
+    stateLock.lock()
+    guard isLiveSessionActive && activeSessionId == sessionId else {
+      stateLock.unlock()
+      return
+    }
+    let startCb = liveSessionStartResult
+    liveSessionStartResult = nil
+    isLiveSessionActive = false
+    liveSessionStarted = false
+    liveFrameInFlight = false
+    let vc = scannerViewController
+    scannerViewController = nil
+    stateLock.unlock()
+
+    stopAndReleaseSession()
+    DispatchQueue.main.async {
+      vc?.dismiss(animated: true)
+      startCb?(FlutterError(code: code, message: message, details: nil))
+    }
+  }
+
+  private func stopLiveSessionIfMatch(
+    sessionId: UInt64,
+    emitClosed: Bool,
+    reason: String?,
+    message: String?
+  ) {
+    stateLock.lock()
+    guard isLiveSessionActive && activeSessionId == sessionId else {
+      stateLock.unlock()
+      return
+    }
+    let shouldEmit = emitClosed && reason != nil && !liveClosedEmitted && liveSessionStarted
+    if shouldEmit {
+      liveClosedEmitted = true
+    }
+    let startCb = liveSessionStartResult
+    liveSessionStartResult = nil
+    isLiveSessionActive = false
+    liveSessionStarted = false
+    liveFrameInFlight = false
+    let vc = scannerViewController
+    scannerViewController = nil
+    stateLock.unlock()
+
+    stopAndReleaseSession()
+    DispatchQueue.main.async { [weak self] in
+      if let vc = vc, vc.presentingViewController != nil {
+        vc.dismiss(animated: true)
+      }
+      if let startCb = startCb {
+        startCb(FlutterError(code: "camera_cancelled", message: "QR scan session was cancelled", details: nil))
+      } else if shouldEmit, let reason = reason {
+        self?.channel.invokeMethod(
+          Self.eventOnQrScanClosed,
+          arguments: ["reason": reason, "message": message ?? NSNull()]
+        )
+      }
+    }
+  }
+
+  private func stopLiveSession(emitClosed: Bool, reason: String?, message: String?) {
+    stateLock.lock()
+    guard isLiveSessionActive else {
+      stateLock.unlock()
+      return
+    }
+    let sessionId = activeSessionId
+    stateLock.unlock()
+    stopLiveSessionIfMatch(
+      sessionId: sessionId,
+      emitClosed: emitClosed,
+      reason: reason,
+      message: message
+    )
+  }
+
+  // MARK: - Legacy Single-Frame Capture
+
+  private func handleLegacySingleFrame(result: @escaping FlutterResult) {
+    stateLock.lock()
+    if pendingResult != nil || isLiveSessionActive {
       stateLock.unlock()
       result(
         FlutterError(
@@ -1268,7 +1717,6 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
     warmupFramesSkipped = 0
     stateLock.unlock()
 
-    // Check/request `.video` camera authorization strictly on demand.
     switch AVCaptureDevice.authorizationStatus(for: .video) {
     case .authorized:
       sessionControlQueue.async { [weak self] in
@@ -1278,8 +1726,8 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
       AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
         guard let self = self else { return }
         if granted {
-          self.sessionControlQueue.async {
-            self.startSingleFrameCapture()
+          self.sessionControlQueue.async { [weak self] in
+            self?.startSingleFrameCapture()
           }
         } else {
           self.finishPendingWithError(
@@ -1318,6 +1766,7 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
     }
 
     do {
+      Self.configureDeviceForQr(captureDevice)
       let input = try AVCaptureDeviceInput(device: captureDevice)
       let session = AVCaptureSession()
       session.beginConfiguration()
@@ -1354,6 +1803,7 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
       }
 
       stateLock.lock()
+      self.captureDevice = captureDevice
       self.captureSession = session
       self.videoOutput = output
       self.timeoutWorkItem = timeout
@@ -1370,16 +1820,85 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
     }
   }
 
+  // MARK: - Frame Extraction & Backpressure
+
   func captureOutput(
     _ output: AVCaptureOutput,
     didOutput sampleBuffer: CMSampleBuffer,
     from connection: AVCaptureConnection
   ) {
     stateLock.lock()
-    let shouldProcess = pendingResult != nil && !frameHandled
+    let liveMode = isLiveSessionActive && liveSessionStarted
+    let liveSessionId = activeSessionId
+    let liveMaxDim = liveSessionMaxDimension
+    let liveStartedAt = liveSessionStartedAt
+    let liveBusy = liveFrameInFlight
+    let legacyMode = pendingResult != nil && !frameHandled
     stateLock.unlock()
-    guard shouldProcess else { return }
 
+    if liveMode {
+      if liveBusy { return }
+      guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+      guard let lumaBuffer = Self.extractCenterSquareLuma(
+        from: pixelBuffer,
+        maxDimension: liveMaxDim,
+        cropPercent: Self.scanCropPercent
+      ) else { return }
+
+      if !lumaBuffer.hasNonZero && (CFAbsoluteTimeGetCurrent() - liveStartedAt) < Self.warmupSeconds {
+        lumaBuffer.scrub()
+        return
+      }
+
+      stateLock.lock()
+      guard isLiveSessionActive && activeSessionId == liveSessionId && liveSessionStarted && !liveFrameInFlight else {
+        stateLock.unlock()
+        lumaBuffer.scrub()
+        return
+      }
+      liveFrameInFlight = true
+      stateLock.unlock()
+
+      let outW = lumaBuffer.width
+      let outH = lumaBuffer.height
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self else {
+          lumaBuffer.scrub()
+          return
+        }
+        self.stateLock.lock()
+        let stillValid = self.isLiveSessionActive && self.activeSessionId == liveSessionId && self.liveSessionStarted
+        self.stateLock.unlock()
+        guard stillValid else {
+          lumaBuffer.scrub()
+          self.releaseLiveFrameFlag(sessionId: liveSessionId)
+          return
+        }
+        self.channel.invokeMethod(
+          Self.eventOnQrLumaFrame,
+          arguments: [
+            "luma": lumaBuffer.makeFlutterTypedData(),
+            "width": outW,
+            "height": outH,
+          ]
+        ) { [weak self] response in
+          lumaBuffer.scrub()
+          guard let self = self else { return }
+          self.releaseLiveFrameFlag(sessionId: liveSessionId)
+          if (response as? Bool) == true {
+            self.stopLiveSessionIfMatch(
+              sessionId: liveSessionId,
+              emitClosed: false,
+              reason: nil,
+              message: nil
+            )
+          }
+        }
+      }
+      return
+    }
+
+    guard legacyMode else { return }
     guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
     CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
@@ -1398,7 +1917,7 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
     var tempLuma = [UInt8](repeating: 0, count: pixelCount)
     defer {
       tempLuma.withUnsafeMutableBytes { raw in
-        if let base = raw.baseAddress {
+        if let base = raw.baseAddress, raw.count > 0 {
           memset(base, 0, raw.count)
         }
       }
@@ -1460,6 +1979,14 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
     }
   }
 
+  private func releaseLiveFrameFlag(sessionId: UInt64) {
+    stateLock.lock()
+    if activeSessionId == sessionId {
+      liveFrameInFlight = false
+    }
+    stateLock.unlock()
+  }
+
   private func finishPendingWithError(code: String, message: String) {
     stateLock.lock()
     let callback = pendingResult
@@ -1478,19 +2005,150 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
 
   private func stopAndReleaseSession() {
     stateLock.lock()
+    let device = captureDevice
     let session = captureSession
     let output = videoOutput
     let timeout = timeoutWorkItem
+    let observer = runtimeErrorObserver
+    captureDevice = nil
     captureSession = nil
     videoOutput = nil
     timeoutWorkItem = nil
+    runtimeErrorObserver = nil
     stateLock.unlock()
 
     timeout?.cancel()
-    output?.setSampleBufferDelegate(nil, queue: nil)
-    if let session = session, session.isRunning {
-      session.stopRunning()
+    if let observer = observer {
+      NotificationCenter.default.removeObserver(observer)
     }
+    output?.setSampleBufferDelegate(nil, queue: nil)
+    if let device = device, device.hasTorch, device.torchMode != .off {
+      do {
+        try device.lockForConfiguration()
+        device.torchMode = .off
+        device.unlockForConfiguration()
+      } catch {
+      }
+    }
+    sessionControlQueue.async {
+      if let session = session, session.isRunning {
+        session.stopRunning()
+      }
+    }
+  }
+
+  private func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .filter {
+        $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+      }
+    var window: UIWindow?
+    for scene in scenes {
+      if let keyWin = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
+        window = keyWin
+        break
+      }
+    }
+    if window == nil {
+      window = registrar?.viewController?.view.window
+    }
+    var top = window?.rootViewController
+    while let presented = top?.presentedViewController {
+      top = presented
+    }
+    return top
+  }
+
+  private static func configureDeviceForQr(_ device: AVCaptureDevice) {
+    do {
+      try device.lockForConfiguration()
+      if device.isFocusModeSupported(.continuousAutoFocus) {
+        device.focusMode = .continuousAutoFocus
+      }
+      if device.isAutoFocusRangeRestrictionSupported {
+        device.autoFocusRangeRestriction = .near
+      }
+      if device.isExposureModeSupported(.continuousAutoExposure) {
+        device.exposureMode = .continuousAutoExposure
+      }
+      device.unlockForConfiguration()
+    } catch {
+    }
+  }
+
+  private static func clampScanMaxDimension(_ raw: Int?) -> Int {
+    guard let value = raw else { return defaultScanMaxDimension }
+    return min(max(value, minScanMaxDimension), maxScanMaxDimension)
+  }
+
+  private static func extractCenterSquareLuma(
+    from pixelBuffer: CVPixelBuffer,
+    maxDimension: Int,
+    cropPercent: Int
+  ) -> S3nomiZeroizableLumaBuffer? {
+    CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+    guard CVPixelBufferGetPlaneCount(pixelBuffer) >= 1 else { return nil }
+    let srcW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+    let srcH = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+    let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+    guard srcW > 0, srcH > 0, bytesPerRow >= srcW,
+          let baseAddress = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else {
+      return nil
+    }
+
+    let clampedPct = min(max(cropPercent, 1), 100)
+    let cropSide = max(1, (min(srcW, srcH) * clampedPct) / 100)
+    let cropX = (srcW - cropSide) / 2
+    let cropY = (srcH - cropSide) / 2
+    let outSide = min(cropSide, maxDimension)
+    let pixelCount = outSide * outSide
+    guard let storage = NSMutableData(length: pixelCount) else { return nil }
+    let dstPtr = storage.mutableBytes.assumingMemoryBound(to: UInt8.self)
+
+    let planePtr = baseAddress.assumingMemoryBound(to: UInt8.self)
+    var hasNonZero = false
+    if outSide == cropSide {
+      for dy in 0..<cropSide {
+        let srcRow = planePtr.advanced(by: (cropY + dy) * bytesPerRow + cropX)
+        let dstOffset = dy * outSide
+        for dx in 0..<cropSide {
+          let v = srcRow[dx]
+          if v != 0 { hasNonZero = true }
+          dstPtr[dstOffset + dx] = v
+        }
+      }
+    } else {
+      for oy in 0..<outSide {
+        let sy0 = (oy * cropSide) / outSide
+        let sy1 = max(sy0 + 1, ((oy + 1) * cropSide) / outSide)
+        let dstOffset = oy * outSide
+        for ox in 0..<outSide {
+          let sx0 = (ox * cropSide) / outSide
+          let sx1 = max(sx0 + 1, ((ox + 1) * cropSide) / outSide)
+          var sum = 0
+          var count = 0
+          for sy in sy0..<sy1 {
+            let srcRow = planePtr.advanced(by: (cropY + sy) * bytesPerRow + cropX)
+            for sx in sx0..<sx1 {
+              sum += Int(srcRow[sx])
+              count += 1
+            }
+          }
+          let avg = count > 0 ? UInt8(sum / count) : 0
+          if avg != 0 { hasNonZero = true }
+          dstPtr[dstOffset + ox] = avg
+        }
+      }
+    }
+    return S3nomiZeroizableLumaBuffer(
+      storage: storage,
+      width: outSide,
+      height: outSide,
+      hasNonZero: hasNonZero
+    )
   }
 
   private static func computeScaledDimensions(srcW: Int, srcH: Int) -> (Int, Int) {
@@ -1503,5 +2161,389 @@ final class S3nomiIosQrCameraBridge: NSObject, AVCaptureVideoDataOutputSampleBuf
     }
     let outW = max(1, (srcW * maxLumaDimension) / srcH)
     return (outW, maxLumaDimension)
+  }
+}
+
+/// Full-screen high-contrast iOS live QR viewfinder + aiming reticule controller.
+private final class S3nomiQrScannerViewController: UIViewController {
+  private let previewLayer: AVCaptureVideoPreviewLayer
+  private let scrimLayer = CAShapeLayer()
+  private let bracketOutlineLayer = CAShapeLayer()
+  private let bracketLayer = CAShapeLayer()
+  private let guideOutlineLayer = CAShapeLayer()
+  private let guideLayer = CAShapeLayer()
+  private let captionContainer = UIView()
+  private let captionLabel = UILabel()
+  private let cancelButton = UIButton(type: .system)
+  private let torchButton = UIButton(type: .system)
+  private let hasTorch: Bool
+  private let strings: S3nomiQrScannerStrings
+  private let onCancel: () -> Void
+  private let onToggleTorch: (Bool) -> Bool
+  private var torchEnabled: Bool = false
+
+  init(
+    captureSession: AVCaptureSession,
+    hasTorch: Bool,
+    strings: S3nomiQrScannerStrings = .defaults,
+    onCancel: @escaping () -> Void,
+    onToggleTorch: @escaping (Bool) -> Bool
+  ) {
+    self.previewLayer = AVCaptureVideoPreviewLayer(session: captureSession)
+    self.hasTorch = hasTorch
+    self.strings = strings
+    self.onCancel = onCancel
+    self.onToggleTorch = onToggleTorch
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
+
+  override var preferredStatusBarStyle: UIStatusBarStyle {
+    return .lightContent
+  }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .black
+
+    previewLayer.videoGravity = .resizeAspectFill
+    view.layer.addSublayer(previewLayer)
+
+    scrimLayer.fillRule = .evenOdd
+    scrimLayer.fillColor = UIColor.black.withAlphaComponent(0.62).cgColor
+    view.layer.addSublayer(scrimLayer)
+
+    guideOutlineLayer.fillColor = UIColor.clear.cgColor
+    guideOutlineLayer.strokeColor = UIColor.black.withAlphaComponent(0.55).cgColor
+    guideOutlineLayer.lineWidth = 3.0
+    guideOutlineLayer.lineCap = .round
+    view.layer.addSublayer(guideOutlineLayer)
+
+    guideLayer.fillColor = UIColor.clear.cgColor
+    guideLayer.strokeColor = UIColor.white.withAlphaComponent(0.68).cgColor
+    guideLayer.lineWidth = 1.25
+    guideLayer.lineCap = .round
+    view.layer.addSublayer(guideLayer)
+
+    bracketOutlineLayer.fillColor = UIColor.clear.cgColor
+    bracketOutlineLayer.strokeColor = UIColor.black.withAlphaComponent(0.78).cgColor
+    bracketOutlineLayer.lineWidth = 6.5
+    bracketOutlineLayer.lineCap = .round
+    bracketOutlineLayer.lineJoin = .round
+    view.layer.addSublayer(bracketOutlineLayer)
+
+    bracketLayer.fillColor = UIColor.clear.cgColor
+    bracketLayer.strokeColor = UIColor.white.cgColor
+    bracketLayer.lineWidth = 3.5
+    bracketLayer.lineCap = .round
+    bracketLayer.lineJoin = .round
+    view.layer.addSublayer(bracketLayer)
+
+    captionContainer.translatesAutoresizingMaskIntoConstraints = false
+    captionContainer.backgroundColor = UIColor.black.withAlphaComponent(0.78)
+    captionContainer.layer.cornerRadius = 20
+    captionContainer.layer.borderWidth = 1.0
+    captionContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.55).cgColor
+
+    captionLabel.translatesAutoresizingMaskIntoConstraints = false
+    captionLabel.text = strings.promptText
+    captionLabel.textColor = .white
+    captionLabel.font = UIFont.preferredFont(forTextStyle: .callout)
+    captionLabel.adjustsFontForContentSizeCategory = true
+    captionLabel.textAlignment = .center
+    captionLabel.numberOfLines = 0
+    captionContainer.addSubview(captionLabel)
+    view.addSubview(captionContainer)
+
+    let buttonStack = UIStackView()
+    buttonStack.translatesAutoresizingMaskIntoConstraints = false
+    buttonStack.axis = .horizontal
+    buttonStack.spacing = 16
+    buttonStack.alignment = .center
+    view.addSubview(buttonStack)
+
+    let scaledButtonFont = UIFontMetrics(forTextStyle: .callout).scaledFont(
+      for: UIFont.systemFont(ofSize: 16, weight: .semibold)
+    )
+
+    cancelButton.translatesAutoresizingMaskIntoConstraints = false
+    cancelButton.setTitle("  \(strings.cancelLabel)  ", for: .normal)
+    cancelButton.titleLabel?.font = scaledButtonFont
+    cancelButton.titleLabel?.adjustsFontForContentSizeCategory = true
+    cancelButton.titleLabel?.numberOfLines = 2
+    cancelButton.titleLabel?.textAlignment = .center
+    cancelButton.titleLabel?.lineBreakMode = .byWordWrapping
+    cancelButton.accessibilityLabel = strings.cancelSemanticLabel
+    cancelButton.layer.cornerRadius = 24
+    cancelButton.layer.borderWidth = 1.5
+    applyButtonStyle(cancelButton, active: false)
+    cancelButton.addTarget(self, action: #selector(handleCancelTapped), for: .touchUpInside)
+    buttonStack.addArrangedSubview(cancelButton)
+
+    let cancelMinWidth = cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 104)
+    cancelMinWidth.priority = .defaultHigh
+
+    var constraints: [NSLayoutConstraint] = [
+      captionContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
+      captionContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      captionContainer.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+      captionContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+      captionLabel.topAnchor.constraint(equalTo: captionContainer.topAnchor, constant: 10),
+      captionLabel.bottomAnchor.constraint(equalTo: captionContainer.bottomAnchor, constant: -10),
+      captionLabel.leadingAnchor.constraint(equalTo: captionContainer.leadingAnchor, constant: 18),
+      captionLabel.trailingAnchor.constraint(equalTo: captionContainer.trailingAnchor, constant: -18),
+      buttonStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
+      buttonStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      buttonStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+      buttonStack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+      cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+      cancelMinWidth,
+    ]
+
+    if hasTorch {
+      torchButton.translatesAutoresizingMaskIntoConstraints = false
+      torchButton.setTitle("  \(strings.flashOffLabel)  ", for: .normal)
+      torchButton.titleLabel?.font = scaledButtonFont
+      torchButton.titleLabel?.adjustsFontForContentSizeCategory = true
+      torchButton.titleLabel?.numberOfLines = 2
+      torchButton.titleLabel?.textAlignment = .center
+      torchButton.titleLabel?.lineBreakMode = .byWordWrapping
+      torchButton.accessibilityLabel = strings.turnFlashOnSemanticLabel
+      torchButton.layer.cornerRadius = 24
+      torchButton.layer.borderWidth = 1.5
+      applyButtonStyle(torchButton, active: false)
+      torchButton.addTarget(self, action: #selector(handleTorchTapped), for: .touchUpInside)
+      buttonStack.addArrangedSubview(torchButton)
+      let torchMinWidth = torchButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 104)
+      torchMinWidth.priority = .defaultHigh
+      constraints.append(torchButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48))
+      constraints.append(torchMinWidth)
+    }
+
+    NSLayoutConstraint.activate(constraints)
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    let bounds = view.bounds
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    previewLayer.frame = bounds
+    updatePreviewRotation()
+    updateReticulePaths(in: bounds)
+    CATransaction.commit()
+  }
+
+  private func updatePreviewRotation() {
+    guard let connection = previewLayer.connection else { return }
+    let orientation = currentInterfaceOrientation()
+    if #available(iOS 17.0, *) {
+      let angle: CGFloat
+      switch orientation {
+      case .landscapeRight:
+        angle = 0
+      case .landscapeLeft:
+        angle = 180
+      case .portraitUpsideDown:
+        angle = 270
+      default:
+        angle = 90
+      }
+      if connection.isVideoRotationAngleSupported(angle) {
+        connection.videoRotationAngle = angle
+      }
+    } else if connection.isVideoOrientationSupported {
+      switch orientation {
+      case .landscapeRight:
+        connection.videoOrientation = .landscapeRight
+      case .landscapeLeft:
+        connection.videoOrientation = .landscapeLeft
+      case .portraitUpsideDown:
+        connection.videoOrientation = .portraitUpsideDown
+      default:
+        connection.videoOrientation = .portrait
+      }
+    }
+  }
+
+  private func currentInterfaceOrientation() -> UIInterfaceOrientation {
+    return view.window?.windowScene?.interfaceOrientation ?? .portrait
+  }
+
+  private func updateReticulePaths(in bounds: CGRect) {
+    guard bounds.width > 0, bounds.height > 0 else { return }
+    let side = min(bounds.width, bounds.height) * 0.74
+    let left = (bounds.width - side) / 2.0
+    let top = (bounds.height - side) / 2.0
+    let right = left + side
+    let bottom = top + side
+    let cornerRadius: CGFloat = 16.0
+    let cutout = CGRect(x: left, y: top, width: side, height: side)
+
+    let scrimPath = CGMutablePath()
+    scrimPath.addRect(bounds)
+    scrimPath.addRoundedRect(in: cutout, cornerWidth: cornerRadius, cornerHeight: cornerRadius)
+    scrimLayer.frame = bounds
+    scrimLayer.path = scrimPath
+
+    let guideInset = side * 0.12
+    let midY = (top + bottom) / 2.0
+    let guidePath = CGMutablePath()
+    guidePath.move(to: CGPoint(x: left + guideInset, y: midY))
+    guidePath.addLine(to: CGPoint(x: right - guideInset, y: midY))
+    guideOutlineLayer.frame = bounds
+    guideOutlineLayer.path = guidePath
+    guideLayer.frame = bounds
+    guideLayer.path = guidePath
+
+    let arm = min(34.0, side * 0.22)
+    let brackets = CGMutablePath()
+    // Top-left
+    brackets.move(to: CGPoint(x: left, y: top + arm))
+    brackets.addLine(to: CGPoint(x: left, y: top + cornerRadius))
+    brackets.addQuadCurve(to: CGPoint(x: left + cornerRadius, y: top), control: CGPoint(x: left, y: top))
+    brackets.addLine(to: CGPoint(x: left + arm, y: top))
+    // Top-right
+    brackets.move(to: CGPoint(x: right - arm, y: top))
+    brackets.addLine(to: CGPoint(x: right - cornerRadius, y: top))
+    brackets.addQuadCurve(to: CGPoint(x: right, y: top + cornerRadius), control: CGPoint(x: right, y: top))
+    brackets.addLine(to: CGPoint(x: right, y: top + arm))
+    // Bottom-right
+    brackets.move(to: CGPoint(x: right, y: bottom - arm))
+    brackets.addLine(to: CGPoint(x: right, y: bottom - cornerRadius))
+    brackets.addQuadCurve(to: CGPoint(x: right - cornerRadius, y: bottom), control: CGPoint(x: right, y: bottom))
+    brackets.addLine(to: CGPoint(x: right - arm, y: bottom))
+    // Bottom-left
+    brackets.move(to: CGPoint(x: left + arm, y: bottom))
+    brackets.addLine(to: CGPoint(x: left + cornerRadius, y: bottom))
+    brackets.addQuadCurve(to: CGPoint(x: left, y: bottom - cornerRadius), control: CGPoint(x: left, y: bottom))
+    brackets.addLine(to: CGPoint(x: left, y: bottom - arm))
+
+    bracketOutlineLayer.frame = bounds
+    bracketOutlineLayer.path = brackets
+    bracketLayer.frame = bounds
+    bracketLayer.path = brackets
+  }
+
+  private func applyButtonStyle(_ button: UIButton, active: Bool) {
+    if active {
+      button.backgroundColor = .white
+      button.setTitleColor(.black, for: .normal)
+      button.layer.borderColor = UIColor.white.cgColor
+    } else {
+      button.backgroundColor = UIColor.black.withAlphaComponent(0.84)
+      button.setTitleColor(.white, for: .normal)
+      button.layer.borderColor = UIColor.white.cgColor
+    }
+  }
+
+  @objc private func handleCancelTapped() {
+    onCancel()
+  }
+
+  @objc private func handleTorchTapped() {
+    let next = !torchEnabled
+    torchEnabled = onToggleTorch(next)
+    torchButton.setTitle(
+      torchEnabled ? "  \(strings.flashOnLabel)  " : "  \(strings.flashOffLabel)  ",
+      for: .normal
+    )
+    torchButton.accessibilityLabel =
+      torchEnabled ? strings.turnFlashOffSemanticLabel : strings.turnFlashOnSemanticLabel
+    applyButtonStyle(torchButton, active: torchEnabled)
+  }
+}
+
+/// Localized UI labels for the native iOS live QR scanner overlay.
+private struct S3nomiQrScannerStrings {
+  let promptText: String
+  let cancelLabel: String
+  let cancelSemanticLabel: String
+  let flashOffLabel: String
+  let flashOnLabel: String
+  let turnFlashOnSemanticLabel: String
+  let turnFlashOffSemanticLabel: String
+
+  static let defaults = S3nomiQrScannerStrings(
+    promptText: "Align QR code inside frame",
+    cancelLabel: "Cancel",
+    cancelSemanticLabel: "Cancel QR scan",
+    flashOffLabel: "Flash Off",
+    flashOnLabel: "Flash On",
+    turnFlashOnSemanticLabel: "Turn flash on",
+    turnFlashOffSemanticLabel: "Turn flash off"
+  )
+
+  static func fromArgs(_ args: [String: Any]?) -> S3nomiQrScannerStrings {
+    return S3nomiQrScannerStrings(
+      promptText: sanitize(args?["promptText"], fallback: defaults.promptText),
+      cancelLabel: sanitize(args?["cancelLabel"], fallback: defaults.cancelLabel),
+      cancelSemanticLabel: sanitize(args?["cancelSemanticLabel"], fallback: defaults.cancelSemanticLabel),
+      flashOffLabel: sanitize(args?["flashOffLabel"], fallback: defaults.flashOffLabel),
+      flashOnLabel: sanitize(args?["flashOnLabel"], fallback: defaults.flashOnLabel),
+      turnFlashOnSemanticLabel: sanitize(
+        args?["turnFlashOnSemanticLabel"],
+        fallback: defaults.turnFlashOnSemanticLabel
+      ),
+      turnFlashOffSemanticLabel: sanitize(
+        args?["turnFlashOffSemanticLabel"],
+        fallback: defaults.turnFlashOffSemanticLabel
+      )
+    )
+  }
+
+  private static func sanitize(_ raw: Any?, fallback: String) -> String {
+    guard let s = raw as? String else { return fallback }
+    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return fallback }
+    return String(trimmed.prefix(160))
+  }
+}
+
+/// Reference-backed mutable luminance buffer whose underlying bytes can be scrubbed
+/// in place with `memset` without Swift `Data` copy-on-write duplication.
+private final class S3nomiZeroizableLumaBuffer {
+  private let storage: NSMutableData
+  private let lock = NSLock()
+  private var scrubbed: Bool = false
+  let width: Int
+  let height: Int
+  let hasNonZero: Bool
+
+  init(storage: NSMutableData, width: Int, height: Int, hasNonZero: Bool) {
+    self.storage = storage
+    self.width = width
+    self.height = height
+    self.hasNonZero = hasNonZero
+  }
+
+  deinit {
+    scrub()
+  }
+
+  func makeFlutterTypedData() -> FlutterStandardTypedData {
+    let rawData = Data(
+      bytesNoCopy: storage.mutableBytes,
+      count: storage.length,
+      deallocator: .none
+    )
+    return FlutterStandardTypedData(bytes: rawData)
+  }
+
+  func scrub() {
+    lock.lock()
+    if scrubbed {
+      lock.unlock()
+      return
+    }
+    scrubbed = true
+    lock.unlock()
+    if storage.length > 0 {
+      memset(storage.mutableBytes, 0, storage.length)
+    }
   }
 }

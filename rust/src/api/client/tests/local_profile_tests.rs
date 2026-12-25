@@ -40,6 +40,7 @@ fn claim_kit_bip39_unlock_and_passphrase_only_export_guard() {
             .import_kit_or_token_from_bytes(wire, VaultUnlockPosture::ColdKitOrGuardian)
             .expect("claim kit import");
         assert!(!summary.requires_recovery_kit_backup);
+        assert!(!summary.requires_vault_passphrase);
         assert_eq!(summary.posture, VaultUnlockPosture::ColdKitOrGuardian);
         assert_eq!(summary.path_mode, KeylessPathMode::Siv);
         assert_eq!(summary.tenant, tenant);
@@ -124,12 +125,26 @@ fn claim_kit_bip39_unlock_and_passphrase_only_export_guard() {
 }
 
 #[test]
-fn conn_kit_prevents_split_brain_and_gates_save_kit_uploads() {
-    let dir = TempTestDir::new("s3nomi_33_1_conn_gate");
+fn conn_kit_enters_passphrase_mode_across_json_token_qr_and_luma_without_minting_vault_key() {
     let srv = TestS3Server::start_permissive();
     let bucket = "conn-vault-bkt";
+    let existing_mk = [0x33u8; 32];
+    let existing_canary =
+        crate::crypto_v3::build_vault_canary_v3(existing_mk, bucket, "test-tenant")
+            .expect("build existing canary");
     srv.with_store(|st| {
         st.buckets.insert(bucket.to_string());
+        st.objects.insert(
+            (
+                bucket.to_string(),
+                crate::s3_utils::VAULT_CANARY_OBJECT_KEY.to_string(),
+            ),
+            StoredMockObject::new(
+                crate::s3_utils::VAULT_CANARY_OBJECT_KEY,
+                existing_canary.to_vec(),
+                "spooled",
+            ),
+        );
     });
 
     let conn_kit = ParsedRecoveryKitV1 {
@@ -138,124 +153,332 @@ fn conn_kit_prevents_split_brain_and_gates_save_kit_uploads() {
         tenant: "test-tenant".to_string(),
         bucket: bucket.to_string(),
         access_key: "AKIA_CONN".to_string(),
-        secret_key: "SECRET_CONN_33_1".to_string(),
+        secret_key: "SECRET_CONN_PASS".to_string(),
         vault_key: None,
-        path_mode: ProfilePathMode::Cleartext,
+        path_mode: ProfilePathMode::Siv,
     };
-    let conn_token = conn_kit.to_setup_token().unwrap().as_bytes().to_vec();
+
+    let json_wire = conn_kit.to_canonical_json_bytes().unwrap().to_vec();
+    let token_wire = conn_kit.to_setup_token().unwrap().as_bytes().to_vec();
+    let qr_uri = conn_kit.to_claim_qr_uri().unwrap();
+    let qr_wire = qr_uri.as_bytes().to_vec();
+
+    // JSON, token, and QR URI imports all install S3 config + path_mode without minting vk,
+    // even when the bucket already holds an existing vault canary.
+    for (label, wire) in [
+        ("json", json_wire),
+        ("token", token_wire),
+        ("qr_uri", qr_wire),
+    ] {
+        let sess = S3nomiSession::new(ConnectionConfig::default_config());
+        let summary = sess
+            .import_kit_or_token_from_bytes(wire, VaultUnlockPosture::EphemeralRamOnly)
+            .unwrap_or_else(|e| panic!("conn {label} import failed: {e:?}"));
+        assert!(
+            summary.requires_vault_passphrase,
+            "{label}: requires passphrase"
+        );
+        assert!(
+            !summary.requires_recovery_kit_backup,
+            "{label}: no backup gate"
+        );
+        assert!(
+            summary.vault_fingerprint.is_empty(),
+            "{label}: no fingerprint yet"
+        );
+        assert_eq!(summary.path_mode, KeylessPathMode::Siv);
+        assert_eq!(summary.bucket, bucket);
+        assert_eq!(summary.tenant, "test-tenant");
+        assert_eq!(summary.access_key, "AKIA_CONN");
+        assert!(
+            !sess.has_vault_key(),
+            "{label}: must NOT mint vk or derived_key"
+        );
+        assert!(!sess.is_recovery_kit_backup_required());
+        assert_eq!(
+            sess.get_object_path_encryption_mode(),
+            ObjectPathEncryptionMode::EncryptedSiv
+        );
+        assert!(sess.export_complete_recovery_kit_bundle().is_err());
+    }
+
+    // Luma QR frame import via try_import_claim_qr_luma_frame also enters passphrase mode.
+    let matrix = crate::claim_pairing::encode_qr_matrix(&qr_uri).expect("encode conn qr");
+    let scale = 4usize;
+    let pad = 20usize;
+    let dim = matrix.size * scale + pad * 2;
+    let mut luma = vec![245u8; dim * dim];
+    for r in 0..matrix.size {
+        for c in 0..matrix.size {
+            if matrix.get(r, c) {
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        luma[(pad + r * scale + dy) * dim + (pad + c * scale + dx)] = 15;
+                    }
+                }
+            }
+        }
+    }
+    let luma_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let luma_summary = luma_sess
+        .try_import_claim_qr_luma_frame(
+            luma,
+            dim as u32,
+            dim as u32,
+            VaultUnlockPosture::EphemeralRamOnly,
+        )
+        .expect("luma conn decode")
+        .expect("conn QR detected");
+    assert!(luma_summary.requires_vault_passphrase);
+    assert!(!luma_summary.requires_recovery_kit_backup);
+    assert!(!luma_sess.has_vault_key());
+    assert_eq!(
+        luma_sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+}
+
+#[test]
+fn passphrase_set_after_conn_kit_derives_argon2id_seals_profile_and_refuses_keyless_export() {
+    let srv = TestS3Server::start_permissive();
+    let bucket = "conn-pass-seal-bkt";
+    srv.with_store(|st| {
+        st.buckets.insert(bucket.to_string());
+    });
+
+    let conn_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: srv.endpoint(),
+        tenant: "pass-tenant".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_PASS".to_string(),
+        secret_key: "SECRET_PASS".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
+    };
 
     let sess = S3nomiSession::new(ConnectionConfig::default_config());
     let summary = sess
-        .import_kit_or_token_from_bytes(conn_token.clone(), VaultUnlockPosture::EphemeralRamOnly)
-        .expect("conn kit should succeed on empty uninitialized bucket");
-    assert!(summary.requires_recovery_kit_backup);
-    assert_eq!(summary.path_mode, KeylessPathMode::Cleartext);
-    assert!(sess.is_recovery_kit_backup_required());
-
-    // verify_and_connect succeeds WITHOUT creating `.s3nomi-vault-canary.v3` while gate is pending.
-    let status = sess.verify_and_connect().expect("conn verify_and_connect");
-    assert!(status.is_connected);
-    srv.with_store(|st| {
-        assert!(
-            !st.objects.contains_key(&(
-                bucket.to_string(),
-                crate::s3_utils::VAULT_CANARY_OBJECT_KEY.to_string()
-            )),
-            "verify_and_connect must not materialize canary while save-kit gate is active"
-        );
-    });
-
-    // All uploads, folder markers, streaming uploads, and canary writes fail with RecoveryKitBackupRequired.
-    let local_file = dir.path().join("upload_blocked.bin");
-    std::fs::write(&local_file, b"sensitive-payload").unwrap();
-
-    let payload = crate::api::payload::S3nomiPayload::new(b"hi".to_vec());
-    assert_eq!(
-        sess.upload_payload("blocked1.bin".to_string(), &payload)
-            .unwrap_err()
-            .code,
-        S3nomiErrorCode::RecoveryKitBackupRequired
-    );
-    assert_eq!(
-        sess.upload_object("blocked2.bin".to_string(), b"abc".to_vec())
-            .unwrap_err()
-            .code,
-        S3nomiErrorCode::RecoveryKitBackupRequired
-    );
-    assert_eq!(
-        sess.upload_file_from_path(
-            "blocked3.bin".to_string(),
-            local_file.to_string_lossy().to_string()
+        .import_kit_or_token_from_bytes(
+            conn_kit.to_setup_token().unwrap().as_bytes().to_vec(),
+            VaultUnlockPosture::SealedLocalProfile,
         )
-        .unwrap_err()
-        .code,
-        S3nomiErrorCode::RecoveryKitBackupRequired
-    );
-    match sess.begin_streaming_upload("blocked4.bin".to_string(), 3, false, None) {
-        Ok(_) => panic!("begin_streaming_upload must fail while save-kit gate is pending"),
-        Err(err) => assert_eq!(err.code, S3nomiErrorCode::RecoveryKitBackupRequired),
-    }
+        .expect("conn kit import");
+    assert!(summary.requires_vault_passphrase);
+    assert!(!sess.has_vault_key());
+
+    // User sets their Vault Passphrase after importing the conn kit.
+    let mut cfg = sess.get_config();
+    cfg.passphrase = "correct-horse-battery-staple-42".to_string();
+    sess.update_config(cfg);
+    assert!(sess.has_vault_key());
+    let derived_mk = sess.derive_vault_key().expect("derive argon2id master key");
+
+    // Sealing to `.s3nomi-profile.v3` persists master_key with `vault_key: None`.
+    let sealed_bytes = sess
+        .seal_session_to_profile_bytes("local-pin-9999".to_string(), false, None)
+        .expect("seal passphrase profile");
+
+    let unlocked_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let unlocked_summary = unlocked_sess
+        .unlock_from_sealed_profile_bytes(
+            sealed_bytes,
+            "local-pin-9999".to_string(),
+            "pass-tenant".to_string(),
+            None,
+            false,
+        )
+        .expect("unseal passphrase profile");
+    assert!(!unlocked_summary.requires_vault_passphrase);
+    assert!(!unlocked_summary.requires_recovery_kit_backup);
+    assert!(unlocked_sess.has_vault_key());
+    assert_eq!(unlocked_sess.derive_vault_key().unwrap(), derived_mk);
     assert_eq!(
-        sess.create_folder("blocked-dir".to_string())
-            .unwrap_err()
+        unlocked_sess.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    assert_eq!(
+        unlocked_sess
+            .export_complete_recovery_kit_bundle()
+            .expect_err("passphrase vault has no keyless vk to export")
             .code,
-        S3nomiErrorCode::RecoveryKitBackupRequired
+        S3nomiErrorCode::MissingVaultKey
     );
+}
+
+#[test]
+fn live_luma_qr_frame_returns_none_for_blank_frame_and_err_for_non_s3nomi_qr() {
+    let sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let initial_endpoint = sess.get_config().endpoint.clone();
+
+    // Blank frame returns Ok(None) with zero session state mutation.
+    let blank = vec![128u8; 160 * 160];
+    assert!(sess
+        .try_import_claim_qr_luma_frame(
+            blank.clone(),
+            160,
+            160,
+            VaultUnlockPosture::EphemeralRamOnly
+        )
+        .expect("blank claim frame")
+        .is_none());
+    assert!(!sess.has_vault_key());
+    assert_eq!(sess.get_config().endpoint, initial_endpoint);
+
+    assert!(sess
+        .try_stage_guardian_qr_luma_frame_or_unlock(
+            blank,
+            160,
+            160,
+            VaultUnlockPosture::EphemeralRamOnly
+        )
+        .expect("blank guardian frame")
+        .is_none());
+    assert!(sess.staged_guardian_quorum_progress().is_none());
+
+    // Valid non-s3nomi QR (`https://example.com`) returns Err (distinguished from empty frame).
+    let m_other =
+        crate::claim_pairing::encode_qr_matrix("https://example.com").expect("encode example url");
+    let scale = 6usize;
+    let pad = 24usize;
+    let dim = m_other.size * scale + pad * 2;
+    let mut luma = vec![245u8; dim * dim];
+    for r in 0..m_other.size {
+        for c in 0..m_other.size {
+            if m_other.get(r, c) {
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        luma[(pad + r * scale + dy) * dim + (pad + c * scale + dx)] = 15;
+                    }
+                }
+            }
+        }
+    }
+    assert!(sess
+        .try_import_claim_qr_luma_frame(
+            luma.clone(),
+            dim as u32,
+            dim as u32,
+            VaultUnlockPosture::EphemeralRamOnly
+        )
+        .is_err());
+    assert!(sess
+        .try_stage_guardian_qr_luma_frame_or_unlock(
+            luma,
+            dim as u32,
+            dim as u32,
+            VaultUnlockPosture::EphemeralRamOnly
+        )
+        .is_err());
+    assert!(!sess.has_vault_key());
+    assert!(sess.staged_guardian_quorum_progress().is_none());
+}
+
+#[test]
+fn conn_kit_probe_bucket_vault_status_distinguishes_empty_vs_existing_without_passphrase() {
+    let tenant = "probe-conn-tenant";
+
+    // 1. Lazy unmaterialized / empty bucket returns UninitializedEmptyVault before passphrase entry.
+    let empty_srv = TestS3Server::start_permissive();
+    let empty_bucket = "fresh-lazy-bkt";
+    let empty_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: empty_srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: empty_bucket.to_string(),
+        access_key: "AKIA_PROBE_EMPTY".to_string(),
+        secret_key: "SECRET_PROBE_EMPTY".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
+    };
+    let empty_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let empty_summary = empty_sess
+        .import_kit_or_token_from_bytes(
+            empty_kit.to_setup_token().unwrap().as_bytes().to_vec(),
+            VaultUnlockPosture::EphemeralRamOnly,
+        )
+        .expect("import empty conn kit");
+    assert!(empty_summary.requires_vault_passphrase);
+    assert!(!empty_sess.has_vault_key());
     assert_eq!(
-        sess.initialize_bucket_vault_canary(None).unwrap_err().code,
-        S3nomiErrorCode::RecoveryKitBackupRequired
+        empty_sess
+            .probe_bucket_vault_status()
+            .expect("pre-passphrase probe on empty/lazy bucket"),
+        BucketVaultStatus::UninitializedEmptyVault
     );
+    assert!(!empty_sess.has_vault_key());
+    assert!(empty_sess.get_config().passphrase.is_empty());
 
-    // Export Complete Recovery Kit + confirm backup -> gate unlocks uploads & canary initialization.
-    let bundle = sess.export_complete_recovery_kit_bundle().unwrap();
-    assert!(bundle.claim_qr_uri.starts_with("s3nomi://claim/v1#"));
-    assert!(sess.is_recovery_kit_backup_required());
-    sess.confirm_recovery_kit_backup_saved();
-    assert!(!sess.is_recovery_kit_backup_required());
-
-    sess.upload_object(
-        "unlocked/doc.txt".to_string(),
-        b"unlocked-contents".to_vec(),
-    )
-    .expect("upload allowed after confirm_recovery_kit_backup_saved");
-    let dl = sess
-        .download_object_to_payload("unlocked/doc.txt".to_string())
-        .unwrap();
-    assert_eq!(dl.into_bytes(), b"unlocked-contents");
-
-    // Split-brain protection: re-importing `"m": "conn"` for the same vault NOW fails because
-    // `.s3nomi-vault-canary.v3` exists remotely!
-    let second_sess = S3nomiSession::new(ConnectionConfig::default_config());
-    let conn_err = second_sess
-        .import_kit_or_token_from_bytes(conn_token, VaultUnlockPosture::EphemeralRamOnly)
-        .unwrap_err();
-    assert_eq!(conn_err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
-
-    // Pre-canary encrypted object fallback split-brain guard too:
-    let legacy_bkt = "precanary-bkt";
-    srv.with_store(|st| {
-        st.buckets.insert(legacy_bkt.to_string());
+    // 2. Existing bucket with canary returns VerifiedExistingVault WITHOUT marking bucket verified,
+    //    so a wrong passphrase is still rejected by verify_and_connect().
+    let existing_srv = TestS3Server::start_permissive();
+    let existing_bucket = "existing-canary-bkt";
+    let mut seed_cfg = ConnectionConfig::default_config();
+    seed_cfg.endpoint = existing_srv.endpoint();
+    seed_cfg.tenant = tenant.to_string();
+    seed_cfg.bucket = existing_bucket.to_string();
+    seed_cfg.passphrase = "correct-vault-passphrase-99".to_string();
+    let real_mk = S3nomiSession::new(seed_cfg)
+        .derive_vault_key()
+        .expect("derive real mk");
+    let real_mk_hash = *blake3::hash(&real_mk).as_bytes();
+    let canary = crate::crypto_v3::build_vault_canary_v3(real_mk, existing_bucket, tenant)
+        .expect("build canary");
+    existing_srv.with_store(|st| {
+        st.buckets.insert(existing_bucket.to_string());
         st.objects.insert(
-            (legacy_bkt.to_string(), "legacy.bin".to_string()),
+            (
+                existing_bucket.to_string(),
+                crate::s3_utils::VAULT_CANARY_OBJECT_KEY.to_string(),
+            ),
             StoredMockObject::new(
-                "legacy.bin",
-                encrypt_sample_v3_envelope(b"legacy-encrypted-bytes"),
+                crate::s3_utils::VAULT_CANARY_OBJECT_KEY,
+                canary.to_vec(),
                 "spooled",
             ),
         );
     });
-    let pre_conn_kit = {
-        let mut cloned = conn_kit.clone();
-        cloned.bucket = legacy_bkt.to_string();
-        cloned
+    let existing_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Conn,
+        endpoint: existing_srv.endpoint(),
+        tenant: tenant.to_string(),
+        bucket: existing_bucket.to_string(),
+        access_key: "AKIA_PROBE_EXIST".to_string(),
+        secret_key: "SECRET_PROBE_EXIST".to_string(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
     };
-    let pre_err = S3nomiSession::new(ConnectionConfig::default_config())
+    let existing_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let existing_summary = existing_sess
         .import_kit_or_token_from_bytes(
-            pre_conn_kit.to_setup_token().unwrap().as_bytes().to_vec(),
+            existing_kit.to_setup_token().unwrap().as_bytes().to_vec(),
             VaultUnlockPosture::EphemeralRamOnly,
         )
-        .unwrap_err();
-    assert_eq!(pre_err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
+        .expect("import existing conn kit");
+    assert!(existing_summary.requires_vault_passphrase);
+    assert!(!existing_sess.has_vault_key());
+    assert_eq!(
+        existing_sess
+            .probe_bucket_vault_status()
+            .expect("pre-passphrase probe on existing canary bucket"),
+        BucketVaultStatus::VerifiedExistingVault
+    );
+    assert!(
+        !existing_sess
+            .read_inner()
+            .vault_auth
+            .is_bucket_vault_verified(existing_bucket, &real_mk_hash),
+        "keyless presence probe must NOT mark bucket cryptographically verified"
+    );
+
+    // Submitting a wrong passphrase must still fail verify_and_connect().
+    let mut wrong_cfg = existing_sess.get_config();
+    wrong_cfg.passphrase = "wrong-vault-passphrase-00".to_string();
+    existing_sess.update_config(wrong_cfg);
+    assert!(
+        existing_sess.verify_and_connect().is_err(),
+        "wrong passphrase must be rejected after keyless presence probe"
+    );
 }
 
 #[test]
@@ -1593,7 +1816,7 @@ fn test_pairing_relay_handle_qr_svg_visual_fingerprint_and_site_rotation() {
     assert_eq!(g_recv.derive_vault_key().unwrap(), g_claim.vault_key);
     assert_eq!(g_recv.get_config().secret_key, "SK_G");
 
-    // 6. SLOT4-SAS4-PIN4 "conn" setup kit sets requires_recovery_kit_backup=true & checks existing canary.
+    // 6. SLOT4-SAS4-PIN4 "conn" setup kit enters passphrase mode without minting vk or backup gate.
     let s3_srv = TestS3Server::start_permissive();
     s3_srv.with_store(|st| {
         st.buckets.insert("conn-fresh-bucket".to_string());
@@ -1623,15 +1846,17 @@ fn test_pairing_relay_handle_qr_svg_visual_fingerprint_and_site_rotation() {
         .poll_and_apply_pairing_code(&handle_conn, VaultUnlockPosture::ColdKitOrGuardian)
         .unwrap()
         .unwrap();
+    let conn_summary = outcome_conn.unlocked_profile.as_ref().unwrap();
     assert!(
-        outcome_conn
-            .unlocked_profile
-            .as_ref()
-            .unwrap()
-            .requires_recovery_kit_backup,
-        "paired conn setup kit must enforce save-kit gate"
+        conn_summary.requires_vault_passphrase,
+        "paired conn setup kit must prompt for vault passphrase"
     );
-    assert!(conn_recv.is_recovery_kit_backup_required());
+    assert!(
+        !conn_summary.requires_recovery_kit_backup,
+        "paired conn setup kit must not trigger keyless recovery backup gate"
+    );
+    assert!(!conn_recv.has_vault_key());
+    assert!(!conn_recv.is_recovery_kit_backup_required());
     assert_eq!(
         conn_recv.get_object_path_encryption_mode(),
         ObjectPathEncryptionMode::EncryptedSiv
@@ -3475,9 +3700,15 @@ fn test_keyless_guardian_recovery_preserves_kvk_and_rejects_kit_double_derivatio
 }
 
 #[test]
-fn conn_kit_rejects_bucket_with_only_vault_epoch_sentinel() {
+fn conn_kit_connects_to_existing_bucket_with_sentinels_without_probing_or_minting_key() {
     let srv = TestS3Server::start_permissive();
-    let bucket = "epoch-only-bkt";
+    let bucket = "existing-pass-bkt";
+    let sibling_bucket = "existing-sibling-bkt";
+    let sibling_mk = [0x33u8; 32];
+    let sibling_canary =
+        crate::crypto_v3::build_vault_canary_v3(sibling_mk, sibling_bucket, "test-tenant")
+            .expect("build sibling canary");
+
     srv.with_store(|st| {
         st.buckets.insert(bucket.to_string());
         st.objects.insert(
@@ -3491,39 +3722,6 @@ fn conn_kit_rejects_bucket_with_only_vault_epoch_sentinel() {
                 "spooled",
             ),
         );
-    });
-
-    let conn_kit = ParsedRecoveryKitV1 {
-        mode: KitMode::Conn,
-        endpoint: srv.endpoint(),
-        tenant: "test-tenant".to_string(),
-        bucket: bucket.to_string(),
-        access_key: "AKIA_EPOCH".to_string(),
-        secret_key: "SECRET_EPOCH".to_string(),
-        vault_key: None,
-        path_mode: ProfilePathMode::Cleartext,
-    };
-    let err = S3nomiSession::new(ConnectionConfig::default_config())
-        .import_kit_or_token_from_bytes(
-            conn_kit.to_setup_token().unwrap().as_bytes().to_vec(),
-            VaultUnlockPosture::EphemeralRamOnly,
-        )
-        .expect_err("conn kit must refuse bucket containing .s3nomi-vault-epoch.v3");
-    assert_eq!(err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
-}
-
-#[test]
-fn conn_kit_rejects_empty_target_bucket_when_sibling_bucket_holds_vault_state() {
-    let srv = TestS3Server::start_permissive();
-    let empty_target = "fresh-target-bkt";
-    let sibling_bucket = "existing-sibling-bkt";
-    let sibling_mk = [0x33u8; 32];
-    let sibling_canary =
-        crate::crypto_v3::build_vault_canary_v3(sibling_mk, sibling_bucket, "test-tenant")
-            .expect("build sibling canary");
-
-    srv.with_store(|st| {
-        st.buckets.insert(empty_target.to_string());
         st.buckets.insert(sibling_bucket.to_string());
         st.objects.insert(
             (
@@ -3536,33 +3734,6 @@ fn conn_kit_rejects_empty_target_bucket_when_sibling_bucket_holds_vault_state() 
                 "spooled",
             ),
         );
-    });
-
-    let conn_kit = ParsedRecoveryKitV1 {
-        mode: KitMode::Conn,
-        endpoint: srv.endpoint(),
-        tenant: "test-tenant".to_string(),
-        bucket: empty_target.to_string(),
-        access_key: "AKIA_SIBLING".to_string(),
-        secret_key: "SECRET_SIBLING".to_string(),
-        vault_key: None,
-        path_mode: ProfilePathMode::Cleartext,
-    };
-    let err = S3nomiSession::new(ConnectionConfig::default_config())
-        .import_kit_or_token_from_bytes(
-            conn_kit.to_setup_token().unwrap().as_bytes().to_vec(),
-            VaultUnlockPosture::EphemeralRamOnly,
-        )
-        .expect_err("conn kit must refuse split-brain when sibling bucket holds vault canary");
-    assert_eq!(err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
-}
-
-#[test]
-fn conn_kit_fails_closed_when_more_than_sixteen_sibling_buckets_exist_without_probing_them() {
-    let srv = TestS3Server::start_permissive();
-    let empty_target = "fresh-target-bkt";
-    srv.with_store(|st| {
-        st.buckets.insert(empty_target.to_string());
         for idx in 0..17 {
             st.buckets.insert(format!("sibling-bkt-{idx:02}"));
         }
@@ -3572,28 +3743,27 @@ fn conn_kit_fails_closed_when_more_than_sixteen_sibling_buckets_exist_without_pr
         mode: KitMode::Conn,
         endpoint: srv.endpoint(),
         tenant: "test-tenant".to_string(),
-        bucket: empty_target.to_string(),
-        access_key: "AKIA_MANY_SIB".to_string(),
-        secret_key: "SECRET_MANY_SIB".to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_EXISTING".to_string(),
+        secret_key: "SECRET_EXISTING".to_string(),
         vault_key: None,
         path_mode: ProfilePathMode::Cleartext,
     };
-    let err = S3nomiSession::new(ConnectionConfig::default_config())
+    let sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let summary = sess
         .import_kit_or_token_from_bytes(
             conn_kit.to_setup_token().unwrap().as_bytes().to_vec(),
             VaultUnlockPosture::EphemeralRamOnly,
         )
-        .expect_err("conn kit must fail closed when account already has > 16 sibling buckets");
-    assert_eq!(err.code, S3nomiErrorCode::ConnKitCanaryAlreadyExists);
-
-    let sibling_probes = srv
-        .recorded_requests()
-        .into_iter()
-        .filter(|r| r.path.starts_with("/sibling-bkt-"))
-        .count();
+        .expect("conn kit must succeed for existing passphrase vault without probing");
+    assert!(summary.requires_vault_passphrase);
+    assert!(!summary.requires_recovery_kit_backup);
+    assert!(!sess.has_vault_key());
+    assert_eq!(summary.path_mode, KeylessPathMode::Cleartext);
     assert_eq!(
-        sibling_probes, 0,
-        "conn kit must abort before probing > 16 sibling buckets"
+        srv.recorded_requests().len(),
+        0,
+        "conn kit import must not issue remote canary/sibling probes"
     );
 }
 
@@ -3750,4 +3920,611 @@ fn manual_passphrase_and_derived_key_worker_sessions_default_to_encrypted_siv_pa
         .download_object_to_payload("reports/2026/audit.pdf".to_string())
         .expect("download default-SIV object from primary manual-passphrase session");
     assert_eq!(roundtrip.get_data(), b"default-siv-worker-payload");
+}
+
+#[test]
+fn offline_manifest_recovery_resolves_embedded_bucket_from_kit_and_guardian_for_siv_keys() {
+    let dir = TempTestDir::new("s3nomi_oob_embedded_bucket");
+    let vk = [0x6Cu8; 32];
+    let tenant = "embedded-bkt-tenant";
+    let bucket = "real-embedded-siv-bucket";
+    let mk = derive_master_key_from_vault_key(&vk, tenant).expect("derive mk");
+    let logical_key = "family/2026/passport.pdf";
+    let wire_key = crate::crypto_v3::encrypt_siv_object_key(&mk, bucket, logical_key)
+        .expect("encrypt siv key");
+    assert_ne!(wire_key, logical_key);
+
+    let entries = vec![ManifestEntry {
+        key: wire_key,
+        size: 2048,
+        etag: "etag-siv-1".to_string(),
+        datamap: "autonomi://dm-siv-1".to_string(),
+        batch_offset: 0,
+        file_length: 2048,
+        created_at: "2026-12-25T00:00:00Z".to_string(),
+        version_id: None,
+        is_latest: Some(true),
+        standalone: false,
+        s3n_bind: None,
+    }];
+    let (plain_ndjson, _) =
+        export_manifest_entries_to_bytes(entries, ManifestArchiveFormat::PlainNdjson, None, None)
+            .expect("export plain ndjson");
+    let archive_path = dir.path().join("siv.manifest.ndjson");
+    std::fs::write(&archive_path, &plain_ndjson).expect("write manifest");
+
+    // 1. Complete Recovery Kit (`m: claim`) with empty bucket_name & tenant_id resolves both.
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_EMB".to_string(),
+        secret_key: "SECRET_EMB".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let kit_bytes = kit.to_canonical_json_bytes().expect("kit json").to_vec();
+
+    let kit_bytes_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let mut mat_kit_bytes = OfflineRecoveryKeyMaterial::default();
+    mat_kit_bytes.kit_or_token_bytes = kit_bytes.clone();
+    let kit_bytes_summary = kit_bytes_sess
+        .mount_offline_manifest_recovery_with_material_from_bytes(
+            plain_ndjson.clone(),
+            String::new(),
+            String::new(),
+            mat_kit_bytes,
+            false,
+        )
+        .expect("mount from bytes via recovery kit with empty bucket/tenant");
+    assert_eq!(kit_bytes_summary.bucket, bucket);
+    assert_eq!(kit_bytes_sess.get_config().tenant, tenant);
+    let kit_bytes_objs = kit_bytes_sess.list_objects();
+    assert!(
+        kit_bytes_objs.iter().any(|o| o.key == logical_key),
+        "expected SIV-decrypted logical key '{logical_key}', got {:?}",
+        kit_bytes_objs.iter().map(|o| &o.key).collect::<Vec<_>>()
+    );
+
+    let kit_path_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let mut mat_kit_path = OfflineRecoveryKeyMaterial::default();
+    mat_kit_path.kit_or_token_bytes = kit_bytes;
+    let kit_path_summary = kit_path_sess
+        .mount_offline_manifest_recovery_with_material_from_path(
+            archive_path.to_string_lossy().to_string(),
+            String::new(),
+            String::new(),
+            mat_kit_path,
+            false,
+        )
+        .expect("mount from path via recovery kit with empty bucket/tenant");
+    assert_eq!(kit_path_summary.bucket, bucket);
+    assert_eq!(kit_path_sess.get_config().tenant, tenant);
+    let kit_path_objs = kit_path_sess.list_objects();
+    assert!(kit_path_objs.iter().any(|o| o.key == logical_key));
+
+    // 2. Guardian shares with empty bucket_name & tenant_id also resolve claim.bucket / claim.tenant.
+    let minted = mint_guardian_share_set(
+        &GuardianClaimPayloadV1 {
+            endpoint: "https://s3.s3nomi.example".to_string(),
+            tenant: tenant.to_string(),
+            bucket: bucket.to_string(),
+            access_key: "AKIA_G".to_string(),
+            secret_key: "SECRET_G".to_string(),
+            vault_key: mk,
+            keyless_vault_key: Some(vk),
+            path_mode: GuardianPathMode::Siv,
+        },
+        2,
+        3,
+    )
+    .expect("mint guardian shares");
+    let guard_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let mut mat_guard = OfflineRecoveryKeyMaterial::default();
+    mat_guard.guardian_share_inputs = vec![
+        minted.shares[0].fragment_uri.as_bytes().to_vec(),
+        minted.shares[1].fragment_uri.as_bytes().to_vec(),
+    ];
+    let guard_summary = guard_sess
+        .mount_offline_manifest_recovery_with_material_from_bytes(
+            plain_ndjson,
+            String::new(),
+            String::new(),
+            mat_guard,
+            false,
+        )
+        .expect("mount from bytes via guardian shares with empty bucket/tenant");
+    assert_eq!(guard_summary.bucket, bucket);
+    assert_eq!(guard_sess.get_config().tenant, tenant);
+    let guard_objs = guard_sess.list_objects();
+    assert!(
+        guard_objs.iter().any(|o| o.key == logical_key),
+        "expected SIV-decrypted logical key '{logical_key}' via guardian, got {:?}",
+        guard_objs.iter().map(|o| &o.key).collect::<Vec<_>>()
+    );
+}
+
+fn render_qr_uri_to_luma(uri: &str) -> (Vec<u8>, u32, u32) {
+    let matrix = crate::claim_pairing::encode_qr_matrix(uri).expect("encode qr uri");
+    let scale = 4usize;
+    let pad = 20usize;
+    let dim = matrix.size * scale + pad * 2;
+    let mut luma = vec![245u8; dim * dim];
+    for r in 0..matrix.size {
+        for c in 0..matrix.size {
+            if matrix.get(r, c) {
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        luma[(pad + r * scale + dy) * dim + (pad + c * scale + dx)] = 15;
+                    }
+                }
+            }
+        }
+    }
+    (luma, dim as u32, dim as u32)
+}
+
+#[test]
+fn qr_scan_rollback_checkpoint_restores_logged_out_unlocked_and_guardian_staged_states() {
+    // Case (a): Logged-out session whose S3 config already matches an incoming `m: claim` QR.
+    let kit_a = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3-a.s3nomi.example".to_string(),
+        tenant: "tenant-a".to_string(),
+        bucket: "bucket-a".to_string(),
+        access_key: "AKIA_VAULT_A".to_string(),
+        secret_key: "SECRET_VAULT_A".to_string(),
+        vault_key: Some([0x1Au8; 32]),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let uri_a = kit_a.to_claim_qr_uri().expect("uri a");
+    let (luma_a, wa, ha) = render_qr_uri_to_luma(&uri_a);
+
+    let logged_out_cfg = ConnectionConfig {
+        endpoint: kit_a.endpoint.clone(),
+        tenant: kit_a.tenant.clone(),
+        bucket: kit_a.bucket.clone(),
+        access_key: kit_a.access_key.clone(),
+        secret_key: kit_a.secret_key.clone(),
+        passphrase: String::new(),
+    };
+    let sess_a = S3nomiSession::new(logged_out_cfg.clone());
+    assert!(!sess_a.has_vault_key());
+    assert!(sess_a.export_cached_vault_key_hex().is_none());
+
+    sess_a.stash_qr_scan_rollback_checkpoint();
+    let imported_a = sess_a
+        .try_import_claim_qr_luma_frame(
+            luma_a.clone(),
+            wa,
+            ha,
+            VaultUnlockPosture::EphemeralRamOnly,
+        )
+        .expect("import claim A")
+        .expect("QR A detected");
+    assert!(!imported_a.requires_vault_passphrase);
+    assert!(sess_a.has_vault_key());
+    assert!(sess_a.export_cached_vault_key_hex().is_some());
+
+    sess_a.restore_or_discard_qr_scan_rollback_checkpoint(true);
+    assert!(
+        !sess_a.has_vault_key(),
+        "rollback must clear derived_key and keyless_vault_key even when S3 config matched"
+    );
+    assert!(sess_a.export_cached_vault_key_hex().is_none());
+    assert!(sess_a.export_complete_recovery_kit_bundle().is_err());
+    let restored_cfg = sess_a.get_config();
+    assert_eq!(restored_cfg.endpoint, logged_out_cfg.endpoint);
+    assert_eq!(restored_cfg.tenant, logged_out_cfg.tenant);
+    assert_eq!(restored_cfg.bucket, logged_out_cfg.bucket);
+    assert_eq!(restored_cfg.access_key, logged_out_cfg.access_key);
+    assert_eq!(restored_cfg.secret_key, logged_out_cfg.secret_key);
+
+    // Case (b): Already-unlocked Vault A session scans Vault B `m: claim` QR then rolls back.
+    sess_a
+        .import_kit_or_token_from_bytes(
+            kit_a
+                .to_canonical_json_bytes()
+                .expect("kit a json")
+                .to_vec(),
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("unlock vault A");
+    let orig_hex_a = sess_a
+        .export_cached_vault_key_hex()
+        .expect("vault A cached hex");
+    let orig_bundle_a = sess_a
+        .export_complete_recovery_kit_bundle()
+        .expect("vault A bundle");
+
+    let kit_b = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3-b.s3nomi.example".to_string(),
+        tenant: "tenant-b".to_string(),
+        bucket: "bucket-b".to_string(),
+        access_key: "AKIA_VAULT_B".to_string(),
+        secret_key: "SECRET_VAULT_B".to_string(),
+        vault_key: Some([0x2Bu8; 32]),
+        path_mode: ProfilePathMode::Cleartext,
+    };
+    let uri_b = kit_b.to_claim_qr_uri().expect("uri b");
+    let (luma_b, wb, hb) = render_qr_uri_to_luma(&uri_b);
+
+    sess_a.stash_qr_scan_rollback_checkpoint();
+    sess_a
+        .try_import_claim_qr_luma_frame(
+            luma_b.clone(),
+            wb,
+            hb,
+            VaultUnlockPosture::EphemeralRamOnly,
+        )
+        .expect("import claim B")
+        .expect("QR B detected");
+    assert_ne!(
+        sess_a.export_cached_vault_key_hex(),
+        Some(orig_hex_a.clone())
+    );
+    assert_eq!(sess_a.get_config().bucket, "bucket-b");
+
+    sess_a.restore_or_discard_qr_scan_rollback_checkpoint(true);
+    assert_eq!(sess_a.export_cached_vault_key_hex(), Some(orig_hex_a));
+    assert_eq!(sess_a.get_config().endpoint, kit_a.endpoint);
+    assert_eq!(sess_a.get_config().tenant, kit_a.tenant);
+    assert_eq!(sess_a.get_config().bucket, kit_a.bucket);
+    assert_eq!(
+        sess_a.get_object_path_encryption_mode(),
+        ObjectPathEncryptionMode::EncryptedSiv
+    );
+    let restored_bundle_a = sess_a
+        .export_complete_recovery_kit_bundle()
+        .expect("restored vault A bundle");
+    assert_eq!(
+        restored_bundle_a.vault_fingerprint,
+        orig_bundle_a.vault_fingerprint
+    );
+    assert_eq!(restored_bundle_a.bip39_words, orig_bundle_a.bip39_words);
+
+    // Discarding (`restore = false`) keeps Vault B active.
+    sess_a.stash_qr_scan_rollback_checkpoint();
+    sess_a
+        .try_import_claim_qr_luma_frame(luma_b, wb, hb, VaultUnlockPosture::EphemeralRamOnly)
+        .expect("import claim B commit")
+        .expect("QR B detected commit");
+    sess_a.restore_or_discard_qr_scan_rollback_checkpoint(false);
+    assert_eq!(sess_a.get_config().bucket, "bucket-b");
+
+    // Case (c): 3-of-5 Family Guardian flow with Share #1 staged -> scan Share #2 -> rollback.
+    let minted = mint_guardian_share_set(
+        &GuardianClaimPayloadV1 {
+            endpoint: "https://s3-g.s3nomi.example".to_string(),
+            tenant: "guardian-rollback-t".to_string(),
+            bucket: "guardian-rollback-b".to_string(),
+            access_key: "AKIA_G_RB".to_string(),
+            secret_key: "SECRET_G_RB".to_string(),
+            vault_key: [0x3Cu8; 32],
+            keyless_vault_key: None,
+            path_mode: GuardianPathMode::Siv,
+        },
+        3,
+        5,
+    )
+    .expect("mint 3-of-5 guardian shares");
+    let (luma_s1, w1, h1) = render_qr_uri_to_luma(&minted.shares[0].qr_uri);
+    let (luma_s2, w2, h2) = render_qr_uri_to_luma(&minted.shares[1].qr_uri);
+
+    let g_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let out1 = g_sess
+        .try_stage_guardian_qr_luma_frame_or_unlock(
+            luma_s1,
+            w1,
+            h1,
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("stage share 1")
+        .expect("share 1 decoded");
+    assert_eq!(
+        out1.guardian_quorum_progress
+            .expect("progress 1")
+            .collected_shares,
+        1
+    );
+
+    g_sess.stash_qr_scan_rollback_checkpoint();
+    let out2 = g_sess
+        .try_stage_guardian_qr_luma_frame_or_unlock(
+            luma_s2,
+            w2,
+            h2,
+            VaultUnlockPosture::ColdKitOrGuardian,
+        )
+        .expect("stage share 2")
+        .expect("share 2 decoded");
+    assert_eq!(
+        out2.guardian_quorum_progress
+            .expect("progress 2")
+            .collected_shares,
+        2
+    );
+    assert_eq!(
+        g_sess
+            .staged_guardian_quorum_progress()
+            .expect("staged before rollback")
+            .collected_shares,
+        2
+    );
+
+    g_sess.restore_or_discard_qr_scan_rollback_checkpoint(true);
+    let after_rb = g_sess
+        .staged_guardian_quorum_progress()
+        .expect("share 1 must remain staged after rollback");
+    assert_eq!(after_rb.collected_shares, 1);
+    assert_eq!(after_rb.required_threshold, 3);
+    assert_eq!(after_rb.total_shares, 5);
+
+    // Case (d): Active Offline Manifest Recovery session (with catalog objects, quota, and
+    // sealable_credentials) scans a Vault B `m: claim` QR then rolls back completely.
+    let oob_tenant = "oob-rb-tenant";
+    let oob_bucket = "oob-rb-bucket";
+    let oob_vk = [0x4Du8; 32];
+    let oob_mk = derive_master_key_from_vault_key(&oob_vk, oob_tenant).expect("derive oob mk");
+    let oob_entries = vec![ManifestEntry {
+        key: "archive/keep-me.pdf".to_string(),
+        size: 4096,
+        etag: "etag-rb-1".to_string(),
+        datamap: "autonomi://dm-rb-1".to_string(),
+        batch_offset: 0,
+        file_length: 4096,
+        created_at: "2026-12-25T00:00:00Z".to_string(),
+        version_id: None,
+        is_latest: Some(true),
+        standalone: false,
+        s3n_bind: None,
+    }];
+    let (oob_manifest, _) = export_manifest_entries_to_bytes(
+        oob_entries,
+        ManifestArchiveFormat::SealedV3,
+        Some(oob_mk),
+        None,
+    )
+    .expect("export oob manifest");
+    let oob_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3-oob.s3nomi.example".to_string(),
+        tenant: oob_tenant.to_string(),
+        bucket: oob_bucket.to_string(),
+        access_key: "AKIA_OOB_RB".to_string(),
+        secret_key: "SECRET_OOB_RB".to_string(),
+        vault_key: Some(oob_vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let mut mat_oob = OfflineRecoveryKeyMaterial::default();
+    mat_oob.kit_or_token_bytes = oob_kit.to_canonical_json_bytes().expect("oob kit").to_vec();
+    let oob_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    oob_sess
+        .mount_offline_manifest_recovery_with_material_from_bytes(
+            oob_manifest,
+            String::new(),
+            String::new(),
+            mat_oob,
+            false,
+        )
+        .expect("mount oob recovery");
+    oob_sess.write_inner().quota.apply_snapshot_telemetry(
+        Some(999_999),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(oob_sess.is_oob_recovery_only());
+    assert_eq!(oob_sess.list_objects().len(), 1);
+    assert_eq!(oob_sess.list_objects()[0].key, "archive/keep-me.pdf");
+
+    let (luma_b2, wb2, hb2) = render_qr_uri_to_luma(&uri_b);
+    oob_sess.stash_qr_scan_rollback_checkpoint();
+    oob_sess
+        .try_import_claim_qr_luma_frame(luma_b2, wb2, hb2, VaultUnlockPosture::EphemeralRamOnly)
+        .expect("import vault B over oob recovery")
+        .expect("QR B detected");
+    assert!(!oob_sess.is_oob_recovery_only());
+    assert_eq!(oob_sess.get_config().bucket, "bucket-b");
+    assert!(oob_sess.list_objects().is_empty());
+
+    oob_sess.restore_or_discard_qr_scan_rollback_checkpoint(true);
+    assert!(
+        oob_sess.is_oob_recovery_only(),
+        "rollback must restore oob_state recovery mode"
+    );
+    assert_eq!(oob_sess.list_objects().len(), 1);
+    assert_eq!(oob_sess.list_objects()[0].key, "archive/keep-me.pdf");
+    assert_eq!(oob_sess.current_bucket(), oob_bucket);
+    {
+        let inner = oob_sess.read_inner();
+        assert_eq!(inner.quota.total_quota_bytes(), 999_999);
+        assert!(
+            inner
+                .oob_state
+                .lookup_recovery_coordinates(oob_bucket, "archive/keep-me.pdf")
+                .is_some(),
+            "rollback must restore deep-copied recovery coordinates map intact"
+        );
+        let seal_creds = inner
+            .oob_state
+            .recovery_sealable_credentials()
+            .expect("rollback must restore sealable_credentials");
+        assert_eq!(seal_creds.endpoint, oob_kit.endpoint);
+        assert_eq!(seal_creds.access_key, oob_kit.access_key);
+        assert_eq!(seal_creds.secret_key, oob_kit.secret_key);
+        assert_eq!(seal_creds.vault_key, Some(oob_vk));
+    }
+}
+
+#[test]
+fn offline_manifest_recovery_reseals_profile_with_or_without_s3_creds_and_blocks_ciphertext_mode() {
+    let tenant = "reseal-oob-tenant";
+    let bucket = "reseal-oob-bucket";
+    let vk = [0x91u8; 32];
+    let mk_keyless = derive_master_key_from_vault_key(&vk, tenant).expect("derive mk keyless");
+
+    let entries = vec![ManifestEntry {
+        key: "docs/recovered.pdf".to_string(),
+        size: 1024,
+        etag: "etag-oob-1".to_string(),
+        datamap: "autonomi://dm-oob-1".to_string(),
+        batch_offset: 0,
+        file_length: 1024,
+        created_at: "2026-12-25T00:00:00Z".to_string(),
+        version_id: None,
+        is_latest: Some(true),
+        standalone: false,
+        s3n_bind: None,
+    }];
+    let (sealed_manifest_keyless, _) = export_manifest_entries_to_bytes(
+        entries.clone(),
+        ManifestArchiveFormat::SealedV3,
+        Some(mk_keyless),
+        None,
+    )
+    .expect("export sealed manifest");
+
+    // (a) Mount from Complete Recovery Kit -> reseal `.s3nomi-profile.v3` -> unlocks BOTH online & offline.
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: "https://s3.s3nomi.example".to_string(),
+        tenant: tenant.to_string(),
+        bucket: bucket.to_string(),
+        access_key: "AKIA_RESEAL".to_string(),
+        secret_key: "SECRET_RESEAL".to_string(),
+        vault_key: Some(vk),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let mut mat_kit = OfflineRecoveryKeyMaterial::default();
+    mat_kit.kit_or_token_bytes = kit.to_canonical_json_bytes().expect("kit json").to_vec();
+    let kit_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    kit_sess
+        .mount_offline_manifest_recovery_with_material_from_bytes(
+            sealed_manifest_keyless.clone(),
+            String::new(),
+            String::new(),
+            mat_kit,
+            false,
+        )
+        .expect("mount from recovery kit");
+    let resealed_with_creds = kit_sess
+        .seal_session_to_profile_bytes("new-rotated-pass-2026!".to_string(), false, None)
+        .expect("reseal profile during recovery kit offline manifest session");
+
+    let online_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    let online_summary = online_sess
+        .unlock_from_sealed_profile_bytes(
+            resealed_with_creds.clone(),
+            "new-rotated-pass-2026!".to_string(),
+            tenant.to_string(),
+            None,
+            false,
+        )
+        .expect("unlock resealed profile online");
+    assert_eq!(online_summary.endpoint, kit.endpoint);
+    assert_eq!(online_summary.tenant, tenant);
+    assert_eq!(online_summary.bucket, bucket);
+    assert_eq!(online_summary.access_key, kit.access_key);
+    assert_eq!(online_sess.derive_vault_key().unwrap(), mk_keyless);
+
+    let mut mat_resealed = OfflineRecoveryKeyMaterial::default();
+    mat_resealed.sealed_profile_bytes = resealed_with_creds;
+    mat_resealed.local_profile_passphrase = "new-rotated-pass-2026!".to_string();
+    let oob_again = S3nomiSession::new(ConnectionConfig::default_config());
+    let oob_again_sum = oob_again
+        .mount_offline_manifest_recovery_with_material_from_bytes(
+            sealed_manifest_keyless,
+            String::new(),
+            tenant.to_string(),
+            mat_resealed,
+            false,
+        )
+        .expect("mount offline recovery from resealed profile");
+    assert_eq!(oob_again_sum.bucket, bucket);
+    assert_eq!(oob_again_sum.object_count, 1);
+
+    // (b) Mount from Passphrase + Tenant + Manifest (no S3 creds) -> seal offline-key-only profile.
+    let vault_pw = "vault-passphrase-for-offline-only-2026!";
+    let mut pw_seed = ConnectionConfig::default_config();
+    pw_seed.tenant = tenant.to_string();
+    pw_seed.passphrase = vault_pw.to_string();
+    let mk_pw = S3nomiSession::new(pw_seed)
+        .derive_vault_key()
+        .expect("derive passphrase mk");
+    let (sealed_manifest_pw, _) = export_manifest_entries_to_bytes(
+        entries.clone(),
+        ManifestArchiveFormat::SealedV3,
+        Some(mk_pw),
+        None,
+    )
+    .expect("export passphrase sealed manifest");
+
+    let mut mat_pw = OfflineRecoveryKeyMaterial::default();
+    mat_pw.passphrase = vault_pw.to_string();
+    let pw_oob = S3nomiSession::new(ConnectionConfig::default_config());
+    pw_oob
+        .mount_offline_manifest_recovery_with_material_from_bytes(
+            sealed_manifest_pw.clone(),
+            bucket.to_string(),
+            tenant.to_string(),
+            mat_pw,
+            false,
+        )
+        .expect("mount offline recovery from passphrase");
+    let offline_only_profile = pw_oob
+        .seal_session_to_profile_bytes("offline-only-profile-pass-2026!".to_string(), false, None)
+        .expect("seal offline-key-only profile");
+
+    let online_reject = S3nomiSession::new(ConnectionConfig::default_config())
+        .unlock_from_sealed_profile_bytes(
+            offline_only_profile.clone(),
+            "offline-only-profile-pass-2026!".to_string(),
+            tenant.to_string(),
+            None,
+            false,
+        )
+        .expect_err("offline-only profile must fail closed for online gateway sign-in");
+    assert_eq!(online_reject.code, S3nomiErrorCode::AuthFailed);
+    assert!(online_reject.message.contains("offline recovery keys only"));
+
+    let mut mat_offline_only = OfflineRecoveryKeyMaterial::default();
+    mat_offline_only.sealed_profile_bytes = offline_only_profile;
+    mat_offline_only.local_profile_passphrase = "offline-only-profile-pass-2026!".to_string();
+    let offline_remount = S3nomiSession::new(ConnectionConfig::default_config());
+    let remount_sum = offline_remount
+        .mount_offline_manifest_recovery_with_material_from_bytes(
+            sealed_manifest_pw,
+            String::new(),
+            tenant.to_string(),
+            mat_offline_only,
+            false,
+        )
+        .expect("remount offline recovery from offline-only profile");
+    assert_eq!(remount_sum.bucket, bucket);
+    assert_eq!(remount_sum.object_count, 1);
+
+    // (c) Ciphertext Mode (`raw_ciphertext_only = true`) rejects sealing with MissingVaultKey.
+    let (plain_ndjson, _) =
+        export_manifest_entries_to_bytes(entries, ManifestArchiveFormat::PlainNdjson, None, None)
+            .expect("export plain ndjson");
+    let ct_sess = S3nomiSession::new(ConnectionConfig::default_config());
+    ct_sess
+        .mount_offline_manifest_recovery_with_material_from_bytes(
+            plain_ndjson,
+            bucket.to_string(),
+            String::new(),
+            OfflineRecoveryKeyMaterial::default(),
+            true,
+        )
+        .expect("mount ciphertext mode");
+    let ct_err = ct_sess
+        .seal_session_to_profile_bytes("ciphertext-mode-pass-2026!".to_string(), false, None)
+        .expect_err("ciphertext mode must reject sealing profile");
+    assert_eq!(ct_err.code, S3nomiErrorCode::MissingVaultKey);
 }

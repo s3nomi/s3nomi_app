@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -1367,6 +1368,9 @@ void main() {
         final grandparentSession = S3NomiSession(
           config: ConnectionConfig.defaultConfig(),
         );
+        grandparentSession.setUnlockPosture(
+          posture: VaultUnlockPosture.sealedLocalProfile,
+        );
         addTearDown(grandparentSession.dispose);
         var grandparentConnected = 0;
 
@@ -1386,13 +1390,6 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettleAsync();
-
-        // Select Posture 2 (SealedLocalProfile) so key rotation also triggers the re-seal prompt.
-        await tester.ensureVisible(
-          find.byKey(AppKeys.radioPostureSealedProfile),
-        );
-        await tester.tap(find.byKey(AppKeys.radioPostureSealedProfile));
         await tester.pumpAndSettleAsync();
 
         await tester.ensureVisible(find.byKey(AppKeys.connectionTabRecovery));
@@ -1823,9 +1820,7 @@ void main() {
           find.byKey(AppKeys.bannerPostGuardianRestoreStolenDevice),
           findsOneWidget,
         );
-        await tester.ensureVisible(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.tap(find.byKey(AppKeys.connectionTabSignIn));
-        await tester.pumpAndSettleAsync();
+        expect(find.byKey(AppKeys.panelActiveVaultSession), findsOneWidget);
         expect(find.byKey(AppKeys.btnSaveSealedLocalProfile), findsOneWidget);
         expect(
           find.byKey(AppKeys.btnDeactivateStolenDeviceAccess),
@@ -1981,13 +1976,41 @@ void main() {
         var cameraCalls = 0;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(QrCameraBridge.channel, (call) async {
-              expect(call.method, equals('captureQrLumaFrame'));
+              if (call.method == 'stopQrScanSession') return true;
+              expect(call.method, equals('startQrScanSession'));
               cameraCalls++;
-              return <String, Object>{
-                'luma': Uint8List.fromList(frame1.luma),
-                'width': frame1.width,
-                'height': frame1.height,
-              };
+              unawaited(
+                Future<void>.microtask(() async {
+                  const codec = StandardMethodCodec();
+                  final data = codec.encodeMethodCall(
+                    MethodCall('onQrLumaFrame', <String, Object>{
+                      'luma': Uint8List.fromList(frame1.luma),
+                      'width': frame1.width,
+                      'height': frame1.height,
+                    }),
+                  );
+                  final replyCompleter = Completer<Object?>();
+                  unawaited(
+                    TestDefaultBinaryMessengerBinding
+                        .instance
+                        .defaultBinaryMessenger
+                        .handlePlatformMessage(
+                          QrCameraBridge.channel.name,
+                          data,
+                          (ByteData? reply) {
+                            replyCompleter.complete(
+                              reply == null
+                                  ? null
+                                  : codec.decodeEnvelope(reply),
+                            );
+                          },
+                        ),
+                  );
+                  final accepted = await replyCompleter.future;
+                  expect(accepted, isTrue);
+                }),
+              );
+              return true;
             });
 
         GuardianRecoverySheet.debugGuardianFilePickerOverride = () async =>

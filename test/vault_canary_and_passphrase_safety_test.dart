@@ -469,6 +469,36 @@ void main() {
         await tester.tap(find.byKey(AppKeys.connectionTabAdvanced));
         await tester.pumpAndSettleAsync();
 
+        expect(
+          tester
+              .widget<EditableText>(
+                find.descendant(
+                  of: find.byKey(AppKeys.inputTenant),
+                  matching: find.byType(EditableText),
+                ),
+              )
+              .controller
+              .text,
+          isEmpty,
+        );
+        expect(
+          tester
+              .widget<EditableText>(
+                find.descendant(
+                  of: find.byKey(AppKeys.inputBucket),
+                  matching: find.byType(EditableText),
+                ),
+              )
+              .controller
+              .text,
+          isEmpty,
+        );
+
+        await tester.enterText(find.byKey(AppKeys.inputTenant), 'test-tenant');
+        await tester.enterText(
+          find.byKey(AppKeys.inputBucket),
+          'ui-canary-vault',
+        );
         await tester.enterText(
           find.byKey(AppKeys.inputAccessKey),
           'AKIA_MOCK_TEST',

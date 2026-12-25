@@ -965,6 +965,27 @@ class _InitialProfileSealPromptBannerState
                 ],
               ),
               const SizedBox(height: 12),
+              Container(
+                key: AppKeys.bannerRecoveryKitPlaintextNotice,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: style.isDark
+                      ? const Color(0xFF1E293B)
+                      : const Color(0xFFFFFFFF),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: warnBorder),
+                ),
+                child: Text(
+                  l10n.recoveryKitPlaintextKeyNotice,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: warnFg,
+                    fontFamily: style.fontFamily,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
               _buildPassphraseInput(
                 context: context,
                 style: style,
@@ -1075,6 +1096,740 @@ class _InitialProfileSealPromptBannerState
   }
 }
 
+/// Adaptive tri-shell inline Vault Passphrase Setup / Unlock card shown on the
+/// Sign-In tab immediately after importing connection-only (`m: conn`) details
+/// via QR scan, pasted setup token, file import, or direct pairing.
+class ConnVaultPassphraseSetupCard extends StatefulWidget {
+  final S3NomiSession session;
+  final String bucket;
+  final String endpoint;
+  final VaultUnlockPosture unlockPosture;
+  final bool allowLowEntropyTabletPin;
+  final bool saveProfile;
+  final bool isProbing;
+  final BucketVaultStatus? probeStatus;
+  final bool probeFailed;
+  final bool isBusy;
+  final ValueChanged<bool> onAllowLowEntropyTabletPinChanged;
+  final ValueChanged<bool>? onSaveProfileChanged;
+  final Future<bool> Function(String passphrase, String confirmPassphrase)
+  onSubmit;
+  final VoidCallback onCancel;
+
+  const ConnVaultPassphraseSetupCard({
+    super.key,
+    required this.session,
+    required this.bucket,
+    required this.endpoint,
+    required this.unlockPosture,
+    required this.allowLowEntropyTabletPin,
+    this.saveProfile = true,
+    required this.isProbing,
+    required this.probeStatus,
+    required this.probeFailed,
+    required this.isBusy,
+    required this.onAllowLowEntropyTabletPinChanged,
+    this.onSaveProfileChanged,
+    required this.onSubmit,
+    required this.onCancel,
+  });
+
+  @override
+  State<ConnVaultPassphraseSetupCard> createState() =>
+      _ConnVaultPassphraseSetupCardState();
+}
+
+class _ConnVaultPassphraseSetupCardState
+    extends State<ConnVaultPassphraseSetupCard> {
+  final TextEditingController _passCtrl = TextEditingController();
+  final TextEditingController _confirmCtrl = TextEditingController();
+  bool _obscurePass = true;
+  bool _obscureConfirm = true;
+
+  @override
+  void dispose() {
+    _passCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleSubmit() async {
+    if (widget.isBusy) return;
+    final ok = await widget.onSubmit(_passCtrl.text, _confirmCtrl.text);
+    if (ok && mounted) {
+      _passCtrl.clear();
+      _confirmCtrl.clear();
+    }
+  }
+
+  Future<void> _confirmAndSwitchToEphemeralMode() async {
+    if (widget.isBusy || !mounted) return;
+    final style = context.adaptiveStyleFor(session: widget.session);
+    final useFluent =
+        style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
+    final isDark = style.isDark;
+    final titleFg = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final bodyFg = isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B);
+    const warnBg = Color(0xFF78350F);
+    const warnFg = Colors.white;
+    final l10n = context.l10n;
+
+    bool? confirmed;
+    if (style.isCupertino) {
+      confirmed = await cupertino.showCupertinoDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => cupertino.CupertinoTheme(
+          data: cupertino.CupertinoThemeData(
+            brightness: isDark ? Brightness.dark : Brightness.light,
+          ),
+          child: cupertino.CupertinoAlertDialog(
+            key: AppKeys.dialogConfirmConnEphemeralMode,
+            title: Text(
+              l10n.connEphemeralWarnDialogTitle,
+              style: TextStyle(fontFamily: style.fontFamily),
+            ),
+            content: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: SingleChildScrollView(
+                child: Text(
+                  l10n.connEphemeralWarnDialogBody,
+                  softWrap: true,
+                  style: TextStyle(fontFamily: style.fontFamily),
+                ),
+              ),
+            ),
+            actions: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: cupertino.CupertinoDialogAction(
+                  key: AppKeys.btnCancelConnEphemeralMode,
+                  isDefaultAction: true,
+                  textStyle: TextStyle(
+                    color: isDark
+                        ? const Color(0xFFBAE6FD)
+                        : const Color(0xFF0C4A6E),
+                    fontWeight: FontWeight.w600,
+                    fontFamily: style.fontFamily,
+                  ),
+                  onPressed: () => Navigator.of(dialogCtx).pop(false),
+                  child: Text(l10n.connEphemeralWarnCancelButton),
+                ),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: cupertino.CupertinoDialogAction(
+                  key: AppKeys.btnConfirmConnEphemeralMode,
+                  isDestructiveAction: true,
+                  textStyle: TextStyle(
+                    color: isDark
+                        ? const Color(0xFFFDE68A)
+                        : const Color(0xFF78350F),
+                    fontWeight: FontWeight.w700,
+                    fontFamily: style.fontFamily,
+                  ),
+                  onPressed: () => Navigator.of(dialogCtx).pop(true),
+                  child: Text(l10n.connEphemeralWarnConfirmButton),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else if (useFluent) {
+      confirmed = await fluent.showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => fluent.ContentDialog(
+          key: AppKeys.dialogConfirmConnEphemeralMode,
+          constraints: const BoxConstraints(maxWidth: 440, maxHeight: 760),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  l10n.connEphemeralWarnDialogTitle,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontSize: 18,
+                    color: titleFg,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: style.fontFamily,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  l10n.connEphemeralWarnDialogBody,
+                  softWrap: true,
+                  style: TextStyle(color: bodyFg, fontFamily: style.fontFamily),
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      child: fluent.Button(
+                        key: AppKeys.btnCancelConnEphemeralMode,
+                        onPressed: () => Navigator.of(dialogCtx).pop(false),
+                        child: Text(
+                          l10n.connEphemeralWarnCancelButton,
+                          softWrap: true,
+                        ),
+                      ),
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      child: fluent.FilledButton(
+                        key: AppKeys.btnConfirmConnEphemeralMode,
+                        style: const fluent.ButtonStyle(
+                          backgroundColor: fluent.WidgetStatePropertyAll(
+                            warnBg,
+                          ),
+                          foregroundColor: fluent.WidgetStatePropertyAll(
+                            warnFg,
+                          ),
+                        ),
+                        onPressed: () => Navigator.of(dialogCtx).pop(true),
+                        child: Text(
+                          l10n.connEphemeralWarnConfirmButton,
+                          softWrap: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          key: AppKeys.dialogConfirmConnEphemeralMode,
+          scrollable: true,
+          actionsOverflowButtonSpacing: 8,
+          title: Text(
+            l10n.connEphemeralWarnDialogTitle,
+            softWrap: true,
+            style: TextStyle(color: titleFg, fontWeight: FontWeight.w700),
+          ),
+          content: Text(
+            l10n.connEphemeralWarnDialogBody,
+            softWrap: true,
+            style: TextStyle(color: bodyFg),
+          ),
+          actions: [
+            TextButton(
+              key: AppKeys.btnCancelConnEphemeralMode,
+              style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: Text(l10n.connEphemeralWarnCancelButton),
+            ),
+            FilledButton(
+              key: AppKeys.btnConfirmConnEphemeralMode,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                backgroundColor: warnBg,
+                foregroundColor: warnFg,
+              ),
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: Text(l10n.connEphemeralWarnConfirmButton),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (confirmed == true && mounted) {
+      widget.onSaveProfileChanged?.call(false);
+    }
+  }
+
+  Widget _buildSpinner(AdaptiveShellStyle style, bool useFluent, Color color) {
+    if (style.isCupertino) {
+      return cupertino.CupertinoActivityIndicator(color: color);
+    }
+    if (useFluent) {
+      return const SizedBox(
+        width: 18,
+        height: 18,
+        child: fluent.ProgressRing(strokeWidth: 2),
+      );
+    }
+    return SizedBox(
+      width: 18,
+      height: 18,
+      child: CircularProgressIndicator(strokeWidth: 2, color: color),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final style = context.adaptiveStyleFor(session: widget.session);
+    final useFluent =
+        style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
+    final isDark = style.isDark;
+    final isNewVault =
+        widget.probeStatus == BucketVaultStatus.uninitializedEmptyVault;
+    final titleColor = isDark
+        ? const Color(0xFFF8FAFC)
+        : const Color(0xFF0F172A);
+    final bodyColor = isDark
+        ? const Color(0xFFE2E8F0)
+        : const Color(0xFF1E293B);
+    final cardBg = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final accentBorder = isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0369A1);
+    final warnBg = isDark ? const Color(0xFF2B210B) : const Color(0xFFFFFBEB);
+    final warnFg = isDark ? const Color(0xFFFDE68A) : const Color(0xFF78350F);
+    final warnBorder = isDark
+        ? const Color(0xFFFBBF24)
+        : const Color(0xFFB45309);
+    final shieldIcon = style.isCupertino
+        ? cupertino.CupertinoIcons.lock_shield
+        : (useFluent ? fluent.FluentIcons.lock : Icons.lock_outline);
+    final bucketLabel = widget.bucket.trim().isNotEmpty
+        ? widget.bucket.trim()
+        : l10n.defaultVaultLabel;
+    final endpointLabel = widget.endpoint.trim();
+
+    return SecretScreenProtectionScope(
+      enabled: !_obscurePass || (isNewVault && !_obscureConfirm),
+      child: buildAdaptivePostureCard(
+        context: context,
+        style: style,
+        useFluent: useFluent,
+        cardKey: AppKeys.cardConnVaultPassphraseSetup,
+        padding: const EdgeInsets.all(16),
+        backgroundColor: cardBg,
+        borderColor: accentBorder,
+        borderWidth: 1.5,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(shieldIcon, color: accentBorder, size: 22),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    liveRegion: true,
+                    child: Text(
+                      isNewVault
+                          ? l10n.connVaultPassphraseSetupNewTitle
+                          : l10n.connVaultPassphraseSetupTitle,
+                      softWrap: true,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: titleColor,
+                        fontFamily: style.fontFamily,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              isNewVault
+                  ? l10n.connVaultPassphraseSetupNewBody(
+                      bucketLabel,
+                      endpointLabel,
+                    )
+                  : l10n.connVaultPassphraseSetupBody(
+                      bucketLabel,
+                      endpointLabel,
+                    ),
+              softWrap: true,
+              style: TextStyle(
+                fontSize: 13,
+                color: bodyColor,
+                fontFamily: style.fontFamily,
+              ),
+            ),
+            if (widget.isProbing) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  _buildSpinner(style, useFluent, accentBorder),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      l10n.connVaultPassphraseProbingLabel,
+                      softWrap: true,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: bodyColor,
+                        fontFamily: style.fontFamily,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (widget.probeFailed && !widget.isProbing) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: warnBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: warnBorder),
+                ),
+                child: Text(
+                  l10n.connVaultPassphraseProbeOfflineNotice,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: warnFg,
+                    fontFamily: style.fontFamily,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            buildAdaptivePostureTextField(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              fieldKey: AppKeys.inputConnVaultPassphrase,
+              controller: _passCtrl,
+              enabled: !widget.isBusy,
+              obscureText: _obscurePass,
+              labelText: l10n.masterPassphraseLabel,
+              hintText: l10n.masterPassphraseHelper,
+              materialIcon: Icons.password_outlined,
+              toggleKey: AppKeys.btnToggleConnVaultPassphraseVisibility,
+              onToggleVisibility: () =>
+                  setState(() => _obscurePass = !_obscurePass),
+              toggleTooltip: _obscurePass
+                  ? l10n.showPassphraseTooltip
+                  : l10n.hidePassphraseTooltip,
+            ),
+            if (isNewVault) ...[
+              const SizedBox(height: 12),
+              buildAdaptivePostureTextField(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                fieldKey: AppKeys.inputConnVaultConfirmPassphrase,
+                controller: _confirmCtrl,
+                enabled: !widget.isBusy,
+                obscureText: _obscureConfirm,
+                labelText: l10n.confirmMasterPassphraseLabel,
+                hintText: l10n.confirmMasterPassphraseHelper,
+                materialIcon: Icons.verified_user_outlined,
+                toggleKey:
+                    AppKeys.btnToggleConnVaultConfirmPassphraseVisibility,
+                onToggleVisibility: () =>
+                    setState(() => _obscureConfirm = !_obscureConfirm),
+                toggleTooltip: _obscureConfirm
+                    ? l10n.showPassphraseTooltip
+                    : l10n.hidePassphraseTooltip,
+              ),
+            ],
+            const SizedBox(height: 10),
+            Builder(
+              builder: (context) {
+                final trackBg = isDark
+                    ? const Color(0xFF1E293B)
+                    : const Color(0xFFF1F5F9);
+                final trackBorder = isDark
+                    ? const Color(0xFF475569)
+                    : const Color(0xFF94A3B8);
+                final unselectedFg = isDark
+                    ? const Color(0xFFE2E8F0)
+                    : const Color(0xFF0F172A);
+                final saveSelectedBg = isDark
+                    ? const Color(0xFF7DD3FC)
+                    : const Color(0xFF0C4A6E);
+                final saveSelectedFg = isDark
+                    ? const Color(0xFF082F49)
+                    : Colors.white;
+                final ephSelectedBg = isDark
+                    ? const Color(0xFFFDE68A)
+                    : const Color(0xFF78350F);
+                final ephSelectedFg = isDark
+                    ? const Color(0xFF451A03)
+                    : Colors.white;
+
+                void handleSelectSaveProfile(bool targetSave) {
+                  if (widget.isBusy || targetSave == widget.saveProfile) return;
+                  if (!targetSave) {
+                    unawaited(_confirmAndSwitchToEphemeralMode());
+                  } else {
+                    widget.onSaveProfileChanged?.call(true);
+                  }
+                }
+
+                Widget buildSegment({
+                  required String label,
+                  required bool selected,
+                  required Color selectedBg,
+                  required Color selectedFg,
+                  required VoidCallback onTap,
+                }) {
+                  return Expanded(
+                    child: Semantics(
+                      button: true,
+                      selected: selected,
+                      enabled: !widget.isBusy,
+                      child: Material(
+                        color: selected ? selectedBg : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: widget.isBusy ? null : onTap,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 48),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 8,
+                              ),
+                              child: Center(
+                                child: Text(
+                                  label,
+                                  textAlign: TextAlign.center,
+                                  softWrap: true,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w600,
+                                    color: selected ? selectedFg : unselectedFg,
+                                    fontFamily: style.fontFamily,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }
+
+                final thumbColor = widget.saveProfile
+                    ? saveSelectedBg
+                    : ephSelectedBg;
+                final toggleCenter = Semantics(
+                  toggled: widget.saveProfile,
+                  enabled: !widget.isBusy,
+                  label: l10n.connSaveProfileSwitchTitle,
+                  value: widget.saveProfile
+                      ? l10n.connSaveProfileSwitchTitle
+                      : l10n.vaultPostureEphemeralTitle,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: AppKeys.switchConnVaultSaveProfile,
+                      borderRadius: BorderRadius.circular(24),
+                      onTap: widget.isBusy
+                          ? null
+                          : () => handleSelectSaveProfile(!widget.saveProfile),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        child: Center(
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            width: 44,
+                            height: 24,
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF0F172A)
+                                  : const Color(0xFFE2E8F0),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: trackBorder),
+                            ),
+                            child: AnimatedAlign(
+                              duration: const Duration(milliseconds: 160),
+                              alignment: widget.saveProfile
+                                  ? AlignmentDirectional.centerStart
+                                  : AlignmentDirectional.centerEnd,
+                              child: Container(
+                                width: 16,
+                                height: 16,
+                                decoration: BoxDecoration(
+                                  color: thumbColor,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+
+                return Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: trackBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: trackBorder),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      buildSegment(
+                        label: l10n.connSaveProfileSwitchTitle,
+                        selected: widget.saveProfile,
+                        selectedBg: saveSelectedBg,
+                        selectedFg: saveSelectedFg,
+                        onTap: () => handleSelectSaveProfile(true),
+                      ),
+                      const SizedBox(width: 2),
+                      toggleCenter,
+                      const SizedBox(width: 2),
+                      buildSegment(
+                        label: l10n.vaultPostureEphemeralTitle,
+                        selected: !widget.saveProfile,
+                        selectedBg: ephSelectedBg,
+                        selectedFg: ephSelectedFg,
+                        onTap: () => handleSelectSaveProfile(false),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 4),
+            Text(
+              widget.saveProfile
+                  ? l10n.connSaveProfileSwitchSubtitle
+                  : l10n.connEphemeralModeActiveSubtitle,
+              softWrap: true,
+              style: TextStyle(
+                fontSize: 12,
+                color: bodyColor,
+                fontFamily: style.fontFamily,
+              ),
+            ),
+            if (widget.saveProfile &&
+                AppPersistenceService.instance.isWebEnvironment) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: AppKeys.bannerWebSealedProfileDisclosure,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: warnBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: warnBorder),
+                ),
+                child: Text(
+                  l10n.webSealedProfileOptInDisclosure,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: warnFg,
+                    fontFamily: style.fontFamily,
+                  ),
+                ),
+              ),
+            ],
+            if (widget.saveProfile) ...[
+              const SizedBox(height: 8),
+              buildAdaptivePostureSwitchRow(
+                context: context,
+                style: style,
+                useFluent: useFluent,
+                switchKey: AppKeys.switchConnVaultLowEntropyPin,
+                title: l10n.allowLowEntropyTabletPinSwitchLabel,
+                value: widget.allowLowEntropyTabletPin,
+                onChanged: widget.isBusy
+                    ? null
+                    : widget.onAllowLowEntropyTabletPinChanged,
+              ),
+              if (widget.allowLowEntropyTabletPin) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: warnBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: warnBorder),
+                  ),
+                  child: Text(
+                    l10n.lowEntropyTabletPinWarning,
+                    softWrap: true,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: warnFg,
+                      fontFamily: style.fontFamily,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+            const SizedBox(height: 14),
+            buildAdaptivePostureButton(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              buttonKey: AppKeys.btnSubmitConnVaultPassphrase,
+              label: isNewVault
+                  ? l10n.connVaultInitializeSubmitButton
+                  : l10n.connVaultUnlockSubmitButton,
+              materialIcon: isNewVault
+                  ? Icons.verified_user_outlined
+                  : Icons.lock_open_outlined,
+              cupertinoIcon: isNewVault
+                  ? cupertino.CupertinoIcons.checkmark_shield
+                  : cupertino.CupertinoIcons.lock_open,
+              fluentIcon: isNewVault
+                  ? fluent.FluentIcons.shield
+                  : fluent.FluentIcons.unlock,
+              onPressed: widget.isBusy
+                  ? null
+                  : () => unawaited(_handleSubmit()),
+              primary: true,
+              fullWidth: true,
+            ),
+            const SizedBox(height: 8),
+            buildAdaptivePostureButton(
+              context: context,
+              style: style,
+              useFluent: useFluent,
+              buttonKey: AppKeys.btnCancelConnVaultPassphrase,
+              label: l10n.connVaultCancelButton,
+              materialIcon: Icons.arrow_back_outlined,
+              cupertinoIcon: cupertino.CupertinoIcons.back,
+              fluentIcon: fluent.FluentIcons.cancel,
+              onPressed: widget.isBusy ? null : widget.onCancel,
+              primary: false,
+              fullWidth: true,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Primary 3-way Keyless Onboarding & Key Rotation hero card for `ConnectionView` (`33.2.2`).
 class KeylessOnboardingCard extends StatefulWidget {
   @visibleForTesting
@@ -1103,11 +1858,16 @@ class KeylessOnboardingCard extends StatefulWidget {
   final Future<void> Function(String text)? clipboardWriteOverride;
   final Future<void> Function(String rawQrInput) onImportClaimQr;
   final Future<void> Function(QrLumaFrame frame)? onImportClaimQrLumaFrame;
+  final Future<bool> Function(
+    QrLumaFrame frame, {
+    bool Function()? isCancelled,
+  })?
+  onTryImportClaimQrLumaFrame;
   final Future<void> Function(String kitPath) onImportKitPath;
   final Future<void> Function(Uint8List kitBytes) onImportKitBytes;
   final Future<void> Function(Uint8List tokenBytes)? onPasteSetupTokenBytes;
   final Future<void> Function(Uint8List claimBytes)? onImportGuardianClaimBytes;
-  final Future<void> Function(String bip39Phrase) onUnlockWithBip39;
+  final Future<void> Function(String bip39Phrase)? onUnlockWithBip39;
   final Future<void> Function(String siteOrigin) onStartPairingSession;
   final Future<void> Function() onPollPairingNow;
   final VoidCallback onCancelPairingSession;
@@ -1147,11 +1907,12 @@ class KeylessOnboardingCard extends StatefulWidget {
     this.clipboardWriteOverride,
     required this.onImportClaimQr,
     this.onImportClaimQrLumaFrame,
+    this.onTryImportClaimQrLumaFrame,
     required this.onImportKitPath,
     required this.onImportKitBytes,
     this.onPasteSetupTokenBytes,
     this.onImportGuardianClaimBytes,
-    required this.onUnlockWithBip39,
+    this.onUnlockWithBip39,
     required this.onStartPairingSession,
     required this.onPollPairingNow,
     required this.onCancelPairingSession,
@@ -1173,7 +1934,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
   bool _hasQrPayloadText = false;
   final TextEditingController _qrPayloadCtrl = TextEditingController();
   final TextEditingController _kitTokenCtrl = TextEditingController();
-  final TextEditingController _bip39Ctrl = TextEditingController();
   final TextEditingController _relayOriginCtrl = TextEditingController(
     text: _defaultPairingSiteOrigin,
   );
@@ -1230,7 +1990,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     _qrPayloadCtrl.removeListener(_onQrPayloadChanged);
     _qrPayloadCtrl.dispose();
     _kitTokenCtrl.dispose();
-    _bip39Ctrl.dispose();
     _relayOriginCtrl.dispose();
     super.dispose();
   }
@@ -1380,19 +2139,39 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
 
   Future<void> _handleScanQrCamera() async {
     if (widget.isBusy || widget.session.isDisposed) return;
-    final handler = widget.onImportClaimQrLumaFrame;
-    if (handler == null) return;
-    QrLumaFrame? frame;
+    final tryHandler = widget.onTryImportClaimQrLumaFrame;
+    final legacyHandler = widget.onImportClaimQrLumaFrame;
+    if (tryHandler == null && legacyHandler == null) return;
+    final viewfinderLabels = QrScannerViewfinderLabels.fromL10n(context.l10n);
+    final cancelToken = QrScanCancellationToken();
+    var errorHandledInsideFrame = false;
     try {
-      frame = await QrCameraBridge.captureQrLumaFrame();
-      if (frame == null || !mounted) return;
-      await handler(frame);
-      if (mounted &&
-          !widget.session.isDisposed &&
-          widget.session.hasVaultKey()) {
+      final scanned = await QrCameraBridge.scanQrWithLiveViewfinder(
+        labels: viewfinderLabels,
+        cancelToken: cancelToken,
+        onFrame: (frame) async {
+          if (tryHandler != null) {
+            try {
+              return await tryHandler(
+                frame,
+                isCancelled: () => cancelToken.isCancelled,
+              );
+            } catch (_) {
+              errorHandledInsideFrame = true;
+              rethrow;
+            }
+          }
+          await legacyHandler!(frame);
+          return true;
+        },
+      );
+      if (scanned && mounted && !cancelToken.isCancelled) {
         _qrPayloadCtrl.clear();
       }
     } on QrCameraException catch (e, st) {
+      if (e.kind == QrCameraFailureKind.cancelled) {
+        return;
+      }
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
         source: 'qr_camera',
@@ -1410,16 +2189,16 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
         widget.onLocalError(msg);
       }
     } catch (e, st) {
-      AppDiagnosticLogger.instance.recordOperationalError(
-        e,
-        source: 'qr_camera',
-        stackTrace: st,
-      );
-      if (mounted) {
-        widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
+      if (!errorHandledInsideFrame) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'qr_camera',
+          stackTrace: st,
+        );
+        if (mounted) {
+          widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
+        }
       }
-    } finally {
-      frame?.scrub();
     }
   }
 
@@ -1670,15 +2449,6 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
       }
     } finally {
       picked?.scrubSensitiveMemoryAndTempFile();
-    }
-  }
-
-  Future<void> _handleUnlockBip39() async {
-    if (widget.isBusy || widget.session.isDisposed) return;
-    final phrase = _bip39Ctrl.text.trim();
-    await widget.onUnlockWithBip39(phrase);
-    if (mounted && !widget.session.isDisposed && widget.session.hasVaultKey()) {
-      _bip39Ctrl.clear();
     }
   }
 
@@ -1985,7 +2755,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           useFluent: useFluent,
           controller: _kitTokenCtrl,
           labelText: l10n.importColdRecoveryKitButton,
-          hintText: 's3nomi-kit-v1:... / .s3nomi-kit',
+          hintText: l10n.onboardingTokenInputHint,
           materialIcon: Icons.key_outlined,
           labelColor: labelColor,
           minLines: 1,
@@ -2020,30 +2790,26 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           ),
         ],
         const SizedBox(height: 12),
-        _buildUnkeyedTextField(
-          context: context,
-          style: style,
-          useFluent: useFluent,
-          controller: _bip39Ctrl,
-          labelText: l10n.bip39RecoveryPhraseLabel,
-          hintText: l10n.bip39RecoveryPhraseHint,
-          materialIcon: Icons.format_list_numbered_outlined,
-          labelColor: labelColor,
-          minLines: 2,
-          maxLines: 3,
-        ),
-        const SizedBox(height: 8),
-        _buildUnkeyedActionButton(
-          context: context,
-          style: style,
-          useFluent: useFluent,
-          label: l10n.offlineRecoveryMethodBip39,
-          materialIcon: Icons.lock_open_outlined,
-          cupertinoIcon: cupertino.CupertinoIcons.lock_open,
-          fluentIcon: fluent.FluentIcons.unlock,
-          onPressed: widget.isBusy
-              ? null
-              : () => unawaited(_handleUnlockBip39()),
+        Container(
+          key: AppKeys.bannerRecoveryKitPlaintextNotice,
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF2B210B) : const Color(0xFFFFFBEB),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
+            ),
+          ),
+          child: Text(
+            l10n.recoveryKitPlaintextKeyNotice,
+            softWrap: true,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: isDark ? const Color(0xFFFDE68A) : const Color(0xFF78350F),
+              fontFamily: style.fontFamily,
+            ),
+          ),
         ),
       ],
     );

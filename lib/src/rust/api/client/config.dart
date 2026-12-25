@@ -814,6 +814,7 @@ class UnlockedProfileSummary {
   final KeylessPathMode pathMode;
   final VaultUnlockPosture posture;
   final bool requiresRecoveryKitBackup;
+  final bool requiresVaultPassphrase;
   final String vaultFingerprint;
   final bool upgradedSecurityEpoch;
   final bool lowEntropyPinWarning;
@@ -826,6 +827,7 @@ class UnlockedProfileSummary {
     required this.pathMode,
     required this.posture,
     required this.requiresRecoveryKitBackup,
+    required this.requiresVaultPassphrase,
     required this.vaultFingerprint,
     required this.upgradedSecurityEpoch,
     required this.lowEntropyPinWarning,
@@ -843,6 +845,7 @@ class UnlockedProfileSummary {
       pathMode.hashCode ^
       posture.hashCode ^
       requiresRecoveryKitBackup.hashCode ^
+      requiresVaultPassphrase.hashCode ^
       vaultFingerprint.hashCode ^
       upgradedSecurityEpoch.hashCode ^
       lowEntropyPinWarning.hashCode;
@@ -859,6 +862,7 @@ class UnlockedProfileSummary {
           pathMode == other.pathMode &&
           posture == other.posture &&
           requiresRecoveryKitBackup == other.requiresRecoveryKitBackup &&
+          requiresVaultPassphrase == other.requiresVaultPassphrase &&
           vaultFingerprint == other.vaultFingerprint &&
           upgradedSecurityEpoch == other.upgradedSecurityEpoch &&
           lowEntropyPinWarning == other.lowEntropyPinWarning;

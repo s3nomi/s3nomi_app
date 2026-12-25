@@ -3642,6 +3642,128 @@ fn ensure_secure_private_parent_dir(parent: &std::path::Path) -> Result<(), S3no
     Ok(())
 }
 
+#[cfg(unix)]
+const LINUX_MSDOS_SUPER_MAGIC: i64 = 0x4d44;
+#[cfg(unix)]
+const LINUX_EXFAT_SUPER_MAGIC: i64 = 0x2011_bab0;
+#[cfg(unix)]
+const LINUX_NTFS_SB_MAGIC: i64 = 0x5346_544e;
+#[cfg(unix)]
+const LINUX_NTFS3_SUPER_MAGIC: i64 = 0x7366_746e;
+#[cfg(unix)]
+const LINUX_FUSE_SUPER_MAGIC: i64 = 0x6573_5546;
+
+#[cfg(unix)]
+fn is_unix_non_acl_chmod_errno(raw_errno: Option<i32>) -> bool {
+    raw_errno == Some(libc::EPERM)
+        || raw_errno == Some(libc::EOPNOTSUPP)
+        || raw_errno == Some(libc::ENOTSUP)
+        || raw_errno == Some(libc::ENOSYS)
+}
+
+#[cfg(unix)]
+fn is_unix_non_acl_removable_fs_chmod_error(
+    raw_errno: Option<i32>,
+    file_uid: u32,
+    effective_uid: u32,
+    statfs_f_type: Option<i64>,
+) -> bool {
+    if file_uid != effective_uid || !is_unix_non_acl_chmod_errno(raw_errno) {
+        return false;
+    }
+    matches!(
+        statfs_f_type,
+        Some(
+            LINUX_MSDOS_SUPER_MAGIC
+                | LINUX_EXFAT_SUPER_MAGIC
+                | LINUX_NTFS_SB_MAGIC
+                | LINUX_NTFS3_SUPER_MAGIC
+                | LINUX_FUSE_SUPER_MAGIC
+        )
+    )
+}
+
+#[cfg(any(test, target_os = "macos", target_os = "ios"))]
+fn is_macos_non_acl_fs_type_name(fstypename: &[u8]) -> bool {
+    let trimmed = fstypename.split(|&b| b == 0).next().unwrap_or(fstypename);
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.eq_ignore_ascii_case(b"msdos")
+        || trimmed.eq_ignore_ascii_case(b"exfat")
+        || trimmed.eq_ignore_ascii_case(b"ntfs")
+        || trimmed.eq_ignore_ascii_case(b"macfuse")
+        || trimmed.eq_ignore_ascii_case(b"osxfuse")
+        || trimmed.eq_ignore_ascii_case(b"fusefs")
+        || trimmed.eq_ignore_ascii_case(b"fuse-t")
+        || trimmed.eq_ignore_ascii_case(b"ntfs-3g")
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"macfuse_"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"osxfuse_"))
+        || trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"fusefs_"))
+}
+
+#[cfg(unix)]
+fn fd_is_non_acl_removable_volume_for_chmod_error(
+    fd: &std::fs::File,
+    fd_meta: &std::fs::Metadata,
+    err: &std::io::Error,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+
+    let raw_errno = err.raw_os_error();
+    let file_uid = fd_meta.uid();
+    // SAFETY: `geteuid()` takes no pointers and cannot fail.
+    let effective_uid = unsafe { libc::geteuid() };
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: `statfs` is plain-old-data and `fd` is a valid open descriptor.
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        let statfs_f_type = if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut st) } == 0 {
+            #[allow(clippy::unnecessary_cast)]
+            Some(st.f_type as i64)
+        } else {
+            None
+        };
+        is_unix_non_acl_removable_fs_chmod_error(raw_errno, file_uid, effective_uid, statfs_f_type)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        if file_uid != effective_uid || !is_unix_non_acl_chmod_errno(raw_errno) {
+            return false;
+        }
+        // SAFETY: `statfs` is plain-old-data and `fd` is a valid open descriptor.
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut st) } != 0 {
+            return false;
+        }
+        // SAFETY: `f_fstypename` is a fixed-size C char array inside `st`.
+        let name_bytes: &[u8] = unsafe {
+            std::slice::from_raw_parts(st.f_fstypename.as_ptr().cast::<u8>(), st.f_fstypename.len())
+        };
+        is_macos_non_acl_fs_type_name(name_bytes)
+    }
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
+    {
+        let _ = fd;
+        is_unix_non_acl_removable_fs_chmod_error(raw_errno, file_uid, effective_uid, None)
+    }
+}
+
 /// Tightens an existing/committed private secret file (`0600` on Unix, Protected Owner-Only NTFS
 /// DACL + `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` on Windows, and Time Machine / iCloud backup
 /// exclusion `xattr` on Apple), failing closed on symlinks/reparse points or NTFS ACL failures
@@ -3665,16 +3787,21 @@ pub fn enforce_private_file_security_after_commit(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let (fd, _fd_meta) = open_nofollow_read_fd(path, &meta, &display_str, false)?;
-        fd.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| {
-                S3nomiError::filesystem_security(format!(
+        let (fd, fd_meta) = open_nofollow_read_fd(path, &meta, &display_str, false)?;
+        let disposition = match fd.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            Ok(()) => PrivateAclDisposition::Enforced,
+            Err(e) if fd_is_non_acl_removable_volume_for_chmod_error(&fd, &fd_meta, &e) => {
+                PrivateAclDisposition::NonPersistentAclVolume
+            }
+            Err(e) => {
+                return Err(S3nomiError::filesystem_security(format!(
                     "Failed enforcing 0600 permissions on private file '{display_str}': {e}"
-                ))
-            })?;
+                )));
+            }
+        };
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         apply_apple_backup_exclusion_xattr_to_fd(&fd);
-        Ok(PrivateAclDisposition::Enforced)
+        Ok(disposition)
     }
 
     #[cfg(windows)]
@@ -5365,6 +5492,112 @@ mod tests {
 
         let _ = std::fs::remove_dir(&junction_dir);
         let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_acl_removable_fs_chmod_classifier_tolerates_only_owned_removable_volumes() {
+        for fs_magic in [
+            0x4d44i64,   // MSDOS_SUPER_MAGIC (vfat / FAT32)
+            0x2011_bab0, // EXFAT_SUPER_MAGIC
+            0x5346_544e, // NTFS_SB_MAGIC
+            0x7366_746e, // NTFS3_SUPER_MAGIC
+            0x6573_5546, // FUSE_SUPER_MAGIC
+        ] {
+            for errno in [libc::EPERM, libc::EOPNOTSUPP, libc::ENOTSUP, libc::ENOSYS] {
+                assert!(
+                    is_unix_non_acl_removable_fs_chmod_error(
+                        Some(errno),
+                        1000,
+                        1000,
+                        Some(fs_magic)
+                    ),
+                    "expected removable fs 0x{fs_magic:x} with errno {errno} to be tolerated"
+                );
+            }
+            // Foreign UID must always fail closed.
+            assert!(!is_unix_non_acl_removable_fs_chmod_error(
+                Some(libc::EPERM),
+                0,
+                1000,
+                Some(fs_magic)
+            ));
+            // Non-ACL errno (e.g. EACCES, EROFS, EIO) must always fail closed.
+            for bad_errno in [libc::EACCES, libc::EROFS, libc::EIO, libc::EBADF] {
+                assert!(!is_unix_non_acl_removable_fs_chmod_error(
+                    Some(bad_errno),
+                    1000,
+                    1000,
+                    Some(fs_magic)
+                ));
+            }
+            assert!(!is_unix_non_acl_removable_fs_chmod_error(
+                None,
+                1000,
+                1000,
+                Some(fs_magic)
+            ));
+        }
+
+        // Real POSIX filesystems and FUSE_CTL / unknown statfs must always fail closed.
+        for posix_or_ctl_magic in [
+            0xef53i64,   // ext4
+            0x0102_1994, // tmpfs
+            0x5846_5342, // xfs
+            0x9123_683e, // btrfs
+            0x2fc1_2fc1, // zfs
+            0x6573_5543, // FUSE_CTL (must NOT be treated as removable volume)
+        ] {
+            assert!(!is_unix_non_acl_removable_fs_chmod_error(
+                Some(libc::EPERM),
+                1000,
+                1000,
+                Some(posix_or_ctl_magic)
+            ));
+        }
+        assert!(!is_unix_non_acl_removable_fs_chmod_error(
+            Some(libc::EPERM),
+            1000,
+            1000,
+            None
+        ));
+
+        // macOS fstypename matcher checks (including macFUSE / OSXFUSE / fusefs / fuse-t / ntfs-3g).
+        for accepted in [
+            b"msdos\0\0\0".as_slice(),
+            b"exfat\0".as_slice(),
+            b"NTFS\0".as_slice(),
+            b"macfuse\0".as_slice(),
+            b"osxfuse\0".as_slice(),
+            b"fusefs\0".as_slice(),
+            b"fuse-t\0".as_slice(),
+            b"ntfs-3g\0".as_slice(),
+            b"macfuse_exfat\0".as_slice(),
+            b"OSXFUSE_ntfs\0".as_slice(),
+            b"fusefs_ntfs\0".as_slice(),
+        ] {
+            assert!(
+                is_macos_non_acl_fs_type_name(accepted),
+                "expected macOS fs type {:?} to be accepted",
+                String::from_utf8_lossy(accepted)
+            );
+        }
+        for rejected in [
+            b"".as_slice(),
+            b"\0\0".as_slice(),
+            b"apfs\0".as_slice(),
+            b"hfs\0".as_slice(),
+            b"tmpfs\0".as_slice(),
+            b"devfs\0".as_slice(),
+            b"autofs\0".as_slice(),
+            b"macfuseevil\0".as_slice(),
+        ] {
+            assert!(
+                !is_macos_non_acl_fs_type_name(rejected),
+                "expected macOS fs type {:?} to be rejected",
+                String::from_utf8_lossy(rejected)
+            );
+        }
     }
 }
 

@@ -1394,3 +1394,79 @@ Future<ObjectMetadata> streamUploadSlicesOnWeb({
     upload.dispose();
   }
 }
+
+/// Prompts `window.showSaveFilePicker()` **before** running [produceBytes] so
+/// transient browser user activation is preserved across async S3 manifest
+/// listing/sealing (`34.4`).
+///
+/// - Returns `null` immediately on user cancellation without invoking
+///   [produceBytes] and without falling back to `<a download>`.
+/// - On write/close failure after a file handle was selected, aborts the
+///   writable stream and rethrows without falling back to host `Downloads/`.
+/// - Falls back to `triggerBrowserDownload` only when File System Access is
+///   unavailable or blocked by browser policy.
+Future<({String savedTarget, T meta})?> saveProducedBytesInteractiveOnWeb<T>({
+  required String suggestedFileName,
+  required Future<({Uint8List bytes, T meta})> Function() produceBytes,
+}) async {
+  final safeName = s3SanitizeBridgeFilename(suggestedFileName);
+  FileSystemFileHandle? picked;
+  if (canUseInteractiveFileSystemAccess(
+    jsShowSaveFilePickerProp,
+    hasDebugDownloadObserver: _debugWebDownloadObserver != null,
+  )) {
+    try {
+      picked = await jsShowSaveFilePicker(
+        SaveFilePickerOptions(suggestedName: safeName),
+      ).toDart;
+    } catch (pickerErr) {
+      final kind = classifyJsPickerException(pickerErr);
+      if (kind == WebPickerFailureKind.userCancelled) {
+        return null;
+      }
+      if (kind != WebPickerFailureKind.unsupportedOrBlocked) {
+        rethrow;
+      }
+      picked = null;
+    }
+  }
+
+  final produced = await produceBytes();
+  try {
+    if (picked != null) {
+      final writable = await picked.createWritable().toDart;
+      try {
+        final jsChunk = Uint8List.fromList(produced.bytes).toJS;
+        await writable.write(jsChunk).toDart;
+        await writable.close().toDart;
+        final pickedName = picked.name?.toDart;
+        final effective = (pickedName != null && pickedName.trim().isNotEmpty)
+            ? pickedName.trim()
+            : safeName;
+        _debugWebDownloadObserver?.onDownloadChunk?.call(
+          effective,
+          0,
+          produced.bytes,
+        );
+        _debugWebDownloadObserver?.onDownloadComplete?.call(
+          effective,
+          produced.bytes.length,
+          '',
+        );
+        return (savedTarget: effective, meta: produced.meta);
+      } catch (_) {
+        try {
+          await writable.abort().toDart;
+        } catch (_) {}
+        rethrow;
+      }
+    }
+
+    if (!triggerBrowserDownload(safeName, produced.bytes)) {
+      throw StateError('Browser download failed for $safeName');
+    }
+    return (savedTarget: 'Downloads/$safeName', meta: produced.meta);
+  } finally {
+    produced.bytes.fillRange(0, produced.bytes.length, 0);
+  }
+}

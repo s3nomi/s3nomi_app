@@ -2547,6 +2547,7 @@ async function browserSuiteB(s3Endpoint, contract) {
         pathMode: this.readI32(),
         posture: this.readI32(),
         requiresRecoveryKitBackup: this.readBool(),
+        requiresVaultPassphrase: this.readBool(),
         vaultFingerprint: this.readStr(),
         upgradedSecurityEpoch: this.readBool(),
         lowEntropyPinWarning: this.readBool(),
@@ -3271,6 +3272,7 @@ async function browserSuiteB(s3Endpoint, contract) {
           unlockedOk.accessKey !== goodCfg.accessKey ||
           unlockedOk.pathMode !== 0 ||
           unlockedOk.posture !== 1 ||
+          unlockedOk.requiresVaultPassphrase !== false ||
           unlockedOk.upgradedSecurityEpoch !== false ||
           !unlockedOk.vaultFingerprint
         ) {
