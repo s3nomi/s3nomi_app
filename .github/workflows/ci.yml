@@ -290,8 +290,10 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Fetch Flutter dependencies
-        run: flutter pub get
+      - name: Fetch Flutter dependencies & generate Android Gradle wrapper
+        run: |
+          flutter pub get
+          flutter build apk --debug --config-only
 
       - name: Write Android local.properties for Gradle unit tests
         shell: bash
@@ -304,6 +306,8 @@ jobs:
               echo "sdk.dir=${SDK_ROOT}"
             fi
           } > android/local.properties
+          chmod +x android/gradlew
+          test -x android/gradlew
 
       - name: Run Android Kotlin JVM unit tests
         shell: bash
@@ -1307,7 +1311,10 @@ jobs:
                       sys.exit(1)
                   steps = raw_steps
                   conclusion = matched[0].get("conclusion")
-                  if not steps and conclusion != "failure":
+                  outage_conclusions = {"failure", "timed_out"}
+                  if matrix_result == "abandoned":
+                      outage_conclusions.add("cancelled")
+                  if not steps and conclusion not in outage_conclusions:
                       print(
                           f"ERROR: Apple job '{expected_name}' finished with non-outage conclusion '{conclusion}' and 0 steps; failing closed.",
                           file=sys.stderr,
@@ -1393,7 +1400,7 @@ jobs:
           APPLE_WARNING_NOTES=""
           if [[ "${APPLE_RESULT}" == "success" ]]; then
             INCLUDE_MACOS=true
-          elif [[ "${APPLE_RESULT}" == "failure" && "${APPLE_MATRIX_RESULT}" == "failure" ]]; then
+          elif [[ "${APPLE_RESULT}" == "failure" && ( "${APPLE_MATRIX_RESULT}" == "failure" || "${APPLE_MATRIX_RESULT}" == "abandoned" ) ]]; then
             for apple_flag_name in APPLE_RUNNER_STARTED MACOS_STARTED MACOS_PASSED IOS_STARTED IOS_PASSED; do
               apple_flag_val="${!apple_flag_name:-}"
               if [[ "${apple_flag_val}" != "true" && "${apple_flag_val}" != "false" ]]; then

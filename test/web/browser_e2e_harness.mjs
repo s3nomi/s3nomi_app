@@ -46,7 +46,7 @@ const REQUIRED_CORS_EXPOSE_HEADERS =
   'x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, ' +
   'x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, ' +
   'x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, ' +
-  'x-s3nomi-pending-notices, x-s3nomi-maintenance, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens, x-s3nomi-shares-eligible, x-s3nomi-devnet';
+  'x-s3nomi-pending-notices, x-s3nomi-maintenance, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens, x-s3nomi-shares-eligible, x-s3nomi-datamap-encryption, x-s3nomi-devnet';
 
 const ALLOWED_CORS_HEADERS_LIST = [
   'authorization',
@@ -66,6 +66,7 @@ const ALLOWED_CORS_HEADERS_LIST = [
   'x-s3nomi-standalone',
   'x-s3nomi-versioning-mode',
   'x-s3nomi-share-revoke-token',
+  'x-s3nomi-datamap-pubkey',
   'x-amz-copy-source',
   'x-amz-metadata-directive',
   'x-amz-meta-standalone',
@@ -76,8 +77,8 @@ const ALLOWED_CORS_ALLOW_HEADERS =
   'Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, ' +
   'If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, ' +
   'x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-s3nomi-standalone, ' +
-  'x-s3nomi-versioning-mode, x-s3nomi-share-revoke-token, x-amz-copy-source, ' +
-  'x-amz-metadata-directive, x-amz-meta-standalone, amz-sdk-invocation-id';
+  'x-s3nomi-versioning-mode, x-s3nomi-share-revoke-token, x-s3nomi-datamap-pubkey, ' +
+  'x-amz-copy-source, x-amz-metadata-directive, x-amz-meta-standalone, amz-sdk-invocation-id';
 
 const STRICT_HARNESS_CSP =
   "default-src 'self'; " +
@@ -1435,6 +1436,12 @@ async function startCorsS3MockServer({ allowedOrigin }) {
       res.end(
         `<Error><Code>${authStatus}</Code><Message>SigV4 authentication failed</Message></Error>`,
       );
+      return;
+    }
+
+    if (parsedUrl.pathname.startsWith('/_s3nomi/datamap-key/')) {
+      res.writeHead(501, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ code: 'NotImplemented', error: 'Mock datamap-key endpoint unsupported' }));
       return;
     }
 
@@ -3691,7 +3698,7 @@ async function runSuiteB({ driver, originA, s3Mock, contract }) {
       req.end();
     });
   const allowedPreflight = await sendPreflight(
-    'amz-sdk-invocation-id, x-s3nomi-share-revoke-token, x-amz-copy-source, x-amz-metadata-directive, x-amz-meta-standalone',
+    'amz-sdk-invocation-id, x-s3nomi-share-revoke-token, x-s3nomi-datamap-pubkey, x-amz-copy-source, x-amz-metadata-directive, x-amz-meta-standalone',
   );
   assert.equal(
     allowedPreflight.status,
@@ -3707,7 +3714,7 @@ async function runSuiteB({ driver, originA, s3Mock, contract }) {
   assert.deepEqual(
     returnedAllowSet,
     ALLOWED_CORS_HEADER_SET,
-    'CORS preflight Access-Control-Allow-Headers must match exact 21-header allowlist',
+    'CORS preflight Access-Control-Allow-Headers must match exact 22-header allowlist',
   );
   assert.equal(
     returnedAllowSet.has('x-amz-meta-sync'),

@@ -246,16 +246,17 @@ fn remove_dir_all_no_follow_unix(dir: &std::path::Path) -> Result<(), S3nomiErro
     struct UnixRemoveFrame {
         dir_file: std::fs::File,
         name_c: CString,
-        dev: libc::dev_t,
-        ino: libc::ino_t,
-        pending_subdirs: Option<Vec<(CString, libc::dev_t, libc::ino_t)>>,
+        dev: u64,
+        ino: u64,
+        pending_subdirs: Option<Vec<(CString, u64, u64)>>,
     }
 
+    #[allow(clippy::unnecessary_cast)]
     let mut stack = vec![UnixRemoveFrame {
         dir_file: root_file,
         name_c: root_name_c,
-        dev: root_fstat.st_dev,
-        ino: root_fstat.st_ino,
+        dev: root_fstat.st_dev as u64,
+        ino: root_fstat.st_ino as u64,
         pending_subdirs: None,
     }];
 
@@ -268,7 +269,7 @@ fn remove_dir_all_no_follow_unix(dir: &std::path::Path) -> Result<(), S3nomiErro
                     dir.display()
                 ))
             })?;
-            let mut subdirs: Vec<(CString, libc::dev_t, libc::ino_t)> = Vec::new();
+            let mut subdirs: Vec<(CString, u64, u64)> = Vec::new();
             let mut leaf_entries: Vec<CString> = Vec::new();
 
             loop {
@@ -310,7 +311,8 @@ fn remove_dir_all_no_follow_unix(dir: &std::path::Path) -> Result<(), S3nomiErro
                     }
                 };
                 if stat_file_type_bits(&st) == STAT_IFDIR {
-                    subdirs.push((c_name, st.st_dev, st.st_ino));
+                    #[allow(clippy::unnecessary_cast)]
+                    subdirs.push((c_name, st.st_dev as u64, st.st_ino as u64));
                 } else {
                     leaf_entries.push(c_name);
                 }
@@ -344,9 +346,13 @@ fn remove_dir_all_no_follow_unix(dir: &std::path::Path) -> Result<(), S3nomiErro
                             dir.display()
                         ))
                     })?;
+                    #[allow(clippy::unnecessary_cast)]
+                    let child_dev_u64 = child_st.st_dev as u64;
+                    #[allow(clippy::unnecessary_cast)]
+                    let child_ino_u64 = child_st.st_ino as u64;
                     if stat_file_type_bits(&child_st) != STAT_IFDIR
-                        || child_st.st_dev != child_dev
-                        || child_st.st_ino != child_ino
+                        || child_dev_u64 != child_dev
+                        || child_ino_u64 != child_ino
                     {
                         return Err(S3nomiError::filesystem_security(format!(
                             "Security error: subdirectory changed identity during removal of '{}'",
@@ -357,8 +363,8 @@ fn remove_dir_all_no_follow_unix(dir: &std::path::Path) -> Result<(), S3nomiErro
                     stack.push(UnixRemoveFrame {
                         dir_file: child_file,
                         name_c: child_name,
-                        dev: child_st.st_dev,
-                        ino: child_st.st_ino,
+                        dev: child_dev_u64,
+                        ino: child_ino_u64,
                         pending_subdirs: None,
                     });
                 }
@@ -403,9 +409,13 @@ fn remove_dir_all_no_follow_unix(dir: &std::path::Path) -> Result<(), S3nomiErro
                 )));
             }
         };
+        #[allow(clippy::unnecessary_cast)]
+        let verify_dev_u64 = verify_st.st_dev as u64;
+        #[allow(clippy::unnecessary_cast)]
+        let verify_ino_u64 = verify_st.st_ino as u64;
         if stat_file_type_bits(&verify_st) != STAT_IFDIR
-            || verify_st.st_dev != frame.dev
-            || verify_st.st_ino != frame.ino
+            || verify_dev_u64 != frame.dev
+            || verify_ino_u64 != frame.ino
         {
             return Err(S3nomiError::filesystem_security(format!(
                 "Security error: directory entry changed identity before unlink in '{}'",
@@ -430,9 +440,13 @@ fn remove_dir_all_no_follow_unix(dir: &std::path::Path) -> Result<(), S3nomiErro
 #[cfg(unix)]
 #[inline]
 unsafe fn clear_unix_errno() {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     {
         *libc::__errno_location() = 0;
+    }
+    #[cfg(target_os = "android")]
+    {
+        *libc::__errno() = 0;
     }
     #[cfg(any(
         target_os = "macos",
