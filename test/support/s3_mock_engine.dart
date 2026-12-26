@@ -6,8 +6,10 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 's3_mock_datamap_crypto.dart';
 import 's3_mock_models.dart';
 import 's3_mock_zk_inspector.dart';
+export 's3_mock_datamap_crypto.dart';
 export 's3_mock_models.dart';
 export 's3_mock_zk_inspector.dart';
 
@@ -147,6 +149,12 @@ class S3MockEngine {
   final Map<String, Map<String, S3MockStoredObject>> buckets =
       <String, Map<String, S3MockStoredObject>>{};
   final Map<String, String> bucketOwners = <String, String>{};
+  final Map<String, S3MockBucketDataMapPolicy> bucketDatamapPolicies =
+      <String, S3MockBucketDataMapPolicy>{};
+  final Map<String, Uint8List> chunksByXornameHex = <String, Uint8List>{};
+  final Map<String, int> chunkRawBytesByTenant = <String, int>{};
+  final Map<String, int> chunkEgressBytesByTenant = <String, int>{};
+  final Map<String, int> objectEgressBytesByTenant = <String, int>{};
   final Map<String, String> tenantByAccessKey = <String, String>{};
   final Set<String> deactivatedTenants = <String>{};
   final Map<String, String> tenantDeactivationReasons = <String, String>{};
@@ -295,6 +303,11 @@ class S3MockEngine {
     gatewayOwnerId = null;
     buckets.clear();
     bucketOwners.clear();
+    bucketDatamapPolicies.clear();
+    chunksByXornameHex.clear();
+    chunkRawBytesByTenant.clear();
+    chunkEgressBytesByTenant.clear();
+    objectEgressBytesByTenant.clear();
     deactivatedTenants.clear();
     tenantDeactivationReasons.clear();
     tenantTakedownStrikes.clear();
@@ -1483,6 +1496,69 @@ class S3MockEngine {
           'versioning': bucketVersioning[bucket],
         };
 
+      case 'get_chunk_egress_stats':
+        final tenant = (payload['tenant'] as String? ?? 'test-tenant').trim();
+        return <String, Object?>{
+          'ok': true,
+          'tenant': tenant,
+          'rawBytes': chunkRawBytesByTenant[tenant] ?? 0,
+          'accountedBytes': chunkEgressBytesByTenant[tenant] ?? 0,
+        };
+
+      case 'get_object_egress_bytes':
+        final tenant = (payload['tenant'] as String? ?? 'test-tenant').trim();
+        return <String, Object?>{
+          'ok': true,
+          'tenant': tenant,
+          'bytes': objectEgressBytesByTenant[tenant] ?? 0,
+        };
+
+      case 'put_raw_chunk':
+        final xornameHex = (payload['xornameHex'] as String? ?? '')
+            .trim()
+            .toLowerCase();
+        final rawB64 = payload['bytesBase64'] as String? ?? '';
+        if (xornameHex.isNotEmpty) {
+          chunksByXornameHex[xornameHex] = base64Decode(rawB64);
+        }
+        return <String, Object?>{'ok': true, 'xornameHex': xornameHex};
+
+      case 'set_bucket_datamap_policy':
+        final bucket = (payload['bucket'] as String? ?? '').trim();
+        final mode = (payload['mode'] as String? ?? 'unconfigured').trim();
+        final nowIso = DateTime.fromMillisecondsSinceEpoch(
+          _nowMs(),
+          isUtc: true,
+        ).toIso8601String();
+        if (bucket.isNotEmpty) {
+          if (mode == 'unconfigured') {
+            bucketDatamapPolicies.remove(bucket);
+          } else if (mode == 'gateway_interop') {
+            bucketDatamapPolicies[bucket] =
+                S3MockBucketDataMapPolicy.gatewayInterop(
+                  updatedAtIso8601: nowIso,
+                );
+          } else if (mode == 'tenant_sealed') {
+            final pkB64 = (payload['pubkey'] as String? ?? '').trim();
+            final decoded = S3MockDatamapCrypto.decodeAndValidatePubkeyB64(
+              pkB64,
+            );
+            if (decoded == null) {
+              return const <String, Object?>{
+                'ok': false,
+                'error': 'Invalid tenant DataMap public key',
+              };
+            }
+            bucketDatamapPolicies[bucket] =
+                S3MockBucketDataMapPolicy.tenantSealed(
+                  pubkeyB64: decoded.canonicalB64,
+                  fingerprintHex: decoded.fingerprintHex,
+                  updatedAtIso8601: nowIso,
+                );
+          }
+        }
+        return <String, Object?>{'ok': true, 'bucket': bucket, 'mode': mode};
+
       default:
         return <String, Object?>{
           'ok': false,
@@ -1640,6 +1716,22 @@ class S3MockEngine {
         return;
       }
 
+      // `/_s3nomi/datamap-key/{bucket}` handles its own strict SigV4 (401/403) JSON contract.
+      if (segments.length >= 2 &&
+          segments[0] == '_s3nomi' &&
+          segments[1] == 'datamap-key') {
+        await _handleDatamapKeyRoute(req, segments, bodyBytes);
+        return;
+      }
+
+      // `/_s3nomi/chunks/{xorname}` handles its own strict SigV4 (401/403) JSON contract.
+      if (segments.length >= 2 &&
+          segments[0] == '_s3nomi' &&
+          segments[1] == 'chunks') {
+        await _handleBlindChunkRoute(req, segments);
+        return;
+      }
+
       final isControlPlaneRoute =
           segments.isNotEmpty && segments[0] == '_s3nomi';
       final isJsonControlRoute =
@@ -1792,8 +1884,60 @@ class S3MockEngine {
         return;
       }
 
-      // s3nomi provisions buckets lazily on PutObject; bucket-level PUT/DELETE return 501.
-      if ((req.method == 'PUT' || req.method == 'DELETE') && key.isEmpty) {
+      // CreateBucket supports optional inline `x-s3nomi-datamap-pubkey` bootstrap.
+      if (req.method == 'PUT' && key.isEmpty) {
+        if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Access Denied: Bucket belongs to another tenant',
+          );
+          return;
+        }
+        if (!_isValidS3BucketName(bucket)) {
+          await _sendS3ErrorXml(
+            req,
+            400,
+            'InvalidBucketName',
+            'The specified bucket is not valid',
+          );
+          return;
+        }
+        final parsedPk = await _parseAndRejectDatamapPubkeyHeader(req);
+        if (parsedPk.failed) return;
+        if (parsedPk.policy != null) {
+          final existing = bucketDatamapPolicies[bucket];
+          final conflict = _validateDatamapPolicyTransition(
+            bucket: bucket,
+            current: existing ?? const S3MockBucketDataMapPolicy.unconfigured(),
+            next: parsedPk.policy!,
+            inlineBootstrap: true,
+          );
+          if (conflict != null) {
+            await _sendS3ErrorXml(
+              req,
+              409,
+              'BucketDataMapPolicyConflict',
+              conflict,
+            );
+            return;
+          }
+          bucketDatamapPolicies[bucket] = parsedPk.policy!;
+          req.response.headers.set(
+            'x-s3nomi-datamap-encryption',
+            'tenant-sealed-v1',
+          );
+        }
+        buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{});
+        _commitBucketOwner(callerTenant, bucket);
+        req.response.statusCode = 200;
+        req.response.headers.set('location', '/$bucket');
+        await req.response.close();
+        return;
+      }
+
+      if (req.method == 'DELETE' && key.isEmpty) {
         if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
           await _sendS3ErrorXml(
             req,
@@ -1915,6 +2059,27 @@ class S3MockEngine {
           await _sendUnsupportedSseError(req);
           return;
         }
+        final parsedPk = await _parseAndRejectDatamapPubkeyHeader(req);
+        if (parsedPk.failed) return;
+        if (parsedPk.policy != null) {
+          final existing = bucketDatamapPolicies[bucket];
+          final conflict = _validateDatamapPolicyTransition(
+            bucket: bucket,
+            current: existing ?? const S3MockBucketDataMapPolicy.unconfigured(),
+            next: parsedPk.policy!,
+            inlineBootstrap: true,
+          );
+          if (conflict != null) {
+            await _sendS3ErrorXml(
+              req,
+              409,
+              'BucketDataMapPolicyConflict',
+              conflict,
+            );
+            return;
+          }
+          bucketDatamapPolicies[bucket] = parsedPk.policy!;
+        }
         final uploadId = 'mpu-${++_mpuCounter}';
         final standalone =
             !key.endsWith('/') && _isStandaloneCommitRequested(req);
@@ -1995,6 +2160,19 @@ class S3MockEngine {
             400,
             'InvalidArgument',
             'Part number must be an integer between 1 and 10000, inclusive',
+          );
+          return;
+        }
+        final rawCopySource = req.headers.value('x-amz-copy-source');
+        if (rawCopySource != null && rawCopySource.trim().isNotEmpty) {
+          await _handleUploadPartCopy(
+            req,
+            bucket: bucket,
+            key: key,
+            uploadId: uploadId,
+            partNum: partNum,
+            rawCopySource: rawCopySource,
+            callerTenant: callerTenant,
           );
           return;
         }
@@ -2324,6 +2502,7 @@ class S3MockEngine {
                 key,
                 objectSize: assembled.length,
                 batchOffset: batchOffset,
+                payloadBytes: assembled,
               )
             : 'spooled';
         // Real s3nomi persists custom x-amz-meta-* strictly from CreateMultipartUpload.
@@ -2355,7 +2534,7 @@ class S3MockEngine {
           req.response.headers.set('x-amz-meta-s3n-bind', stored.s3nBind!);
         }
         if (isSync) {
-          req.response.headers.set('x-amz-meta-datamap', dataMap);
+          _emitDatamapHeaders(req, dataMap);
         }
         req.response.headers.set(
           'x-amz-meta-batch-offset',
@@ -2465,7 +2644,13 @@ class S3MockEngine {
           );
           return;
         }
-        await _handleGetObject(req, bucket, key, matchedFault);
+        await _handleGetObject(
+          req,
+          bucket,
+          key,
+          matchedFault,
+          callerTenant: callerTenant,
+        );
         return;
       }
 
@@ -3438,34 +3623,57 @@ class S3MockEngine {
     String key, {
     int objectSize = 0,
     int batchOffset = 0,
+    Uint8List? payloadBytes,
   }) {
-    final totalSize = math.max(batchOffset + objectSize, 3);
-    const int targetChunkSize = 4 * 1024 * 1024; // 4 MiB nominal chunking
-    final chunkCount = math.max(
-      3,
-      (totalSize + targetChunkSize - 1) ~/ targetChunkSize,
-    );
-    final baseChunkSize = totalSize ~/ chunkCount;
-    final remainder = totalSize % chunkCount;
-    final chunks = <Map<String, Object?>>[];
-    for (var i = 0; i < chunkCount; i++) {
-      final sz = baseChunkSize + (i < remainder ? 1 : 0);
-      final srcHash = blake3Hex(
-        Uint8List.fromList(utf8.encode('s3nomi-mock-src:$bucket:$key:$i:$sz')),
+    final String dmJson;
+    if (payloadBytes != null && payloadBytes.isNotEmpty) {
+      final res = S3MockDatamapCrypto.selfEncryptBytes(payloadBytes);
+      chunksByXornameHex.addAll(res.chunksByXornameHex);
+      dmJson = res.dataMapJson;
+    } else {
+      final totalSize = math.max(batchOffset + objectSize, 3);
+      const int targetChunkSize = 4 * 1024 * 1024; // 4 MiB nominal chunking
+      final chunkCount = math.max(
+        3,
+        (totalSize + targetChunkSize - 1) ~/ targetChunkSize,
       );
-      final dstHash = blake3Hex(
-        Uint8List.fromList(
-          utf8.encode('s3nomi-mock-dst:$bucket:$key:$i:$srcHash'),
-        ),
-      );
-      chunks.add(<String, Object?>{
-        'index': i,
-        'dst_hash': dstHash,
-        'src_hash': srcHash,
-        'src_size': sz,
+      final baseChunkSize = totalSize ~/ chunkCount;
+      final remainder = totalSize % chunkCount;
+      final chunks = <Map<String, Object?>>[];
+      for (var i = 0; i < chunkCount; i++) {
+        final sz = baseChunkSize + (i < remainder ? 1 : 0);
+        final srcHash = blake3Hex(
+          Uint8List.fromList(
+            utf8.encode('s3nomi-mock-src:$bucket:$key:$i:$sz'),
+          ),
+        );
+        final dstHash = blake3Hex(
+          Uint8List.fromList(
+            utf8.encode('s3nomi-mock-dst:$bucket:$key:$i:$srcHash'),
+          ),
+        );
+        chunks.add(<String, Object?>{
+          'index': i,
+          'dst_hash': dstHash,
+          'src_hash': srcHash,
+          'src_size': sz,
+        });
+      }
+      dmJson = jsonEncode(<String, Object?>{
+        'chunk_identifiers': chunks,
+        'child': null,
       });
     }
-    return 'autonomi://${jsonEncode(<String, Object?>{'chunk_identifiers': chunks, 'child': null})}';
+    final policy = bucketDatamapPolicies[bucket];
+    if (policy != null &&
+        policy.mode == S3MockBucketDataMapMode.tenantSealed &&
+        policy.pubkeyB64 != null) {
+      final pk = S3MockDatamapCrypto.decodeBase64UrlNoPad(policy.pubkeyB64!);
+      if (pk != null) {
+        return S3MockDatamapCrypto.sealTenantDatamapV1(pk, dmJson);
+      }
+    }
+    return 'autonomi://$dmJson';
   }
 
   static const int _kLapsedRescueManifestMaxBytes = 64 * 1024 * 1024;
@@ -3609,15 +3817,24 @@ class S3MockEngine {
         );
         return;
       }
+      final reason = '${body['reason'] ?? ''}'.trim().toLowerCase();
+      final effectiveOrderType = orderType == 'deactivate' ? reason : orderType;
       knownTenants.add(tenantId);
-      if (orderType == 'dispute_created') {
+      if (effectiveOrderType == 'dispute_created') {
         deactivatedTenants.add(tenantId);
         tenantDeactivationReasons[tenantId] = 'payment_revoked';
-      } else if (orderType == 'subscription_deleted') {
+      } else if (effectiveOrderType == 'subscription_deleted') {
         deactivatedTenants.add(tenantId);
         if (tenantDeactivationReasons[tenantId] != 'payment_revoked') {
           tenantDeactivationReasons[tenantId] = 'lapsed_natural_expiry';
         }
+      } else if (orderType == 'deactivate') {
+        await _sendJsonError(
+          req,
+          400,
+          'Unsupported deactivate reason: $reason',
+        );
+        return;
       } else {
         deactivatedTenants.remove(tenantId);
         tenantDeactivationReasons.remove(tenantId);
@@ -3906,16 +4123,73 @@ class S3MockEngine {
     return raw;
   }
 
+  static const Set<String> _kNonJsonCseFields = <String>{
+    'x-amz-key',
+    'x-amz-key-v2',
+    'x-amz-key-v3',
+    'x-amz-3',
+    'x-amz-iv',
+    'x-amz-i',
+    'x-amz-d',
+    'x-amz-cek-alg',
+    'x-amz-c',
+    'x-amz-wrap-alg',
+    'x-amz-w',
+    'x-amz-tag-len',
+  };
+
+  static List<String> _expandCustomMetaValues(
+    String headerName,
+    List<String> values,
+  ) {
+    final short = _stripXAmzMetaPrefix(headerName).toLowerCase();
+    if (!_kNonJsonCseFields.contains(short)) {
+      return values.map((v) => v.trim()).toList();
+    }
+    final out = <String>[];
+    for (final v in values) {
+      if (v.contains(',')) {
+        out.addAll(v.split(',').map((p) => p.trim()));
+      } else {
+        out.add(v.trim());
+      }
+    }
+    return out;
+  }
+
   static Map<String, String> _extractCustomMeta(HttpRequest req) {
     final out = <String, String>{};
     req.headers.forEach((name, values) {
       final lower = name.toLowerCase();
       if (lower.startsWith('x-amz-meta-') &&
           !_kInternalMetaHeaders.contains(lower)) {
-        out[lower] = values.map((v) => v.trim()).join(',');
+        final expanded = _expandCustomMetaValues(lower, values);
+        if (expanded.isEmpty) {
+          out[lower] = '';
+        } else if (expanded.every((v) => v == expanded.first)) {
+          out[lower] = expanded.first;
+        } else {
+          out[lower] = expanded.join(',');
+        }
       }
     });
     return out;
+  }
+
+  static Iterable<MapEntry<String, String>> _rawCustomMetaEntries(
+    HttpRequest req,
+  ) {
+    final entries = <MapEntry<String, String>>[];
+    req.headers.forEach((name, values) {
+      final lower = name.toLowerCase();
+      if (lower.startsWith('x-amz-meta-') &&
+          !_kInternalMetaHeaders.contains(lower)) {
+        for (final v in _expandCustomMetaValues(lower, values)) {
+          entries.add(MapEntry<String, String>(lower, v));
+        }
+      }
+    });
+    return entries;
   }
 
   static void _emitObjectCustomHeaders(
@@ -4380,13 +4654,22 @@ class S3MockEngine {
           objectSize: 1024,
           batchOffset: batchOff,
         );
-        final rawDmJson = canonicalDm.substring('autonomi://'.length);
+        final isSealed = canonicalDm.startsWith(
+          S3MockDatamapCrypto.sealedPrefix,
+        );
+        final rawDmJson = isSealed
+            ? canonicalDm
+            : canonicalDm.substring('autonomi://'.length);
         return <String, Object?>{
           'key': k,
           'size': 128,
           'etag': blake3Hex(Uint8List.fromList(utf8.encode('$bucket/$k'))),
           'datamap': syncCommitTimeoutMode ? '' : rawDmJson,
-          'datamap_json': syncCommitTimeoutMode ? null : jsonDecode(rawDmJson),
+          if (!isSealed)
+            'datamap_json': syncCommitTimeoutMode
+                ? null
+                : jsonDecode(rawDmJson),
+          if (isSealed && !syncCommitTimeoutMode) 'datamap_sealed': true,
           'batch_offset': batchOff,
           'file_length': 1024,
           'standalone': wasStandalone,
@@ -4416,6 +4699,7 @@ class S3MockEngine {
               existing.key,
               objectSize: existing.fileLength,
               batchOffset: existing.batchOffset,
+              payloadBytes: existing.bytes.isNotEmpty ? existing.bytes : null,
             ),
           );
         }
@@ -4479,6 +4763,7 @@ class S3MockEngine {
           ..sort((a, b) => a.key.compareTo(b.key));
 
     final allItems = sortedObjects.map((o) {
+      final isSealed = o.dataMap.startsWith(S3MockDatamapCrypto.sealedPrefix);
       final rawDm = (o.dataMap.isEmpty || o.dataMap == 'spooled')
           ? ''
           : (o.dataMap.startsWith('autonomi://')
@@ -4489,6 +4774,7 @@ class S3MockEngine {
         'size': o.size,
         'etag': '"${o.etag}"',
         'datamap': rawDm,
+        if (isSealed) 'datamap_sealed': true,
         'batch_offset': o.batchOffset,
         'file_length': o.fileLength,
         'standalone': o.standalone && o.batchOffset == 0,
@@ -4886,34 +5172,73 @@ class S3MockEngine {
       final directive =
           (req.headers.value('x-amz-metadata-directive') ?? 'COPY')
               .toUpperCase();
+      final srcIsSealed = srcObj.dataMap.startsWith(
+        S3MockDatamapCrypto.sealedPrefix,
+      );
+      final srcPolicy =
+          bucketDatamapPolicies[srcBucket] ??
+          const S3MockBucketDataMapPolicy.unconfigured();
+      final dstPolicy =
+          bucketDatamapPolicies[bucket] ??
+          const S3MockBucketDataMapPolicy.unconfigured();
+      final copiedCustomMeta = directive == 'REPLACE'
+          ? _extractCustomMeta(req)
+          : <String, String>{...srcObj.customMeta, ..._extractCustomMeta(req)};
+      final copiedS3nBind = directive == 'REPLACE'
+          ? _extractS3nBindHeader(req)
+          : (_extractS3nBindHeader(req) ?? srcObj.s3nBind);
+
+      if (srcIsSealed ||
+          dstPolicy.mode == S3MockBucketDataMapMode.tenantSealed) {
+        final sameKeyTenantSealed =
+            srcIsSealed &&
+            srcPolicy.mode == S3MockBucketDataMapMode.tenantSealed &&
+            dstPolicy.mode == S3MockBucketDataMapMode.tenantSealed &&
+            srcPolicy.fingerprintHex != null &&
+            srcPolicy.fingerprintHex == dstPolicy.fingerprintHex;
+        final preservesCse =
+            directive != 'REPLACE' ||
+            _hasCseMetadataEntries(_rawCustomMetaEntries(req));
+        if (!sameKeyTenantSealed || !preservesCse) {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'TenantSealedDataMap',
+            'Cannot copy between incompatible DataMap encryption policies or strip CSE metadata from a tenant-sealed object',
+          );
+          return;
+        }
+      }
+
       final isStandalone =
           !key.endsWith('/') &&
           (directive == 'REPLACE'
               ? _isStandaloneCommitRequested(req)
               : (_isStandaloneCommitRequested(req) || srcObj.standalone));
       final isSync = isStandalone || _isSyncCommitRequested(req);
-      final copiedS3nBind = directive == 'REPLACE'
-          ? _extractS3nBindHeader(req)
-          : (_extractS3nBindHeader(req) ?? srcObj.s3nBind);
-      final copiedCustomMeta = directive == 'REPLACE'
-          ? _extractCustomMeta(req)
-          : <String, String>{...srcObj.customMeta, ..._extractCustomMeta(req)};
       final nowIso = DateTime.now().toUtc().toIso8601String();
       final copied = S3MockStoredObject(
         key: key,
         bytes: Uint8List.fromList(srcObj.bytes),
         size: srcObj.size,
-        dataMap: isSync
-            ? _buildCommittedDatamap(
-                bucket,
-                key,
-                objectSize: srcObj.fileLength,
-                batchOffset: isStandalone ? 0 : srcObj.batchOffset,
-              )
-            : (srcObj.dataMap == 'spooled' || directive == 'REPLACE'
-                  ? 'spooled'
-                  : srcObj.dataMap),
-        batchOffset: isStandalone ? 0 : srcObj.batchOffset,
+        dataMap: srcIsSealed
+            ? srcObj.dataMap
+            : (isSync
+                  ? _buildCommittedDatamap(
+                      bucket,
+                      key,
+                      objectSize: srcObj.fileLength,
+                      batchOffset: isStandalone ? 0 : srcObj.batchOffset,
+                      payloadBytes: srcObj.bytes.isNotEmpty
+                          ? srcObj.bytes
+                          : null,
+                    )
+                  : (srcObj.dataMap == 'spooled' || directive == 'REPLACE'
+                        ? 'spooled'
+                        : srcObj.dataMap)),
+        batchOffset: srcIsSealed
+            ? srcObj.batchOffset
+            : (isStandalone ? 0 : srcObj.batchOffset),
         fileLength: srcObj.fileLength,
         standalone: isStandalone,
         etagOverride: blake3Hex(srcObj.bytes),
@@ -4936,6 +5261,28 @@ class S3MockEngine {
       );
       await req.response.close();
       return;
+    }
+
+    final parsedPk = await _parseAndRejectDatamapPubkeyHeader(req);
+    if (parsedPk.failed) return;
+    if (parsedPk.policy != null) {
+      final existingPolicy = bucketDatamapPolicies[bucket];
+      final conflict = _validateDatamapPolicyTransition(
+        bucket: bucket,
+        current:
+            existingPolicy ?? const S3MockBucketDataMapPolicy.unconfigured(),
+        next: parsedPk.policy!,
+        inlineBootstrap: true,
+      );
+      if (conflict != null) {
+        await _sendS3ErrorXml(
+          req,
+          409,
+          'BucketDataMapPolicyConflict',
+          conflict,
+        );
+        return;
+      }
     }
 
     if (enforceZeroKnowledgeInspection && !key.endsWith('/')) {
@@ -5053,6 +5400,9 @@ class S3MockEngine {
       return;
     }
 
+    if (parsedPk.policy != null) {
+      bucketDatamapPolicies[bucket] = parsedPk.policy!;
+    }
     final isSync = isStandalone || _isSyncCommitRequested(req);
     final batchOffset = isStandalone ? 0 : defaultPutBatchOffset;
     final dataMap = isSync
@@ -5061,6 +5411,7 @@ class S3MockEngine {
             key,
             objectSize: bodyBytes.length,
             batchOffset: batchOffset,
+            payloadBytes: bodyBytes,
           )
         : 'spooled';
     final s3nBind = _extractS3nBindHeader(req);
@@ -5083,7 +5434,7 @@ class S3MockEngine {
     req.response.statusCode = 200;
     req.response.headers.set('etag', '"${stored.etag}"');
     if (isSync) {
-      req.response.headers.set('x-amz-meta-datamap', dataMap);
+      _emitDatamapHeaders(req, dataMap);
     }
     req.response.headers.set(
       'x-amz-meta-batch-offset',
@@ -5118,17 +5469,15 @@ class S3MockEngine {
         wasStandalone ? 'true' : 'false',
       );
       if (!syncCommitTimeoutMode) {
+        final dm = _buildCommittedDatamap(
+          bucket,
+          key,
+          objectSize: 1024,
+          batchOffset: wasStandalone ? 0 : 64,
+        );
+        _emitDatamapHeaders(req, dm);
         req.response.headers
-          ..set(
-            'x-amz-meta-datamap',
-            _buildCommittedDatamap(
-              bucket,
-              key,
-              objectSize: 1024,
-              batchOffset: wasStandalone ? 0 : 64,
-            ),
-          )
-          ..set('x-amz-meta-batch-offset', wasStandalone ? '0' : 64)
+          ..set('x-amz-meta-batch-offset', wasStandalone ? '0' : '64')
           ..set('x-amz-meta-file-length', '1024');
       }
       _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
@@ -5163,7 +5512,7 @@ class S3MockEngine {
     req.response.headers.set(HttpHeaders.contentLengthHeader, '$declaredLen');
     req.response.headers.set('accept-ranges', 'bytes');
     if (obj.dataMap.isNotEmpty && obj.dataMap != 'spooled') {
-      req.response.headers.set('x-amz-meta-datamap', obj.dataMap);
+      _emitDatamapHeaders(req, obj.dataMap);
     }
     req.response.headers.set('x-amz-meta-batch-offset', '${obj.batchOffset}');
     req.response.headers.set('x-amz-meta-file-length', '${obj.fileLength}');
@@ -5180,8 +5529,9 @@ class S3MockEngine {
     HttpRequest req,
     String bucket,
     String key,
-    S3MockFaultRule? truncationFault,
-  ) async {
+    S3MockFaultRule? truncationFault, {
+    String? callerTenant,
+  }) async {
     final bucketMap = buckets[bucket];
     if (bucketMap == null) {
       await _sendS3ErrorXml(
@@ -5199,6 +5549,16 @@ class S3MockEngine {
         404,
         'NoSuchKey',
         'The specified key does not exist',
+      );
+      return;
+    }
+
+    if (obj.dataMap.startsWith(S3MockDatamapCrypto.sealedPrefix)) {
+      await _sendS3ErrorXml(
+        req,
+        403,
+        'TenantSealedDataMap',
+        'Object DataMap is sealed under the tenant public key and cannot be decrypted by the gateway',
       );
       return;
     }
@@ -5248,7 +5608,7 @@ class S3MockEngine {
     req.response.headers.set('etag', '"$objEtag"');
     req.response.headers.set('accept-ranges', 'bytes');
     if (obj.dataMap.isNotEmpty && obj.dataMap != 'spooled') {
-      req.response.headers.set('x-amz-meta-datamap', obj.dataMap);
+      _emitDatamapHeaders(req, obj.dataMap);
     }
     req.response.headers.set('x-amz-meta-batch-offset', '${obj.batchOffset}');
     req.response.headers.set('x-amz-meta-file-length', '${obj.fileLength}');
@@ -5295,6 +5655,9 @@ class S3MockEngine {
           payloadBytes.length - 1,
         );
         final slice = payloadBytes.sublist(start, endIncl + 1);
+        final egressTenant = callerTenant ?? 'test-tenant';
+        objectEgressBytesByTenant[egressTenant] =
+            (objectEgressBytesByTenant[egressTenant] ?? 0) + slice.length;
         req.response.statusCode = 206;
         req.response.headers.set(
           'content-range',
@@ -5307,9 +5670,1606 @@ class S3MockEngine {
       }
     }
 
+    final egressTenant = callerTenant ?? 'test-tenant';
+    objectEgressBytesByTenant[egressTenant] =
+        (objectEgressBytesByTenant[egressTenant] ?? 0) + payloadBytes.length;
     req.response.statusCode = 200;
     req.response.contentLength = payloadBytes.length;
     req.response.add(payloadBytes);
+    await req.response.close();
+  }
+
+  static const int _kMaxDatamapKeyBodyBytes = 16 * 1024;
+  static const String _kDatamapPubkeyHeader = 'x-s3nomi-datamap-pubkey';
+  static const String _kDatamapEncryptionHeader = 'x-s3nomi-datamap-encryption';
+  static const String _kDatamapEncryptionValue = 'tenant-sealed-v1';
+
+  static void _emitDatamapHeaders(HttpRequest req, String storedDataMap) {
+    if (storedDataMap.startsWith(S3MockDatamapCrypto.sealedPrefix)) {
+      req.response.headers.set(
+        'x-amz-meta-datamap',
+        '${S3MockDatamapCrypto.sealedUriPrefix}$storedDataMap',
+      );
+      req.response.headers.set(
+        _kDatamapEncryptionHeader,
+        _kDatamapEncryptionValue,
+      );
+    } else {
+      req.response.headers.set('x-amz-meta-datamap', storedDataMap);
+    }
+  }
+
+  static bool _isValidS3BucketName(String name) {
+    if (name.length < 3 || name.length > 63) return false;
+    if (name.contains('..')) return false;
+    if (!RegExp(r'^[a-z0-9][a-z0-9.-]*[a-z0-9]$').hasMatch(name)) {
+      return false;
+    }
+    if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(name)) {
+      return false;
+    }
+    return true;
+  }
+
+  static const String _kEmptyPayloadSha256 =
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+  static const List<String> _kSigV4QueryKeys = <String>[
+    'X-Amz-Algorithm',
+    'X-Amz-Credential',
+    'X-Amz-Date',
+    'X-Amz-Expires',
+    'X-Amz-SignedHeaders',
+    'X-Amz-Signature',
+    'X-Amz-Security-Token',
+  ];
+
+  static String? _matchSigV4QueryKeyCi(String key) {
+    final lower = key.toLowerCase();
+    for (final cand in _kSigV4QueryKeys) {
+      if (lower == cand.toLowerCase()) return cand;
+    }
+    return null;
+  }
+
+  static ({
+    int? errorStatus,
+    String? errorCode,
+    String? errorMessage,
+    String? xAmzAlgorithm,
+    String? xAmzCredential,
+    String? xAmzDate,
+    String? xAmzExpires,
+    String? xAmzSignedHeaders,
+    String? xAmzSignature,
+    bool hasDirectCredential,
+    List<({String rawKey, String rawVal, String decKey, String decVal})>
+    rawQueryPairs,
+  })
+  _parseControlPlaneQueryAuth(String rawQuery, {required bool isBlindChunk}) {
+    final pairs =
+        <({String rawKey, String rawVal, String decKey, String decVal})>[];
+    if (rawQuery.isEmpty) {
+      return (
+        errorStatus: null,
+        errorCode: null,
+        errorMessage: null,
+        xAmzAlgorithm: null,
+        xAmzCredential: null,
+        xAmzDate: null,
+        xAmzExpires: null,
+        xAmzSignedHeaders: null,
+        xAmzSignature: null,
+        hasDirectCredential: false,
+        rawQueryPairs: pairs,
+      );
+    }
+    final seenSigV4Keys = <String>{};
+    var hasDirectCredential = false;
+    String? xAmzAlgorithm;
+    String? xAmzCredential;
+    String? xAmzDate;
+    String? xAmzExpires;
+    String? xAmzSignedHeaders;
+    String? xAmzSignature;
+
+    for (final seg in rawQuery.split('&')) {
+      if (seg.isEmpty) continue;
+      final eq = seg.indexOf('=');
+      final rawK = eq >= 0 ? seg.substring(0, eq) : seg;
+      final rawV = eq >= 0 ? seg.substring(eq + 1) : '';
+      final decK = rfc3986PercentDecode(rawK);
+      final decV = rfc3986PercentDecode(rawV);
+      if (decK == null || decV == null) {
+        return (
+          errorStatus: 400,
+          errorCode: 'InvalidArgument',
+          errorMessage: 'Invalid URL-encoded query parameter',
+          xAmzAlgorithm: null,
+          xAmzCredential: null,
+          xAmzDate: null,
+          xAmzExpires: null,
+          xAmzSignedHeaders: null,
+          xAmzSignature: null,
+          hasDirectCredential: false,
+          rawQueryPairs: const [],
+        );
+      }
+      final lowerK = decK.toLowerCase();
+      if (isBlindChunk && lowerK == 'secret_key') {
+        return (
+          errorStatus: 403,
+          errorCode: 'AccessDenied',
+          errorMessage: 'Query secret_key authentication is not permitted on this endpoint',
+          xAmzAlgorithm: null,
+          xAmzCredential: null,
+          xAmzDate: null,
+          xAmzExpires: null,
+          xAmzSignedHeaders: null,
+          xAmzSignature: null,
+          hasDirectCredential: true,
+          rawQueryPairs: const [],
+        );
+      }
+      if (!isBlindChunk && (decK == 'access_key' || decK == 'secret_key')) {
+        hasDirectCredential = true;
+        pairs.add((rawKey: rawK, rawVal: rawV, decKey: decK, decVal: decV));
+        continue;
+      }
+      final canonicalAmz = _matchSigV4QueryKeyCi(decK);
+      if (canonicalAmz == null) {
+        return (
+          errorStatus: 400,
+          errorCode: 'InvalidArgument',
+          errorMessage: isBlindChunk
+              ? 'Unexpected query parameter on blind chunk proxy endpoint'
+              : 'Unsupported query parameter on datamap-key control endpoint',
+          xAmzAlgorithm: null,
+          xAmzCredential: null,
+          xAmzDate: null,
+          xAmzExpires: null,
+          xAmzSignedHeaders: null,
+          xAmzSignature: null,
+          hasDirectCredential: false,
+          rawQueryPairs: const [],
+        );
+      }
+      if (decK != canonicalAmz) {
+        return (
+          errorStatus: 400,
+          errorCode: 'InvalidArgument',
+          errorMessage: 'Invalid SigV4 query parameter casing',
+          xAmzAlgorithm: null,
+          xAmzCredential: null,
+          xAmzDate: null,
+          xAmzExpires: null,
+          xAmzSignedHeaders: null,
+          xAmzSignature: null,
+          hasDirectCredential: false,
+          rawQueryPairs: const [],
+        );
+      }
+      if (canonicalAmz == 'X-Amz-Security-Token') {
+        return (
+          errorStatus: 400,
+          errorCode: 'InvalidArgument',
+          errorMessage:
+              'X-Amz-Security-Token is not supported on this endpoint',
+          xAmzAlgorithm: null,
+          xAmzCredential: null,
+          xAmzDate: null,
+          xAmzExpires: null,
+          xAmzSignedHeaders: null,
+          xAmzSignature: null,
+          hasDirectCredential: false,
+          rawQueryPairs: const [],
+        );
+      }
+      if (!seenSigV4Keys.add(canonicalAmz)) {
+        return (
+          errorStatus: 400,
+          errorCode: 'InvalidArgument',
+          errorMessage: 'Duplicate SigV4 query parameter',
+          xAmzAlgorithm: null,
+          xAmzCredential: null,
+          xAmzDate: null,
+          xAmzExpires: null,
+          xAmzSignedHeaders: null,
+          xAmzSignature: null,
+          hasDirectCredential: false,
+          rawQueryPairs: const [],
+        );
+      }
+      switch (canonicalAmz) {
+        case 'X-Amz-Algorithm':
+          xAmzAlgorithm = decV;
+        case 'X-Amz-Credential':
+          xAmzCredential = decV;
+        case 'X-Amz-Date':
+          xAmzDate = decV;
+        case 'X-Amz-Expires':
+          xAmzExpires = decV;
+        case 'X-Amz-SignedHeaders':
+          xAmzSignedHeaders = decV;
+        case 'X-Amz-Signature':
+          xAmzSignature = decV;
+      }
+      pairs.add((rawKey: rawK, rawVal: rawV, decKey: decK, decVal: decV));
+    }
+    return (
+      errorStatus: null,
+      errorCode: null,
+      errorMessage: null,
+      xAmzAlgorithm: xAmzAlgorithm,
+      xAmzCredential: xAmzCredential,
+      xAmzDate: xAmzDate,
+      xAmzExpires: xAmzExpires,
+      xAmzSignedHeaders: xAmzSignedHeaders,
+      xAmzSignature: xAmzSignature,
+      hasDirectCredential: hasDirectCredential,
+      rawQueryPairs: pairs,
+    );
+  }
+
+  static S3SigV4VerifyResult verifyRequestSigV4PresignedQueryDetailed({
+    required HttpRequest req,
+    required ({
+      int? errorStatus,
+      String? errorCode,
+      String? errorMessage,
+      String? xAmzAlgorithm,
+      String? xAmzCredential,
+      String? xAmzDate,
+      String? xAmzExpires,
+      String? xAmzSignedHeaders,
+      String? xAmzSignature,
+      bool hasDirectCredential,
+      List<({String rawKey, String rawVal, String decKey, String decVal})>
+      rawQueryPairs,
+    })
+    queryAuth,
+    required Map<String, String> credentials,
+    int? nowMs,
+  }) {
+    final algorithm = queryAuth.xAmzAlgorithm;
+    final credential = queryAuth.xAmzCredential;
+    final dateIso = queryAuth.xAmzDate;
+    final expiresRaw = queryAuth.xAmzExpires;
+    final signedHeadersRaw = queryAuth.xAmzSignedHeaders;
+    final providedSignature = queryAuth.xAmzSignature;
+
+    if (algorithm == null ||
+        credential == null ||
+        dateIso == null ||
+        expiresRaw == null ||
+        signedHeadersRaw == null ||
+        providedSignature == null ||
+        algorithm != 'AWS4-HMAC-SHA256') {
+      return const S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        message: 'Incomplete or unsupported SigV4 presigned query parameters.',
+      );
+    }
+
+    final credParts = credential.split('/');
+    if (credParts.length != 5 ||
+        credParts[0].isEmpty ||
+        credParts[1].isEmpty ||
+        credParts[2].isEmpty ||
+        credParts[3].isEmpty ||
+        credParts[4] != 'aws4_request') {
+      return const S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        message: 'Malformed X-Amz-Credential parameter.',
+      );
+    }
+    final accessKey = credParts[0];
+    final dateStamp = credParts[1];
+    final region = credParts[2];
+    final service = credParts[3];
+
+    final reqTsSecs = _parseSigV4TimestampSeconds(dateIso);
+    if (reqTsSecs == null || dateIso.substring(0, 8) != dateStamp) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'Invalid X-Amz-Date or mismatched credential scope date.',
+      );
+    }
+
+    if (!RegExp(r'^[0-9]+$').hasMatch(expiresRaw)) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'Invalid X-Amz-Expires parameter.',
+      );
+    }
+    final expiresSecs = int.tryParse(expiresRaw);
+    if (expiresSecs == null || expiresSecs < 1 || expiresSecs > 604800) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'X-Amz-Expires must be between 1 and 604800 seconds.',
+      );
+    }
+
+    final effectiveNowMs =
+        nowMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
+    final nowSecs = _floorDivSecs(effectiveNowMs);
+    if (reqTsSecs > nowSecs + kSigV4MaxClockSkewSecs) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.requestTimeTooSkewed,
+        accessKey: accessKey,
+        requestTimestampSeconds: reqTsSecs,
+        message: 'Presigned request timestamp is too far in the future.',
+      );
+    }
+    if (nowSecs > reqTsSecs + expiresSecs) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        requestTimestampSeconds: reqTsSecs,
+        message: 'Request has expired.',
+      );
+    }
+
+    final signedHeaderNames = signedHeadersRaw.split(';');
+    final signedSet = <String>{};
+    String? prevHeader;
+    final canonicalHeadersBuf = StringBuffer();
+    for (final hName in signedHeaderNames) {
+      if (hName.isEmpty ||
+          hName != hName.toLowerCase() ||
+          hName.contains(RegExp(r'[\s\x00-\x1F\x7F]'))) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: 'Invalid header name in X-Amz-SignedHeaders.',
+        );
+      }
+      if (!signedSet.add(hName)) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: "Duplicate signed header '$hName'.",
+        );
+      }
+      if (prevHeader != null && hName.compareTo(prevHeader) <= 0) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message:
+              'X-Amz-SignedHeaders must be sorted in ascending ASCII order.',
+        );
+      }
+      prevHeader = hName;
+      final vals = req.headers[hName];
+      if (vals == null || vals.isEmpty) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: "Missing signed header '$hName'.",
+        );
+      }
+      if (hName == 'host' &&
+          (vals.length > 1 || trimallHeaderValue(vals.first).isEmpty)) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: 'Invalid or duplicate Host header.',
+        );
+      }
+      final val = vals.map(trimallHeaderValue).join(',');
+      canonicalHeadersBuf.write('$hName:$val\n');
+    }
+
+    if (!signedSet.contains('host')) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message: 'X-Amz-SignedHeaders must include host.',
+      );
+    }
+
+    String? unsignedAmzHeader;
+    req.headers.forEach((name, _) {
+      final lower = name.toLowerCase();
+      if (lower.startsWith('x-amz-') && !signedSet.contains(lower)) {
+        unsignedAmzHeader ??= lower;
+      }
+    });
+    if (unsignedAmzHeader != null) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.accessDenied,
+        accessKey: accessKey,
+        message:
+            "Unsigned header '$unsignedAmzHeader' must be included in X-Amz-SignedHeaders.",
+      );
+    }
+
+    final shaValues = req.headers['x-amz-content-sha256'];
+    final List<String> payloadCandidates;
+    if (shaValues != null && shaValues.isNotEmpty) {
+      if (shaValues.length != 1) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message: 'Duplicate x-amz-content-sha256 header.',
+        );
+      }
+      final shaVal = trimallHeaderValue(shaValues.first);
+      if (shaVal != 'UNSIGNED-PAYLOAD' && shaVal != _kEmptyPayloadSha256) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.accessDenied,
+          accessKey: accessKey,
+          message:
+              'Invalid x-amz-content-sha256 value for empty presigned request.',
+        );
+      }
+      payloadCandidates = <String>[shaVal];
+    } else {
+      payloadCandidates = const <String>[
+        'UNSIGNED-PAYLOAD',
+        _kEmptyPayloadSha256,
+      ];
+    }
+
+    if (accessKey.contains('INVALID') || accessKey.contains('REVOKED')) {
+      return const S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.invalidAccessKeyId,
+        message:
+            'The AWS Access Key Id you provided does not exist in our records.',
+      );
+    }
+    final secretKey = credentials[accessKey];
+    if (secretKey == null) {
+      return const S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.invalidAccessKeyId,
+        message:
+            'The AWS Access Key Id you provided does not exist in our records.',
+      );
+    }
+    if (!_isLowercaseHex64(providedSignature)) {
+      return S3SigV4VerifyResult(
+        status: S3SigV4AuthStatus.signatureDoesNotMatch,
+        accessKey: accessKey,
+        message: 'SigV4 signature must be 64 lowercase hexadecimal characters.',
+      );
+    }
+
+    final canonicalQueryPairs =
+        <({String key, String value})>[
+          for (final p in queryAuth.rawQueryPairs)
+            if (p.decKey != 'X-Amz-Signature')
+              (key: uriEncodeSigV4(p.decKey), value: uriEncodeSigV4(p.decVal)),
+        ]..sort((a, b) {
+          final cmp = a.key.compareTo(b.key);
+          return cmp != 0 ? cmp : a.value.compareTo(b.value);
+        });
+    final canonicalQuery = canonicalQueryPairs
+        .map((p) => '${p.key}=${p.value}')
+        .join('&');
+
+    final rawUriPath = req.requestedUri.path;
+    final canonicalUri = rawUriPath.isEmpty ? '/' : rawUriPath;
+    final method = req.method.toUpperCase();
+    final credentialScope = '$dateStamp/$region/$service/aws4_request';
+
+    final kDate = Hmac(
+      sha256,
+      utf8.encode('AWS4$secretKey'),
+    ).convert(utf8.encode(dateStamp)).bytes;
+    final kRegion = Hmac(sha256, kDate).convert(utf8.encode(region)).bytes;
+    final kService = Hmac(sha256, kRegion).convert(utf8.encode(service)).bytes;
+    final kSigning = Hmac(
+      sha256,
+      kService,
+    ).convert(utf8.encode('aws4_request')).bytes;
+
+    for (final payloadHash in payloadCandidates) {
+      final canonicalRequest =
+          '$method\n'
+          '$canonicalUri\n'
+          '$canonicalQuery\n'
+          '${canonicalHeadersBuf.toString()}\n'
+          '$signedHeadersRaw\n'
+          '$payloadHash';
+      final canonicalRequestHash = sha256
+          .convert(utf8.encode(canonicalRequest))
+          .toString();
+      final stringToSign =
+          'AWS4-HMAC-SHA256\n'
+          '$dateIso\n'
+          '$credentialScope\n'
+          '$canonicalRequestHash';
+      final expectedSignature = Hmac(
+        sha256,
+        kSigning,
+      ).convert(utf8.encode(stringToSign)).toString().toLowerCase();
+      if (_constantTimeEquals(providedSignature, expectedSignature)) {
+        return S3SigV4VerifyResult(
+          status: S3SigV4AuthStatus.valid,
+          accessKey: accessKey,
+          requestTimestampSeconds: reqTsSecs,
+          signatureHex: providedSignature,
+        );
+      }
+    }
+
+    return S3SigV4VerifyResult(
+      status: S3SigV4AuthStatus.signatureDoesNotMatch,
+      accessKey: accessKey,
+      requestTimestampSeconds: reqTsSecs,
+      message: 'The request signature we calculated does not match the signature you provided.',
+    );
+  }
+
+  static String _stripXAmzMetaPrefix(String name) {
+    final trimmed = name.trim();
+    if (trimmed.length >= 11 &&
+        trimmed.substring(0, 11).toLowerCase() == 'x-amz-meta-') {
+      return trimmed.substring(11);
+    }
+    return trimmed;
+  }
+
+  static int? _decodedCseBase64Len(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+    var pad = 0;
+    while (pad < 2 &&
+        s.length > pad &&
+        s.codeUnitAt(s.length - 1 - pad) == 0x3D) {
+      pad++;
+    }
+    final bodyLen = s.length - pad;
+    if (bodyLen == 0) return null;
+    if (pad > 0 && (bodyLen + pad) % 4 != 0) return null;
+    final rem = bodyLen % 4;
+    if (rem == 1) return null;
+    if ((pad == 2 && rem != 2) || (pad == 1 && rem != 3)) return null;
+
+    var sawStd = false;
+    var sawUrl = false;
+    var lastSextet = 0;
+    for (var i = 0; i < bodyLen; i++) {
+      final b = s.codeUnitAt(i);
+      if (b >= 0x41 && b <= 0x5A) {
+        lastSextet = b - 0x41;
+      } else if (b >= 0x61 && b <= 0x7A) {
+        lastSextet = b - 0x61 + 26;
+      } else if (b >= 0x30 && b <= 0x39) {
+        lastSextet = b - 0x30 + 52;
+      } else if (b == 0x2B) {
+        sawStd = true;
+        lastSextet = 62;
+      } else if (b == 0x2F) {
+        sawStd = true;
+        lastSextet = 63;
+      } else if (b == 0x2D) {
+        sawUrl = true;
+        lastSextet = 62;
+      } else if (b == 0x5F) {
+        sawUrl = true;
+        lastSextet = 63;
+      } else {
+        return null;
+      }
+    }
+    if (sawStd && sawUrl) return null;
+    if ((rem == 2 && (lastSextet & 0x0F) != 0) ||
+        (rem == 3 && (lastSextet & 0x03) != 0)) {
+      return null;
+    }
+    final extra = switch (rem) {
+      0 => 0,
+      2 => 1,
+      3 => 2,
+      _ => -1,
+    };
+    if (extra < 0) return null;
+    return (bodyLen ~/ 4) * 3 + extra;
+  }
+
+  static bool _isValidCseBase64(String raw, int minBytes, int maxBytes) {
+    final len = _decodedCseBase64Len(raw);
+    return len != null && len >= minBytes && len <= maxBytes;
+  }
+
+  static bool _isValidCseJsonObject(String raw) {
+    final s = raw.trim();
+    if (s.length < 2 ||
+        s.length > 8192 ||
+        !s.startsWith('{') ||
+        !s.endsWith('}')) {
+      return false;
+    }
+    try {
+      return jsonDecode(s) is Map<String, Object?>;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  static bool _isValidCseCekAlg(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return lower == 'aes/gcm/nopadding' ||
+        lower == 'aes/cbc/pkcs5padding' ||
+        lower == 'aes/cbc/pkcs7padding' ||
+        lower == 'aes/ctr/nopadding' ||
+        lower == 'aes/gcm' ||
+        lower == 'aes-256-gcm' ||
+        lower == 'aes-192-gcm' ||
+        lower == 'aes-128-gcm' ||
+        lower == 'chacha20-poly1305' ||
+        lower == 'xchacha20-poly1305' ||
+        lower == '115' ||
+        lower == '114';
+  }
+
+  static bool _isValidCseWrapAlg(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty || s.length > 128) return false;
+    for (var i = 0; i < s.length; i++) {
+      final c = s.codeUnitAt(i);
+      if (c < 0x20 || c > 0x7E) return false;
+    }
+    final lower = s.toLowerCase();
+    return lower != 'none' &&
+        lower != 'null' &&
+        lower != 'identity' &&
+        lower != 'plain' &&
+        lower != 'plaintext' &&
+        lower != 'unencrypted';
+  }
+
+  static bool _isValidCseTagLen(String raw) {
+    final s = raw.trim();
+    return s == '96' || s == '104' || s == '112' || s == '120' || s == '128';
+  }
+
+  static bool _hasCseMetadataEntries(
+    Iterable<MapEntry<String, String>> entries,
+  ) {
+    final slots = <String, String>{};
+    for (final entry in entries) {
+      final short = _stripXAmzMetaPrefix(entry.key).toLowerCase();
+      final val = entry.value.trim();
+      final String? field;
+      final bool valid;
+      switch (short) {
+        case 'x-amz-key':
+        case 'x-amz-key-v2':
+        case 'x-amz-key-v3':
+        case 'x-amz-3':
+          field = short;
+          valid = val.isNotEmpty && _isValidCseBase64(val, 16, 8192);
+        case 'x-amz-iv':
+          field = short;
+          valid = val.isNotEmpty && _isValidCseBase64(val, 12, 32);
+        case 'x-amz-i':
+          field = short;
+          valid = val.isNotEmpty && _isValidCseBase64(val, 12, 64);
+        case 'x-amz-d':
+          field = short;
+          valid = val.isNotEmpty && _isValidCseBase64(val, 16, 64);
+        case 'x-amz-matdesc':
+        case 'x-amz-m':
+        case 'x-amz-t':
+          field = short;
+          valid = val.isNotEmpty && _isValidCseJsonObject(val);
+        case 'x-amz-cek-alg':
+        case 'x-amz-c':
+          field = short;
+          valid = val.isNotEmpty && _isValidCseCekAlg(val);
+        case 'x-amz-wrap-alg':
+        case 'x-amz-w':
+          field = short;
+          valid = val.isNotEmpty && _isValidCseWrapAlg(val);
+        case 'x-amz-tag-len':
+          field = short;
+          valid = val.isNotEmpty && _isValidCseTagLen(val);
+        default:
+          field = null;
+          valid = true;
+      }
+      if (field == null) continue;
+      if (!valid) return false;
+      final prev = slots[field];
+      if (prev != null && prev != val) return false;
+      slots[field] = val;
+    }
+
+    final keyV1 = slots['x-amz-key'];
+    final keyV2 = slots['x-amz-key-v2'];
+    final keyV3 = slots['x-amz-key-v3'];
+    final key3 = slots['x-amz-3'];
+    final iv = slots['x-amz-iv'];
+    final matdesc = slots['x-amz-matdesc'];
+    final cekAlg = slots['x-amz-cek-alg'];
+    final wrapAlg = slots['x-amz-wrap-alg'];
+    final cipherV3 = slots['x-amz-c'];
+    final commitmentV3 = slots['x-amz-d'];
+    final messageIdV3 = slots['x-amz-i'];
+    final wrapAlgV3 = slots['x-amz-w'];
+
+    final v1Ok = keyV1 != null && iv != null;
+    final v2Ok =
+        keyV2 != null &&
+        iv != null &&
+        (cekAlg != null || matdesc != null || wrapAlg != null);
+    final v3EdkOk = keyV3 != null || key3 != null;
+    final v3Ok =
+        cipherV3 != null &&
+        messageIdV3 != null &&
+        (cipherV3 == '115'
+            ? commitmentV3 != null
+            : (commitmentV3 != null || (v3EdkOk && wrapAlgV3 != null)));
+
+    return v1Ok || v2Ok || v3Ok;
+  }
+
+  static bool _hasDirectCredentialInputs(HttpRequest req) {
+    for (final h in const <String>[
+      'x-api-key',
+      'x-access-key',
+      'x-secret-key',
+      'access-key',
+      'secret-key',
+    ]) {
+      if (req.headers[h] != null) return true;
+    }
+    final authVals = req.headers['authorization'];
+    if (authVals != null) {
+      for (final v in authVals) {
+        if (v.trim().toLowerCase().startsWith('bearer')) return true;
+      }
+    }
+    final rawQ = req.requestedUri.query;
+    if (rawQ.isNotEmpty) {
+      for (final seg in rawQ.split('&')) {
+        if (seg.isEmpty) continue;
+        final eq = seg.indexOf('=');
+        final rawK = eq >= 0 ? seg.substring(0, eq) : seg;
+        final decK = rfc3986PercentDecode(rawK);
+        if (decK == null) continue;
+        if (decK == 'access_key' || decK == 'secret_key') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  Future<({bool failed, S3MockBucketDataMapPolicy? policy})>
+  _parseAndRejectDatamapPubkeyHeader(HttpRequest req) async {
+    final values = req.headers[_kDatamapPubkeyHeader];
+    if (values == null || values.isEmpty) {
+      return (failed: false, policy: null);
+    }
+    if (values.length > 1) {
+      await _sendS3ErrorXml(
+        req,
+        400,
+        'InvalidArgument',
+        'Multiple x-s3nomi-datamap-pubkey headers are not allowed',
+      );
+      return (failed: true, policy: null);
+    }
+    final raw = values.first;
+    final decoded = S3MockDatamapCrypto.decodeAndValidatePubkeyB64(raw);
+    if (decoded == null) {
+      await _sendS3ErrorXml(
+        req,
+        400,
+        'InvalidArgument',
+        'Invalid x-s3nomi-datamap-pubkey header value',
+      );
+      return (failed: true, policy: null);
+    }
+    final nowIso = DateTime.fromMillisecondsSinceEpoch(
+      _nowMs(),
+      isUtc: true,
+    ).toIso8601String();
+    return (
+      failed: false,
+      policy: S3MockBucketDataMapPolicy.tenantSealed(
+        pubkeyB64: decoded.canonicalB64,
+        fingerprintHex: decoded.fingerprintHex,
+        updatedAtIso8601: nowIso,
+      ),
+    );
+  }
+
+  String? _validateDatamapPolicyTransition({
+    required String bucket,
+    required S3MockBucketDataMapPolicy current,
+    required S3MockBucketDataMapPolicy next,
+    required bool inlineBootstrap,
+  }) {
+    final objs = buckets[bucket];
+    final hasCommittedObjs = objs != null && objs.isNotEmpty;
+    final hasSpooled = spooledSyncKeysByBucket[bucket]?.isNotEmpty ?? false;
+    final hasMpu = multipartUploadMeta.values.any((m) => m.bucket == bucket);
+    final isNonEmpty = hasCommittedObjs || hasSpooled || hasMpu;
+    final hasSealed =
+        objs != null &&
+        objs.values.any(
+          (o) => o.dataMap.startsWith(S3MockDatamapCrypto.sealedPrefix),
+        );
+
+    if (current.mode == S3MockBucketDataMapMode.tenantSealed &&
+        next.mode == S3MockBucketDataMapMode.tenantSealed) {
+      if (current.fingerprintHex != next.fingerprintHex &&
+          (isNonEmpty || inlineBootstrap)) {
+        return 'Cannot change tenant DataMap public key '
+            '(current=${current.fingerprintHex}, requested=${next.fingerprintHex})';
+      }
+      return null;
+    }
+    if (current.mode == S3MockBucketDataMapMode.gatewayInterop &&
+        next.mode == S3MockBucketDataMapMode.tenantSealed &&
+        inlineBootstrap) {
+      return 'Cannot override explicit gateway_interop bucket policy via x-s3nomi-datamap-pubkey header';
+    }
+    if ((current.mode == S3MockBucketDataMapMode.unconfigured ||
+            current.mode == S3MockBucketDataMapMode.gatewayInterop) &&
+        next.mode == S3MockBucketDataMapMode.tenantSealed &&
+        isNonEmpty) {
+      return 'Cannot enable TenantSealed policy on a non-empty bucket containing unsealed objects, active spools, or multipart uploads';
+    }
+    if (current.mode == S3MockBucketDataMapMode.tenantSealed &&
+        next.mode == S3MockBucketDataMapMode.gatewayInterop &&
+        (isNonEmpty || hasSealed)) {
+      return 'Cannot downgrade TenantSealed bucket to gateway_interop while non-empty or containing sealed DataMaps';
+    }
+    if (next.mode == S3MockBucketDataMapMode.gatewayInterop && hasSealed) {
+      return 'Cannot set gateway_interop on bucket containing sealed DataMaps';
+    }
+    return null;
+  }
+
+  Future<void> _sendDatamapKeyJsonError(
+    HttpRequest req,
+    int statusCode,
+    String code,
+    String message,
+  ) async {
+    req.response.statusCode = statusCode;
+    req.response.headers.contentType = ContentType.json;
+    req.response.headers.set('cache-control', 'no-store');
+    req.response.write(
+      jsonEncode(<String, Object?>{'error': message, 'code': code}),
+    );
+    await req.response.close();
+  }
+
+  Future<void> _sendBlindChunkJsonError(
+    HttpRequest req,
+    int statusCode,
+    String code,
+    String message, {
+    String? deactivationReason,
+  }) async {
+    req.response.statusCode = statusCode;
+    req.response.headers.contentType = ContentType.json;
+    req.response.headers.set('cache-control', 'no-store');
+    req.response.headers.set('x-content-type-options', 'nosniff');
+    req.response.headers.set('referrer-policy', 'no-referrer');
+    if (deactivationReason != null && deactivationReason.isNotEmpty) {
+      req.response.headers.set(
+        'x-s3nomi-deactivation-reason',
+        deactivationReason,
+      );
+    }
+    req.response.write(
+      jsonEncode(<String, Object?>{'code': code, 'message': message}),
+    );
+    await req.response.close();
+  }
+
+  Future<void> _handleDatamapKeyRoute(
+    HttpRequest req,
+    List<String> segments,
+    Uint8List bodyBytes,
+  ) async {
+    if (segments.length != 3) {
+      await _sendDatamapKeyJsonError(
+        req,
+        404,
+        'NotFound',
+        'Datamap key route requires /{bucket}',
+      );
+      return;
+    }
+    final method = req.method.toUpperCase();
+    if (method != 'PUT' && method != 'GET' && method != 'HEAD') {
+      await _sendDatamapKeyJsonError(
+        req,
+        405,
+        'MethodNotAllowed',
+        'Method Not Allowed',
+      );
+      return;
+    }
+    final bucket = segments[2];
+    if (method == 'PUT' && req.requestedUri.query.isNotEmpty) {
+      await _sendDatamapKeyJsonError(
+        req,
+        400,
+        'InvalidArgument',
+        'Query parameters are not allowed on datamap-key control endpoint',
+      );
+      return;
+    }
+    final queryAuth = _parseControlPlaneQueryAuth(
+      req.requestedUri.query,
+      isBlindChunk: false,
+    );
+    if (method != 'PUT' && queryAuth.errorStatus != null) {
+      await _sendDatamapKeyJsonError(
+        req,
+        queryAuth.errorStatus!,
+        queryAuth.errorCode!,
+        queryAuth.errorMessage!,
+      );
+      return;
+    }
+    if (!_isValidS3BucketName(bucket)) {
+      await _sendDatamapKeyJsonError(
+        req,
+        400,
+        'InvalidBucketName',
+        'The specified bucket is not valid',
+      );
+      return;
+    }
+    if (method == 'PUT' && bodyBytes.length > _kMaxDatamapKeyBodyBytes) {
+      await _sendDatamapKeyJsonError(
+        req,
+        413,
+        'EntityTooLarge',
+        'Request body exceeds 16 KiB limit',
+      );
+      return;
+    }
+    final nowMs = _nowMs();
+    String? callerTenant;
+    if (verifySigV4) {
+      if (_hasDirectCredentialInputs(req) || queryAuth.hasDirectCredential) {
+        await _sendDatamapKeyJsonError(
+          req,
+          401,
+          'Unauthorized',
+          'SigV4 authentication is required; direct credentials are not permitted',
+        );
+        return;
+      }
+      final authVals = req.headers['authorization'];
+      if (authVals != null && authVals.length > 1) {
+        await _sendDatamapKeyJsonError(
+          req,
+          401,
+          'Unauthorized',
+          'Multiple authorization headers are not allowed',
+        );
+        return;
+      }
+      final hasSigv4Header =
+          authVals != null &&
+          authVals.length == 1 &&
+          authVals.first.trim().startsWith('AWS4-HMAC-SHA256');
+      final hasSigv4Query =
+          method != 'PUT' &&
+          queryAuth.xAmzAlgorithm != null &&
+          queryAuth.xAmzSignature != null;
+      if ((authVals != null && !hasSigv4Header) ||
+          (!hasSigv4Header && !hasSigv4Query) ||
+          (hasSigv4Header && hasSigv4Query)) {
+        await _sendDatamapKeyJsonError(
+          req,
+          401,
+          'Unauthorized',
+          'SigV4 AWS4-HMAC-SHA256 header or presigned query authentication is required',
+        );
+        return;
+      }
+      final authResult = hasSigv4Header
+          ? verifyRequestSigV4Detailed(
+              req: req,
+              bodyBytes: bodyBytes,
+              credentials: credentials,
+              nowMs: nowMs,
+              isControlPlane: true,
+            )
+          : verifyRequestSigV4PresignedQueryDetailed(
+              req: req,
+              queryAuth: queryAuth,
+              credentials: credentials,
+              nowMs: nowMs,
+            );
+      if (authResult.status != S3SigV4AuthStatus.valid) {
+        await _sendDatamapKeyJsonError(
+          req,
+          403,
+          'AccessDenied',
+          authResult.message,
+        );
+        return;
+      }
+      if (method == 'PUT') {
+        final fresh = _checkAndRecordReplay(
+          accessKey: authResult.accessKey!,
+          requestTimestampSeconds: authResult.requestTimestampSeconds!,
+          signatureHex: authResult.signatureHex!,
+          nowMs: nowMs,
+        );
+        if (!fresh) {
+          await _sendDatamapKeyJsonError(
+            req,
+            403,
+            'AccessDenied',
+            'Forbidden: Replayed SigV4 mutating request signature',
+          );
+          return;
+        }
+      }
+      callerTenant = _resolveTenantForAccessKey(authResult.accessKey!);
+    }
+
+    final deactReason = _effectiveDeactivationReason(callerTenant);
+    if (deactReason != null) {
+      await _sendDatamapKeyJsonError(
+        req,
+        403,
+        'AccessDenied',
+        'Access Denied: Tenant account is deactivated ($deactReason)',
+      );
+      return;
+    }
+
+    final exists =
+        buckets.containsKey(bucket) || persistentBuckets.contains(bucket);
+    if (!exists) {
+      await _sendDatamapKeyJsonError(
+        req,
+        404,
+        'NoSuchBucket',
+        'Bucket not found',
+      );
+      return;
+    }
+    if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
+      await _sendDatamapKeyJsonError(
+        req,
+        403,
+        'AccessDenied',
+        'Access denied: bucket belongs to another tenant',
+      );
+      return;
+    }
+
+    if (method == 'GET' || method == 'HEAD') {
+      final policy =
+          bucketDatamapPolicies[bucket] ??
+          const S3MockBucketDataMapPolicy.unconfigured();
+      req.response.statusCode = 200;
+      req.response.headers.contentType = ContentType.json;
+      req.response.headers.set('cache-control', 'no-store');
+      if (policy.mode == S3MockBucketDataMapMode.tenantSealed) {
+        req.response.headers.set(
+          _kDatamapEncryptionHeader,
+          _kDatamapEncryptionValue,
+        );
+      }
+      if (method == 'GET') {
+        req.response.write(jsonEncode(policy.toJson(bucket)));
+      }
+      await req.response.close();
+      return;
+    }
+
+    // PUT
+    final Map<String, Object?> decodedJson;
+    try {
+      final raw = jsonDecode(utf8.decode(bodyBytes));
+      if (raw is! Map<String, Object?>) {
+        await _sendDatamapKeyJsonError(
+          req,
+          400,
+          'InvalidArgument',
+          'JSON body must be an object',
+        );
+        return;
+      }
+      decodedJson = raw;
+    } on FormatException catch (e) {
+      await _sendDatamapKeyJsonError(
+        req,
+        400,
+        'InvalidArgument',
+        'Invalid JSON payload: ${e.message}',
+      );
+      return;
+    }
+    for (final k in decodedJson.keys) {
+      if (k != 'mode' && k != 'pubkey' && k != 'fingerprint_hex') {
+        await _sendDatamapKeyJsonError(
+          req,
+          400,
+          'InvalidArgument',
+          'Unknown field "$k" in datamap-key payload',
+        );
+        return;
+      }
+    }
+    final modeRaw = decodedJson['mode'];
+    final pubkeyRaw = decodedJson['pubkey'];
+    final fpRaw = decodedJson['fingerprint_hex'];
+    if (modeRaw != null && modeRaw is! String) {
+      await _sendDatamapKeyJsonError(
+        req,
+        400,
+        'InvalidArgument',
+        'Field "mode" must be a string',
+      );
+      return;
+    }
+    final modeStr = modeRaw as String?;
+    final nowIso = DateTime.fromMillisecondsSinceEpoch(
+      nowMs,
+      isUtc: true,
+    ).toIso8601String();
+    final S3MockBucketDataMapPolicy nextPolicy;
+    if (modeStr == null || modeStr == 'tenant_sealed') {
+      if (pubkeyRaw is! String || pubkeyRaw.isEmpty) {
+        await _sendDatamapKeyJsonError(
+          req,
+          400,
+          'InvalidArgument',
+          "Missing required 'pubkey' field for tenant_sealed mode",
+        );
+        return;
+      }
+      final parsedPk = S3MockDatamapCrypto.decodeAndValidatePubkeyB64(
+        pubkeyRaw,
+      );
+      if (parsedPk == null) {
+        await _sendDatamapKeyJsonError(
+          req,
+          400,
+          'InvalidArgument',
+          'Invalid tenant DataMap public key',
+        );
+        return;
+      }
+      if (fpRaw != null) {
+        if (fpRaw is! String ||
+            !S3MockDatamapCrypto.constantTimeEquals(
+              utf8.encode(parsedPk.fingerprintHex),
+              utf8.encode(fpRaw),
+            )) {
+          await _sendDatamapKeyJsonError(
+            req,
+            400,
+            'InvalidArgument',
+            'Provided fingerprint_hex does not match the public key',
+          );
+          return;
+        }
+      }
+      nextPolicy = S3MockBucketDataMapPolicy.tenantSealed(
+        pubkeyB64: parsedPk.canonicalB64,
+        fingerprintHex: parsedPk.fingerprintHex,
+        updatedAtIso8601: nowIso,
+      );
+    } else if (modeStr == 'gateway_interop') {
+      if (pubkeyRaw != null || fpRaw != null) {
+        await _sendDatamapKeyJsonError(
+          req,
+          400,
+          'InvalidArgument',
+          'gateway_interop mode must not specify pubkey or fingerprint_hex',
+        );
+        return;
+      }
+      nextPolicy = S3MockBucketDataMapPolicy.gatewayInterop(
+        updatedAtIso8601: nowIso,
+      );
+    } else if (modeStr == 'unconfigured') {
+      await _sendDatamapKeyJsonError(
+        req,
+        400,
+        'InvalidArgument',
+        'Cannot explicitly set bucket DataMap policy to unconfigured',
+      );
+      return;
+    } else {
+      await _sendDatamapKeyJsonError(
+        req,
+        400,
+        'InvalidArgument',
+        "Unsupported DataMap policy mode '$modeStr'",
+      );
+      return;
+    }
+
+    final currentPolicy =
+        bucketDatamapPolicies[bucket] ??
+        const S3MockBucketDataMapPolicy.unconfigured();
+    final conflict = _validateDatamapPolicyTransition(
+      bucket: bucket,
+      current: currentPolicy,
+      next: nextPolicy,
+      inlineBootstrap: false,
+    );
+    if (conflict != null) {
+      await _sendDatamapKeyJsonError(
+        req,
+        409,
+        'BucketDataMapPolicyConflict',
+        conflict,
+      );
+      return;
+    }
+
+    bucketDatamapPolicies[bucket] = nextPolicy;
+    req.response.statusCode = 200;
+    req.response.headers.contentType = ContentType.json;
+    req.response.headers.set('cache-control', 'no-store');
+    if (nextPolicy.mode == S3MockBucketDataMapMode.tenantSealed) {
+      req.response.headers.set(
+        _kDatamapEncryptionHeader,
+        _kDatamapEncryptionValue,
+      );
+    }
+    req.response.write(jsonEncode(nextPolicy.toJson(bucket)));
+    await req.response.close();
+  }
+
+  Future<void> _handleBlindChunkRoute(
+    HttpRequest req,
+    List<String> segments,
+  ) async {
+    if (req.method.toUpperCase() != 'GET') {
+      await _sendBlindChunkJsonError(
+        req,
+        405,
+        'MethodNotAllowed',
+        'Only GET is allowed on blind chunk proxy endpoint',
+      );
+      return;
+    }
+    if (segments.length != 3) {
+      await _sendBlindChunkJsonError(
+        req,
+        404,
+        'NotFound',
+        'Blind chunk route requires /{xorname}',
+      );
+      return;
+    }
+    final queryAuth = _parseControlPlaneQueryAuth(
+      req.requestedUri.query,
+      isBlindChunk: true,
+    );
+    if (queryAuth.errorStatus != null) {
+      await _sendBlindChunkJsonError(
+        req,
+        queryAuth.errorStatus!,
+        queryAuth.errorCode!,
+        queryAuth.errorMessage!,
+      );
+      return;
+    }
+    if (req.headers['x-amz-security-token'] != null) {
+      await _sendBlindChunkJsonError(
+        req,
+        400,
+        'InvalidArgument',
+        'X-Amz-Security-Token is not supported on blind chunk proxy endpoint',
+      );
+      return;
+    }
+
+    String? callerTenant;
+    if (verifySigV4) {
+      if (_hasDirectCredentialInputs(req)) {
+        await _sendBlindChunkJsonError(
+          req,
+          401,
+          'Unauthorized',
+          'Strict AWS SigV4 authentication is required',
+        );
+        return;
+      }
+      final authVals = req.headers['authorization'];
+      if (authVals != null && authVals.length > 1) {
+        await _sendBlindChunkJsonError(
+          req,
+          401,
+          'Unauthorized',
+          'Strict AWS SigV4 authentication is required',
+        );
+        return;
+      }
+      final hasSigv4Header =
+          authVals != null &&
+          authVals.length == 1 &&
+          authVals.first.startsWith('AWS4-HMAC-SHA256 ');
+      final hasSigv4Query =
+          queryAuth.xAmzAlgorithm != null && queryAuth.xAmzSignature != null;
+      if ((authVals != null && !hasSigv4Header) ||
+          (!hasSigv4Header && !hasSigv4Query) ||
+          (hasSigv4Header && hasSigv4Query)) {
+        await _sendBlindChunkJsonError(
+          req,
+          401,
+          'Unauthorized',
+          'Strict AWS SigV4 authentication is required',
+        );
+        return;
+      }
+      final authResult = hasSigv4Header
+          ? verifyRequestSigV4Detailed(
+              req: req,
+              bodyBytes: Uint8List(0),
+              credentials: credentials,
+              nowMs: _nowMs(),
+              isControlPlane: true,
+            )
+          : verifyRequestSigV4PresignedQueryDetailed(
+              req: req,
+              queryAuth: queryAuth,
+              credentials: credentials,
+              nowMs: _nowMs(),
+            );
+      if (authResult.status != S3SigV4AuthStatus.valid) {
+        await _sendBlindChunkJsonError(
+          req,
+          403,
+          'AccessDenied',
+          authResult.message,
+        );
+        return;
+      }
+      callerTenant = _resolveTenantForAccessKey(authResult.accessKey!);
+    }
+
+    final deactReason = _effectiveDeactivationReason(callerTenant);
+    if (deactReason != null) {
+      await _sendBlindChunkJsonError(
+        req,
+        403,
+        'AccessDenied',
+        'Tenant account is deactivated or subscription has expired',
+        deactivationReason: deactReason,
+      );
+      return;
+    }
+
+    final xornameRaw = segments[2];
+    if (xornameRaw.length != 64 ||
+        !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(xornameRaw)) {
+      await _sendBlindChunkJsonError(
+        req,
+        400,
+        'InvalidChunkAddress',
+        'Chunk address must be an exact 64-character ASCII hexadecimal XorName',
+      );
+      return;
+    }
+    final xornameHex = xornameRaw.toLowerCase();
+    final chunkBytes = chunksByXornameHex[xornameHex];
+    if (chunkBytes == null) {
+      await _sendBlindChunkJsonError(
+        req,
+        404,
+        'ChunkNotFound',
+        'Chunk not found on network',
+      );
+      return;
+    }
+    if (S3MockDatamapCrypto.blake3Hex(chunkBytes) != xornameHex) {
+      await _sendBlindChunkJsonError(
+        req,
+        502,
+        'ChunkIntegrityError',
+        'Retrieved chunk failed content-address integrity check',
+      );
+      return;
+    }
+    final egressTenant = callerTenant ?? 'test-tenant';
+    chunkRawBytesByTenant[egressTenant] =
+        (chunkRawBytesByTenant[egressTenant] ?? 0) + chunkBytes.length;
+    chunkEgressBytesByTenant[egressTenant] =
+        (chunkEgressBytesByTenant[egressTenant] ?? 0) + chunkBytes.length;
+
+    req.response.statusCode = 200;
+    req.response.headers.contentType = ContentType(
+      'application',
+      'octet-stream',
+    );
+    req.response.headers.set('cache-control', 'no-store');
+    req.response.headers.set('x-content-type-options', 'nosniff');
+    req.response.headers.set('referrer-policy', 'no-referrer');
+    req.response.contentLength = chunkBytes.length;
+    req.response.add(chunkBytes);
+    await req.response.close();
+  }
+
+  Future<void> _handleUploadPartCopy(
+    HttpRequest req, {
+    required String bucket,
+    required String key,
+    required String uploadId,
+    required int partNum,
+    required String rawCopySource,
+    String? callerTenant,
+  }) async {
+    if (abortedUploadIds.contains(uploadId) ||
+        completedUploadIds.contains(uploadId)) {
+      await _sendS3ErrorXml(req, 404, 'NoSuchUpload', 'Upload ID not found');
+      return;
+    }
+    final meta = multipartUploadMeta[uploadId];
+    final parts = multipartUploads[uploadId];
+    if (meta == null || parts == null) {
+      await _sendS3ErrorXml(req, 404, 'NoSuchUpload', 'Upload ID not found');
+      return;
+    }
+    if (_isBucketOwnedByOtherTenant(callerTenant, meta.bucket)) {
+      await _sendS3ErrorXml(
+        req,
+        403,
+        'AccessDenied',
+        'Access Denied: Bucket belongs to another tenant',
+      );
+      return;
+    }
+    if (meta.bucket != bucket || meta.key != key) {
+      await _sendS3ErrorXml(req, 404, 'NoSuchUpload', 'Upload ID not found');
+      return;
+    }
+    if (partNum < 1 || partNum > 10000) {
+      await _sendS3ErrorXml(
+        req,
+        400,
+        'InvalidArgument',
+        'Part number must be an integer between 1 and 10000, inclusive',
+      );
+      return;
+    }
+    var trimmedSource = rawCopySource.trim();
+    final qIdx = trimmedSource.indexOf('?');
+    if (qIdx >= 0) trimmedSource = trimmedSource.substring(0, qIdx);
+    if (trimmedSource.startsWith('/')) {
+      trimmedSource = trimmedSource.substring(1);
+    }
+    final slashIdx = trimmedSource.indexOf('/');
+    if (slashIdx <= 0 || slashIdx == trimmedSource.length - 1) {
+      await _sendS3ErrorXml(
+        req,
+        400,
+        'InvalidArgument',
+        'Invalid x-amz-copy-source header',
+      );
+      return;
+    }
+    final String srcBucket;
+    final String srcKey;
+    try {
+      srcBucket = Uri.decodeComponent(trimmedSource.substring(0, slashIdx));
+      srcKey = trimmedSource
+          .substring(slashIdx + 1)
+          .split('/')
+          .map(Uri.decodeComponent)
+          .join('/');
+    } on FormatException {
+      await _sendS3ErrorXml(
+        req,
+        400,
+        'InvalidArgument',
+        'Invalid percent-encoding in x-amz-copy-source header',
+      );
+      return;
+    }
+    if (_isBucketOwnedByOtherTenant(callerTenant, srcBucket)) {
+      await _sendS3ErrorXml(
+        req,
+        403,
+        'AccessDenied',
+        'Access Denied: Source bucket belongs to another tenant',
+      );
+      return;
+    }
+    final srcBucketMap = buckets[srcBucket];
+    if (srcBucketMap == null) {
+      await _sendS3ErrorXml(
+        req,
+        404,
+        'NoSuchBucket',
+        'The specified source bucket does not exist',
+      );
+      return;
+    }
+    final srcObj = srcBucketMap[srcKey];
+    if (srcObj == null) {
+      await _sendS3ErrorXml(
+        req,
+        404,
+        'NoSuchKey',
+        'The specified source key does not exist',
+      );
+      return;
+    }
+    if (srcObj.dataMap.startsWith(S3MockDatamapCrypto.sealedPrefix)) {
+      await _sendS3ErrorXml(
+        req,
+        403,
+        'TenantSealedDataMap',
+        'UploadPartCopy is not permitted from a tenant-sealed object',
+      );
+      return;
+    }
+    var partBytes = srcObj.bytes;
+    final copyRange = req.headers.value('x-amz-copy-source-range');
+    if (copyRange != null) {
+      final trimmedRange = copyRange.trim();
+      if (!trimmedRange.startsWith('bytes=')) {
+        await _sendS3ErrorXml(
+          req,
+          400,
+          'InvalidArgument',
+          'Invalid x-amz-copy-source-range header',
+        );
+        return;
+      }
+      final rangeParts = trimmedRange.substring(6).split('-');
+      if (rangeParts.length != 2) {
+        await _sendS3ErrorXml(
+          req,
+          400,
+          'InvalidArgument',
+          'Invalid x-amz-copy-source-range header',
+        );
+        return;
+      }
+      final start = int.tryParse(rangeParts[0]);
+      final end = int.tryParse(rangeParts[1]);
+      if (start == null || end == null || start < 0 || end < 0) {
+        await _sendS3ErrorXml(
+          req,
+          400,
+          'InvalidArgument',
+          'Invalid x-amz-copy-source-range header',
+        );
+        return;
+      }
+      if (start > end || end >= partBytes.length) {
+        await _sendS3ErrorXml(
+          req,
+          400,
+          'InvalidArgument',
+          'Range specified is not valid for source object of size ${partBytes.length}',
+        );
+        return;
+      }
+      partBytes = Uint8List.fromList(partBytes.sublist(start, end + 1));
+    }
+    final partEtag = blake3Hex(partBytes);
+    parts[partNum] = partBytes;
+    multipartPartEtags.putIfAbsent(uploadId, () => <int, String>{})[partNum] =
+        partEtag;
+    req.response.statusCode = 200;
+    req.response.headers.contentType = ContentType('application', 'xml');
+    req.response.write(
+      '<?xml version="1.0" encoding="UTF-8"?>'
+      '<CopyPartResult>'
+      '<LastModified>${xmlEscape(DateTime.now().toUtc().toIso8601String())}</LastModified>'
+      '<ETag>"$partEtag"</ETag>'
+      '</CopyPartResult>',
+    );
     await req.response.close();
   }
 }

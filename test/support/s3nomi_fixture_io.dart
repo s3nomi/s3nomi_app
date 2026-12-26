@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 class S3nomiCredentials {
   final String accessKey;
   final String secretKey;
@@ -19,7 +21,8 @@ class S3nomiCredentials {
 }
 
 class S3nomiTestFixture {
-  static const String _fixtureAdminToken = 's3nomi-test-fixture-admin-token';
+  static const String fixtureAdminToken = 's3nomi-test-fixture-admin-token';
+  static const String _fixtureAdminToken = fixtureAdminToken;
 
   final int port;
   final String tenant;
@@ -27,11 +30,22 @@ class S3nomiTestFixture {
   String? metricsToken;
   late final Directory runDir;
   Process? _serverProcess;
+  Process? _orderWatcherProcess;
+  Process? _siteProcess;
+  int? _sitePort;
+  String? _ordersFilePath;
   S3nomiCredentials? _credentials;
   RandomAccessFile? _devnetLock;
   bool _sandboxPrepared = false;
 
   S3nomiCredentials get credentials => _credentials!;
+  String get adminToken => _fixtureAdminToken;
+  int? get sitePort => _sitePort;
+  String? get siteOrigin =>
+      _sitePort == null ? null : 'http://127.0.0.1:$_sitePort';
+  String? get ordersFilePath => _ordersFilePath;
+  String? get ordersResultsFilePath =>
+      _ordersFilePath == null ? null : '$_ordersFilePath.results.jsonl';
 
   S3nomiTestFixture({
     required this.port,
@@ -49,10 +63,93 @@ class S3nomiTestFixture {
     return port;
   }
 
+  static List<String> _resolveRepoBaseDirs({
+    required String envVarName,
+    required List<String> fallbackRelativeDirs,
+  }) {
+    final envDir = Platform.environment[envVarName]?.trim();
+    if (envDir != null && envDir.isNotEmpty && Directory(envDir).existsSync()) {
+      return <String>[Directory(envDir).absolute.path];
+    }
+    return fallbackRelativeDirs;
+  }
+
+  static String? resolveS3nomiDir() {
+    for (final base in _resolveRepoBaseDirs(
+      envVarName: 'S3NOMI_DIR',
+      fallbackRelativeDirs: const <String>['../s3nomi', '../../s3nomi'],
+    )) {
+      if (Directory(base).existsSync()) {
+        return Directory(base).absolute.path;
+      }
+    }
+    return null;
+  }
+
+  static String? resolveS3nomiSiteDir() {
+    for (final base in _resolveRepoBaseDirs(
+      envVarName: 'S3NOMI_SITE_DIR',
+      fallbackRelativeDirs: const <String>[
+        '../s3nomi_site',
+        '../../s3nomi_site',
+      ],
+    )) {
+      if (Directory(base).existsSync()) {
+        return Directory(base).absolute.path;
+      }
+    }
+    return null;
+  }
+
+  static String? findAnvilBinary() {
+    final explicit = Platform.environment['ANVIL_BIN']?.trim();
+    if (explicit != null &&
+        explicit.isNotEmpty &&
+        File(explicit).existsSync()) {
+      return File(explicit).absolute.path;
+    }
+    final anvilName = Platform.isWindows ? 'anvil.exe' : 'anvil';
+    final s3nomiBaseDirs = _resolveRepoBaseDirs(
+      envVarName: 'S3NOMI_DIR',
+      fallbackRelativeDirs: const <String>['../s3nomi', '../../s3nomi'],
+    );
+    for (final base in s3nomiBaseDirs) {
+      for (final rel in <String>[
+        '$base/target/release/$anvilName',
+        '$base/target/debug/$anvilName',
+      ]) {
+        if (File(rel).existsSync()) {
+          return File(rel).absolute.path;
+        }
+      }
+    }
+    final envPath = Platform.environment['PATH'] ?? '';
+    final sep = Platform.isWindows ? ';' : ':';
+    for (final dir in envPath.split(sep)) {
+      if (dir.trim().isEmpty) continue;
+      final candidate = Platform.isWindows
+          ? '$dir\\$anvilName'
+          : '$dir/$anvilName';
+      if (File(candidate).existsSync()) {
+        return File(candidate).absolute.path;
+      }
+    }
+    final home = Platform.environment['HOME'];
+    if (home != null && File('$home/.foundry/bin/$anvilName').existsSync()) {
+      return File('$home/.foundry/bin/$anvilName').absolute.path;
+    }
+    return null;
+  }
+
   static String? findBinary(String name) {
+    if (name == 'anvil') {
+      return findAnvilBinary();
+    }
+    final isSite = name == 's3nomi_site' || name == 's3nomi-site';
     final candidateNames = <String>[
       name,
       if (name == 'onboard') 's3nomi-onboard',
+      if (isSite) 's3nomi_site',
     ];
     for (final binName in candidateNames) {
       final envOverride = Platform
@@ -63,15 +160,24 @@ class S3nomiTestFixture {
         return File(envOverride).absolute.path;
       }
     }
-    final s3nomiDir = Platform.environment['S3NOMI_DIR']?.trim();
-    final baseDirs = (s3nomiDir != null && s3nomiDir.isNotEmpty)
-        ? <String>[s3nomiDir]
-        : const <String>['../s3nomi', '../../s3nomi'];
+    final baseDirs = isSite
+        ? _resolveRepoBaseDirs(
+            envVarName: 'S3NOMI_SITE_DIR',
+            fallbackRelativeDirs: const <String>[
+              '../s3nomi_site',
+              '../../s3nomi_site',
+            ],
+          )
+        : _resolveRepoBaseDirs(
+            envVarName: 'S3NOMI_DIR',
+            fallbackRelativeDirs: const <String>['../s3nomi', '../../s3nomi'],
+          );
+    final suffix = Platform.isWindows ? '.exe' : '';
     final paths = <String>[
       for (final base in baseDirs)
         for (final binName in candidateNames) ...[
-          '$base/target/release/$binName',
-          '$base/target/debug/$binName',
+          '$base/target/release/$binName$suffix',
+          '$base/target/debug/$binName$suffix',
         ],
     ];
     for (final p in paths) {
@@ -82,22 +188,7 @@ class S3nomiTestFixture {
     return null;
   }
 
-  static bool hasAnvilBinary() {
-    final envPath = Platform.environment['PATH'] ?? '';
-    final sep = Platform.isWindows ? ';' : ':';
-    for (final dir in envPath.split(sep)) {
-      if (dir.trim().isEmpty) continue;
-      final candidate = Platform.isWindows ? '$dir\\anvil.exe' : '$dir/anvil';
-      if (File(candidate).existsSync()) {
-        return true;
-      }
-    }
-    final home = Platform.environment['HOME'];
-    if (home != null && File('$home/.foundry/bin/anvil').existsSync()) {
-      return true;
-    }
-    return false;
-  }
+  static bool hasAnvilBinary() => findAnvilBinary() != null;
 
   static String? get liveDaemonSkipReason {
     final requireLive = Platform.environment['S3NOMI_REQUIRE_LIVE_DAEMON'];
@@ -105,10 +196,10 @@ class S3nomiTestFixture {
       return null;
     }
     if (findBinary('onboard') == null || findBinary('s3nomi') == null) {
-      return 'Sibling ../s3nomi release binaries (onboard/s3nomi) not present in standalone environment';
+      return 'Sibling ../s3nomi binaries (onboard/s3nomi) not present in standalone environment';
     }
     if (!hasAnvilBinary()) {
-      return 'Foundry anvil binary not present in PATH for s3nomi --devnet';
+      return 'Foundry anvil binary not present in ANVIL_BIN, ../s3nomi/target/{release,debug}, PATH, or ~/.foundry/bin for s3nomi --devnet';
     }
     return null;
   }
@@ -136,51 +227,112 @@ class S3nomiTestFixture {
     return descendants;
   }
 
+  Future<void> _stopManagedProcess(
+    Process proc, {
+    Duration postStopDelay = Duration.zero,
+  }) async {
+    final pid = proc.pid;
+    final descendants = await _collectDescendantPids(pid);
+    proc.kill(ProcessSignal.sigterm);
+    for (final childPid in descendants.reversed) {
+      try {
+        Process.killPid(childPid, ProcessSignal.sigterm);
+      } catch (_) {}
+    }
+    try {
+      await proc.exitCode.timeout(const Duration(seconds: 5));
+    } catch (_) {
+      try {
+        await Process.run('pkill', ['-TERM', '-P', '$pid']);
+      } catch (_) {}
+      try {
+        await proc.exitCode.timeout(const Duration(seconds: 2));
+      } catch (_) {
+        for (final childPid in descendants.reversed) {
+          try {
+            Process.killPid(childPid, ProcessSignal.sigkill);
+          } catch (_) {}
+        }
+        try {
+          await Process.run('pkill', ['-KILL', '-P', '$pid']);
+        } catch (_) {}
+        proc.kill(ProcessSignal.sigkill);
+        try {
+          await proc.exitCode.timeout(const Duration(seconds: 1));
+        } catch (_) {}
+      }
+    }
+    for (final childPid in descendants.reversed) {
+      try {
+        Process.killPid(childPid, ProcessSignal.sigkill);
+      } catch (_) {}
+    }
+    try {
+      await Process.run('pkill', ['-KILL', '-P', '$pid']);
+    } catch (_) {}
+    if (postStopDelay > Duration.zero) {
+      await Future.delayed(postStopDelay);
+    }
+  }
+
   Future<void> _stopServerProcess() async {
     if (_serverProcess != null) {
       final proc = _serverProcess!;
       _serverProcess = null;
-      final pid = proc.pid;
-      final descendants = await _collectDescendantPids(pid);
-      proc.kill(ProcessSignal.sigterm);
-      for (final childPid in descendants.reversed) {
-        try {
-          Process.killPid(childPid, ProcessSignal.sigterm);
-        } catch (_) {}
-      }
-      try {
-        await proc.exitCode.timeout(const Duration(seconds: 5));
-      } catch (_) {
-        try {
-          await Process.run('pkill', ['-TERM', '-P', '$pid']);
-        } catch (_) {}
-        try {
-          await proc.exitCode.timeout(const Duration(seconds: 2));
-        } catch (_) {
-          for (final childPid in descendants.reversed) {
-            try {
-              Process.killPid(childPid, ProcessSignal.sigkill);
-            } catch (_) {}
-          }
-          try {
-            await Process.run('pkill', ['-KILL', '-P', '$pid']);
-          } catch (_) {}
-          proc.kill(ProcessSignal.sigkill);
-          try {
-            await proc.exitCode.timeout(const Duration(seconds: 1));
-          } catch (_) {}
-        }
-      }
-      for (final childPid in descendants.reversed) {
-        try {
-          Process.killPid(childPid, ProcessSignal.sigkill);
-        } catch (_) {}
-      }
-      try {
-        await Process.run('pkill', ['-KILL', '-P', '$pid']);
-      } catch (_) {}
-      await Future.delayed(const Duration(milliseconds: 600));
+      await _stopManagedProcess(
+        proc,
+        postStopDelay: const Duration(milliseconds: 600),
+      );
     }
+  }
+
+  Future<void> stopOrderWatcher() async {
+    if (_orderWatcherProcess != null) {
+      final proc = _orderWatcherProcess!;
+      _orderWatcherProcess = null;
+      await _stopManagedProcess(proc);
+    }
+  }
+
+  Future<void> stopSite() async {
+    _sitePort = null;
+    if (_siteProcess != null) {
+      final proc = _siteProcess!;
+      _siteProcess = null;
+      await _stopManagedProcess(proc);
+    }
+  }
+
+  static const List<String> _kChildEnvAllowlist = <String>[
+    'PATH',
+    'HOME',
+    'TMPDIR',
+    'LANG',
+    'LC_ALL',
+    'RUST_LOG',
+    'USER',
+  ];
+
+  static Map<String, String> _buildIsolatedEnv({
+    Map<String, String> extra = const <String, String>{},
+    String? pathPrefix,
+  }) {
+    final env = <String, String>{};
+    for (final key in _kChildEnvAllowlist) {
+      final value = Platform.environment[key];
+      if (value != null && value.isNotEmpty) {
+        env[key] = value;
+      }
+    }
+    if (pathPrefix != null && pathPrefix.isNotEmpty) {
+      final sep = Platform.isWindows ? ';' : ':';
+      final currentPath = env['PATH'] ?? '';
+      env['PATH'] = currentPath.isEmpty
+          ? pathPrefix
+          : '$pathPrefix$sep$currentPath';
+    }
+    env.addAll(extra);
+    return env;
   }
 
   Future<void> _spawnServerAndWaitForHealth(
@@ -194,43 +346,47 @@ class S3nomiTestFixture {
     var isHealthy = false;
     final redirectOp = appendLog ? '>>' : '>';
 
+    final anvilBin = findAnvilBinary();
+    final serverEnv = _buildIsolatedEnv(
+      pathPrefix: anvilBin != null ? File(anvilBin).parent.path : null,
+      extra: const <String, String>{
+        'S3NOMI_ADMIN_TOKEN': _fixtureAdminToken,
+        'S3NOMI_DEVNET_ALLOW_IMMEDIATE_SHARES': '1',
+      },
+    );
+
     for (var attempt = 1; attempt <= 3 && !isHealthy; attempt++) {
       var exitedEarly = false;
-      _serverProcess = await Process.start(
-        'bash',
-        [
-          '-c',
-          'exec "\$0" "\$@" $redirectOp "${logFile.path}" 2>&1',
-          s3nomiBin,
-          '--bind',
-          '127.0.0.1:$port',
-          '--db',
-          dbPath,
-          '--spool-dir',
-          spoolPath,
-          '--max-spool-gb',
-          '20',
-          '--upload-workers',
-          '2',
-          '--download-workers',
-          '4',
-          '--commit-batch-size',
-          '5',
-          '--commit-window-ms',
-          '100',
-          '--devnet',
-          if (metricsToken != null && metricsToken!.isNotEmpty) ...[
-            '--metrics-token',
-            metricsToken!,
-          ],
-          '--log-level',
-          's3nomi=debug,ant_core=info,s3s=info,warn',
+      _serverProcess = await Process.start('bash', [
+        '-c',
+        'log="\$1"; bin="\$2"; shift 2; exec "\$bin" "\$@" $redirectOp "\$log" 2>&1',
+        '_',
+        logFile.path,
+        s3nomiBin,
+        '--bind',
+        '127.0.0.1:$port',
+        '--db',
+        dbPath,
+        '--spool-dir',
+        spoolPath,
+        '--max-spool-gb',
+        '20',
+        '--upload-workers',
+        '2',
+        '--download-workers',
+        '4',
+        '--commit-batch-size',
+        '5',
+        '--commit-window-ms',
+        '100',
+        '--devnet',
+        if (metricsToken != null && metricsToken!.isNotEmpty) ...[
+          '--metrics-token',
+          metricsToken!,
         ],
-        environment: const <String, String>{
-          'S3NOMI_ADMIN_TOKEN': _fixtureAdminToken,
-          'S3NOMI_DEVNET_ALLOW_IMMEDIATE_SHARES': '1',
-        },
-      );
+        '--log-level',
+        's3nomi=debug,ant_core=info,s3s=info,warn',
+      ], environment: serverEnv);
       unawaited(
         _serverProcess!.exitCode.then((_) {
           exitedEarly = true;
@@ -349,7 +505,7 @@ class S3nomiTestFixture {
         bucketName,
         '--quota-gb',
         '$quotaGb',
-      ]);
+      ], environment: _buildIsolatedEnv());
       if (res.exitCode != 0) {
         throw StateError('Onboard failed: ${res.stderr}');
       }
@@ -460,23 +616,7 @@ class S3nomiTestFixture {
       }
       final dbPath = '${runDir.path}/s3nomi.db';
 
-      // 1. Onboard tenant (including a dotted s3nomi bucket 'b.test' and the primary bucket)
-      final onboardSecondaryRes = await Process.run(onboardBin, [
-        '--db',
-        dbPath,
-        '--tenant',
-        tenant,
-        '--bucket',
-        'b.test',
-        '--quota-gb',
-        '10',
-      ]);
-      if (onboardSecondaryRes.exitCode != 0) {
-        throw StateError(
-          'Onboard b.test failed: ${onboardSecondaryRes.stderr}',
-        );
-      }
-
+      // 1. Onboard tenant with the primary bucket once (modern onboard rejects duplicate tenant creation).
       final onboardRes = await Process.run(onboardBin, [
         '--db',
         dbPath,
@@ -486,7 +626,7 @@ class S3nomiTestFixture {
         bucket,
         '--quota-gb',
         '10',
-      ]);
+      ], environment: _buildIsolatedEnv());
 
       if (onboardRes.exitCode != 0) {
         throw StateError('Onboard failed: ${onboardRes.stderr}');
@@ -519,6 +659,264 @@ class S3nomiTestFixture {
         spoolDir.path,
         logFile,
         appendLog: false,
+      );
+
+      // 3. Provision the dotted secondary bucket 'b.test' via S3 CreateBucket when distinct from primary.
+      if (bucket != 'b.test') {
+        await _createSecondaryBucketSigV4(_credentials!, 'b.test');
+      }
+    } catch (_) {
+      await stop();
+      rethrow;
+    }
+  }
+
+  Future<void> _createSecondaryBucketSigV4(
+    S3nomiCredentials creds,
+    String bucketName,
+  ) async {
+    final uri = Uri.parse('${creds.endpoint}/$bucketName');
+    final now = DateTime.now().toUtc();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final dateStamp =
+        '${now.year.toString().padLeft(4, '0')}${two(now.month)}${two(now.day)}';
+    final amzDate =
+        '${dateStamp}T${two(now.hour)}${two(now.minute)}${two(now.second)}Z';
+    const region = 'us-east-1';
+    const service = 's3';
+    final payloadHash = sha256.convert(const <int>[]).toString();
+    final invocationId = 'fixture-create-${now.microsecondsSinceEpoch}';
+    final hostHeader = '${uri.host}:${uri.port}';
+    final headers = <String, String>{
+      'amz-sdk-invocation-id': invocationId,
+      'host': hostHeader,
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+    };
+    final sortedNames = headers.keys.toList()..sort();
+    final signedHeaders = sortedNames.join(';');
+    final canonicalHeaders = sortedNames
+        .map((k) => '$k:${headers[k]!}\n')
+        .join();
+    final canonicalRequest =
+        'PUT\n/$bucketName\n\n$canonicalHeaders\n$signedHeaders\n$payloadHash';
+    final scope = '$dateStamp/$region/$service/aws4_request';
+    final stringToSign =
+        'AWS4-HMAC-SHA256\n$amzDate\n$scope\n'
+        '${sha256.convert(utf8.encode(canonicalRequest))}';
+    final kDate = Hmac(
+      sha256,
+      utf8.encode('AWS4${creds.secretKey}'),
+    ).convert(utf8.encode(dateStamp)).bytes;
+    final kRegion = Hmac(sha256, kDate).convert(utf8.encode(region)).bytes;
+    final kService = Hmac(sha256, kRegion).convert(utf8.encode(service)).bytes;
+    final kSigning = Hmac(
+      sha256,
+      kService,
+    ).convert(utf8.encode('aws4_request')).bytes;
+    final signature = Hmac(
+      sha256,
+      kSigning,
+    ).convert(utf8.encode(stringToSign)).toString().toLowerCase();
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await client.putUrl(uri);
+      req.headers.set('amz-sdk-invocation-id', invocationId);
+      req.headers.set('x-amz-content-sha256', payloadHash);
+      req.headers.set('x-amz-date', amzDate);
+      req.headers.set(
+        'authorization',
+        'AWS4-HMAC-SHA256 Credential=${creds.accessKey}/$scope, '
+            'SignedHeaders=$signedHeaders, Signature=$signature',
+      );
+      final resp = await req.close();
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode != 200 && resp.statusCode != 409) {
+        throw StateError(
+          'CreateBucket $bucketName failed (${resp.statusCode}): $body',
+        );
+      }
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Starts `onboard --watch-orders <orders.jsonl>` pointing at this fixture's
+  /// loopback `s3nomi` admin endpoint and devnet blind-index defaults.
+  Future<String> startOrderWatcher({String? ordersPath}) async {
+    final onboardBin = findBinary('onboard');
+    if (onboardBin == null) {
+      throw StateError('onboard binary not found for --watch-orders');
+    }
+    if (!runDir.existsSync()) {
+      runDir.createSync(recursive: true);
+    }
+    final resolvedOrders = (ordersPath != null && ordersPath.trim().isNotEmpty)
+        ? File(ordersPath.trim()).absolute.path
+        : '${runDir.path}/orders.jsonl';
+    final ordersFile = File(resolvedOrders);
+    ordersFile.parent.createSync(recursive: true);
+    if (!ordersFile.existsSync()) {
+      ordersFile.createSync(recursive: true);
+    }
+    await stopOrderWatcher();
+    _ordersFilePath = resolvedOrders;
+    final watcherLog = File('${runDir.path}/onboard_watcher.log');
+    final endpoint = 'http://127.0.0.1:$port';
+    var exitedEarly = false;
+    final proc = await Process.start(
+      'bash',
+      [
+        '-c',
+        'log="\$1"; bin="\$2"; shift 2; exec "\$bin" "\$@" > "\$log" 2>&1',
+        '_',
+        watcherLog.path,
+        onboardBin,
+        '--watch-orders',
+        resolvedOrders,
+        '--admin-url',
+        endpoint,
+        '--endpoint-url',
+        endpoint,
+        '--devnet',
+      ],
+      environment: _buildIsolatedEnv(
+        extra: const <String, String>{'S3NOMI_ADMIN_TOKEN': _fixtureAdminToken},
+      ),
+    );
+    _orderWatcherProcess = proc;
+    unawaited(
+      proc.exitCode.then((_) {
+        exitedEarly = true;
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (exitedEarly) {
+      final errLog = watcherLog.existsSync()
+          ? watcherLog.readAsStringSync()
+          : 'no log';
+      await stopOrderWatcher();
+      throw StateError('onboard --watch-orders exited early. Log:\n$errLog');
+    }
+    return resolvedOrders;
+  }
+
+  /// Starts `s3nomi_site` on an ephemeral loopback port wired to the same
+  /// `orders.jsonl` queue and loopback `s3nomi` admin endpoint as this fixture.
+  Future<String> startSite({
+    String? ordersPath,
+    int? sitePort,
+    String? siteWorkDir,
+  }) async {
+    final siteBin = findBinary('s3nomi_site');
+    if (siteBin == null) {
+      throw StateError(
+        's3nomi_site binary not found. Build ../s3nomi_site or set S3NOMI_SITE_BIN.',
+      );
+    }
+    if (!runDir.existsSync()) {
+      runDir.createSync(recursive: true);
+    }
+    final resolvedOrders = (ordersPath != null && ordersPath.trim().isNotEmpty)
+        ? File(ordersPath.trim()).absolute.path
+        : (_ordersFilePath ?? '${runDir.path}/orders.jsonl');
+    final ordersFile = File(resolvedOrders);
+    ordersFile.parent.createSync(recursive: true);
+    if (!ordersFile.existsSync()) {
+      ordersFile.createSync(recursive: true);
+    }
+    _ordersFilePath = resolvedOrders;
+    final resolvedSitePort = sitePort ?? await findAvailablePort();
+    final origin = 'http://127.0.0.1:$resolvedSitePort';
+    final resolvedSiteWorkDir =
+        (siteWorkDir != null && Directory(siteWorkDir).existsSync())
+        ? Directory(siteWorkDir).absolute.path
+        : (resolveS3nomiSiteDir() ?? runDir.path);
+    await stopSite();
+    final siteLog = File('${runDir.path}/s3nomi_site.log');
+    var exitedEarly = false;
+    final proc = await Process.start(
+      'bash',
+      [
+        '-c',
+        'log="\$1"; bin="\$2"; shift 2; exec "\$bin" "\$@" > "\$log" 2>&1',
+        '_',
+        siteLog.path,
+        siteBin,
+      ],
+      workingDirectory: resolvedSiteWorkDir,
+      environment: _buildIsolatedEnv(
+        extra: <String, String>{
+          'LEPTOS_SITE_ADDR': '127.0.0.1:$resolvedSitePort',
+          'SITE_URL': origin,
+          'S3NOMI_DEVNET': 'true',
+          'ORDERS_FILE': resolvedOrders,
+          'S3NOMI_ADMIN_URL': 'http://127.0.0.1:$port',
+          'S3NOMI_ADMIN_TOKEN': _fixtureAdminToken,
+          if (metricsToken != null && metricsToken!.isNotEmpty)
+            'S3NOMI_METRICS_TOKEN': metricsToken!,
+          'S3NOMI_PUBLIC_ENDPOINT': 'http://127.0.0.1:$port',
+          'S3NOMI_ALLOW_DEV': '1',
+          'LEPTOS_ENV': 'DEV',
+        },
+      ),
+    );
+    _siteProcess = proc;
+    _sitePort = resolvedSitePort;
+    unawaited(
+      proc.exitCode.then((_) {
+        exitedEarly = true;
+      }),
+    );
+
+    final httpClient = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 2);
+    try {
+      var healthy = false;
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (DateTime.now().isBefore(deadline) && !exitedEarly) {
+        try {
+          final req = await httpClient.getUrl(Uri.parse('$origin/healthz'));
+          final resp = await req.close();
+          await resp.drain<void>();
+          if (resp.statusCode == 200) {
+            healthy = true;
+            break;
+          }
+        } catch (_) {}
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      if (!healthy) {
+        final errLog = siteLog.existsSync()
+            ? siteLog.readAsStringSync()
+            : 'no log';
+        await stopSite();
+        throw StateError(
+          's3nomi_site failed /healthz check on $origin within 10s. Log:\n$errLog',
+        );
+      }
+      return origin;
+    } finally {
+      httpClient.close(force: true);
+    }
+  }
+
+  /// Starts the managed tri-process loopback stack (`s3nomi`,
+  /// `onboard --watch-orders`, and `s3nomi_site`) sharing one `orders.jsonl`
+  /// queue and admin bearer token, tearing down all children on failure.
+  Future<String> startTriProcessStack({
+    String? ordersPath,
+    int? sitePort,
+    String? siteWorkDir,
+  }) async {
+    try {
+      await start();
+      final resolvedOrders = await startOrderWatcher(ordersPath: ordersPath);
+      return await startSite(
+        ordersPath: resolvedOrders,
+        sitePort: sitePort,
+        siteWorkDir: siteWorkDir,
       );
     } catch (_) {
       await stop();
@@ -557,6 +955,8 @@ class S3nomiTestFixture {
           );
         }
       }
+      await stopSite();
+      await stopOrderWatcher();
       await _stopServerProcess();
       if (runDir.existsSync()) {
         try {
@@ -564,6 +964,7 @@ class S3nomiTestFixture {
         } catch (_) {}
       }
     } finally {
+      _ordersFilePath = null;
       _sandboxPrepared = false;
       await _releaseDevnetLock();
     }

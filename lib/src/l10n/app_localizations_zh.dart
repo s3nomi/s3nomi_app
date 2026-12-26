@@ -2193,7 +2193,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get privacyProxyReadToggleSubtitle =>
-      '默认关闭（0 流量费直连 Autonomi P2P）。开启后可向 P2P 存储节点隐藏客户端 IP；网关 HTTPS 下载计入 10 倍年度流量额度，且绝不适用于公开 /s/ 分享链接。';
+      '在 Web Vault 中默认开启，在桌面端与移动端默认关闭（0 流量费直连 Autonomi P2P）。开启后通过网关 HTTPS 路由下载以向 P2P 节点隐藏客户端 IP；计入 10 倍年度流量额度，且绝不适用于公开 /s/ 分享链接。';
 
   @override
   String get privacyProxyReadActiveBadge => '已提交（已跳过 P2P 抽检 — 隐私代理已启用）';

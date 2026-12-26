@@ -2393,3 +2393,46 @@ fn rejects_duplicate_missing_empty_corrupt_symlink_and_traversal_cli_archives() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn live_autonomi_pointer_witness_fails_closed_without_pooling_under_privacy_proxy() {
+    use crate::oob_read::{global_oob_client_pool, OobBootstrapSource};
+    use crate::s3_utils::{explicit_privacy_proxy_read_global, set_privacy_proxy_read_global};
+    use std::time::Duration;
+
+    struct PrivacyProxyGuard(bool);
+    impl Drop for PrivacyProxyGuard {
+        fn drop(&mut self) {
+            set_privacy_proxy_read_global(self.0);
+        }
+    }
+
+    let _pp_write = crate::s3_utils::privacy_proxy_test_write_lock();
+    let _restore = PrivacyProxyGuard(explicit_privacy_proxy_read_global());
+    set_privacy_proxy_read_global(true);
+
+    let pooled_before = global_oob_client_pool().pooled_client_count();
+    for source in [
+        OobBootstrapSource::Mainnet,
+        OobBootstrapSource::LocalDevnet {
+            port_hint: Some(19120),
+        },
+        OobBootstrapSource::CustomSeeds(vec!["/ip4/198.51.100.10/udp/12000/quic-v1".to_string()]),
+    ] {
+        match fetch_live_autonomi_pointer_witness(
+            [0xABu8; 32],
+            source,
+            Duration::from_millis(200),
+            false,
+        ) {
+            UpdateWitnessFetchResult::Fatal(err) => {
+                assert_eq!(err.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+            }
+            other => panic!("expected Fatal(OutOfBandUdpBlocked), got {other:?}"),
+        }
+    }
+    assert_eq!(
+        global_oob_client_pool().pooled_client_count(),
+        pooled_before
+    );
+}

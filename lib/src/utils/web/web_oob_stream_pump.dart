@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../../models/web_transfer_models.dart';
 import '../../rust/api/client.dart';
 import '../../rust/transfer_engine/oob_router.dart';
+import '../oob_wasm_error_parser.dart';
 import '../s3nomi_error_formatter.dart';
 import '../web_runtime_config.dart';
 import 'web_oob_webrtc_client.dart';
@@ -100,7 +101,10 @@ final class WebOobBatchContainerLease {
     required WebOobFolderFileGroup group,
   }) async {
     final dm = group.committedDatamapUri;
-    if (dm == null || group.entries.length <= 1) {
+    if (dm == null ||
+        group.entries.length <= 1 ||
+        session.isDisposed ||
+        session.privacyProxyRead()) {
       return const WebOobBatchContainerLease._(null);
     }
     final customSeeds = session.getCustomOobBootstrapSeeds();
@@ -125,6 +129,7 @@ final class WebOobBatchContainerLease {
         batchOffset: 0,
         fileLength: 0,
         customWebrtcSeeds: customSeeds,
+        privacyProxyActive: session.privacyProxyRead(),
       );
       return WebOobBatchContainerLease._(anchor);
     } catch (_) {
@@ -190,6 +195,14 @@ final class WebOobPreparedDownload {
       bucket: bucket,
       rawCiphertext: rawCiphertext,
     );
+    if (session.privacyProxyRead()) {
+      if (session.isOobRecoveryOnly()) {
+        throw OobWasmInteropCodec.privacyProxyWebrtcGuardError(
+          privacyProxyActive: true,
+        )!;
+      }
+      return null;
+    }
     if (plan.route != WebObjectReadRouteKind.committedOob) {
       return null;
     }
@@ -205,6 +218,7 @@ final class WebOobPreparedDownload {
         fileLength: plan.fileLength.toInt(),
         customWebrtcSeeds: plan.customWebrtcSeeds,
         abortSignal: abortCtrl.signal,
+        privacyProxyActive: session.privacyProxyRead(),
       );
       processor = await session.beginWebOobStreamProcessor(
         key: plan.cleanKey,
@@ -271,7 +285,9 @@ final class WebOobPreparedDownload {
 
       if (_isGatewayFallbackEligibleOobError(e) &&
           !session.isOobRecoveryOnly()) {
-        session.recordWebUdpBlockedFallback();
+        if (!session.privacyProxyRead()) {
+          session.recordWebUdpBlockedFallback();
+        }
         return null;
       }
       rethrow;

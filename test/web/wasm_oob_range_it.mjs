@@ -130,13 +130,18 @@ class MockRTCPeerConnection {
     return ch;
   }
   async createOffer() {
+    const candidateLine =
+      rtcMode === 'zero-candidates'
+        ? ''
+        : 'a=candidate:1 1 UDP 2122252543 198.51.100.10 54321 typ host\r\n';
     return {
       type: 'offer',
       sdp:
         'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n' +
         'a=ice-ufrag:clientufrag12345\r\na=ice-pwd:clientpassword1234567890abcdef\r\n' +
         'a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n' +
-        'm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n',
+        'm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n' +
+        candidateLine,
     };
   }
   async setLocalDescription(desc) {
@@ -231,6 +236,17 @@ await assert.rejects(
 );
 assert.ok(rtcConnectionsCreated > beforeDial, 'Expected real RTCPeerConnection bootstrap attempts');
 assert.ok(rtcConnectionsClosed > 0, 'Failed bootstrap pool must close RTCPeerConnection handles');
+
+// Zero local ICE candidates (`disable_non_proxied_udp`) fails fast with `[s3nomi:outOfBandUdpBlocked]`.
+rtcMode = 'zero-candidates';
+const beforeZeroCand = rtcConnectionsCreated;
+const zeroCandStart = Date.now();
+await assert.rejects(
+  () => prodMod.openOobRangeReader(smallSeeded.datamapUri, 0, 1024),
+  /\[s3nomi:outOfBandUdpBlocked\].*disable_non_proxied_udp/i,
+);
+assert.ok(Date.now() - zeroCandStart < 2000, 'Zero-candidate ICE failure must fail fast');
+assert.ok(rtcConnectionsCreated > beforeZeroCand, 'Expected RTCPeerConnection attempt for zero-candidate check');
 
 // Mid-handshake AbortSignal cancellation aborts in < 200ms without waiting 45s bootstrap timeout,
 // AND immediately closes half-open RTCPeerConnections (`rtcConnectionsClosed === rtcConnectionsCreated`)

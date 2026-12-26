@@ -578,7 +578,7 @@
   "errorSubscriptionLapsedNaturalExpiry": "订阅已到期（{details}）。写入与网关读取已暂停，但您的 64 MiB 主权清单救援额度仍可用于免费 Autonomi P2P 恢复。",
   "privacyProxyReadSectionTitle": "下载路由与 IP 隐私",
   "privacyProxyReadToggleTitle": "隐私代理读取（通过网关 HTTPS 而非直连 P2P 路由我的下载）",
-  "privacyProxyReadToggleSubtitle": "默认关闭（0 流量费直连 Autonomi P2P）。开启后可向 P2P 存储节点隐藏客户端 IP；网关 HTTPS 下载计入 10 倍年度流量额度，且绝不适用于公开 /s/ 分享链接。",
+  "privacyProxyReadToggleSubtitle": "在 Web Vault 中默认开启，在桌面端与移动端默认关闭（0 流量费直连 Autonomi P2P）。开启后通过网关 HTTPS 路由下载以向 P2P 节点隐藏客户端 IP；计入 10 倍年度流量额度，且绝不适用于公开 /s/ 分享链接。",
   "privacyProxyReadActiveBadge": "已提交（已跳过 P2P 抽检 — 隐私代理已启用）",
   "privacyProxyReadEnabledAnnouncement": "已启用隐私代理读取，下载将通过网关 HTTPS 路由。",
   "privacyProxyReadDisabledAnnouncement": "已恢复直连 Autonomi P2P 读取。",

@@ -578,7 +578,7 @@
   "errorSubscriptionLapsedNaturalExpiry": "انتهى الاشتراك ({details}). تم إيقاف الكتابة والقراءة عبر البوابة مؤقتاً، لكن حصة إنقاذ البيان السيادي البالغة 64 MiB لا تزال متاحة للاسترداد المجاني عبر Autonomi P2P.",
   "privacyProxyReadSectionTitle": "توجيه التنزيلات وخصوصية عنوان IP",
   "privacyProxyReadToggleTitle": "قراءة عبر وكيل الخصوصية (توجيه تنزيلاتي عبر HTTPS للبوابة بدلاً من P2P المباشر)",
-  "privacyProxyReadToggleSubtitle": "معطل افتراضياً (قراءة Autonomi P2P مباشرة بلا استهلاك نقل). فعّله لإخفاء عنوان IP عن أقران P2P؛ تُحتسب تنزيلات HTTPS ضمن حد النقل السنوي 10x ولا تنطبق أبداً على روابط /s/ العامة.",
+  "privacyProxyReadToggleSubtitle": "مفعّل افتراضياً في خزنة الويب ومعطّل على سطح المكتب والجوال (قراءة Autonomi P2P مباشرة بلا استهلاك نقل). يوجّه التنزيلات عبر HTTPS للبوابة لإخفاء عنوان IP عن أقران P2P؛ يُحتسب ضمن حد النقل السنوي 10x ولا ينطبق أبداً على روابط /s/ العامة.",
   "privacyProxyReadActiveBadge": "مثبّت (تم تخطي فحص P2P — وكيل الخصوصية نشط)",
   "privacyProxyReadEnabledAnnouncement": "تم تفعيل القراءة عبر وكيل الخصوصية. تمر التنزيلات عبر HTTPS للبوابة.",
   "privacyProxyReadDisabledAnnouncement": "تمت استعادة القراءة المباشرة عبر Autonomi P2P.",

@@ -2340,7 +2340,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get privacyProxyReadToggleSubtitle =>
-      'По умолчанию ВЫКЛ (прямой Autonomi P2P без трафика шлюза). Включите для скрытия IP от P2P-узлов; HTTPS-загрузки учитываются в годовом 10x лимите и не применяются к публичным ссылкам /s/.';
+      'По умолчанию ВКЛ в Web Vault и ВЫКЛ на ПК и мобильных устройствах (прямой Autonomi P2P без трафика шлюза). Направляет загрузки по HTTPS через шлюз, скрывая IP от P2P-узлов; учитывается в годовом 10x лимите и не применяется к публичным ссылкам /s/.';
 
   @override
   String get privacyProxyReadActiveBadge =>

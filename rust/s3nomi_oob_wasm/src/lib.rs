@@ -282,6 +282,51 @@ mod tests {
     }
 
     #[test]
+    fn classify_webrtc_connect_error_maps_zero_candidates_and_disable_non_proxied_udp_to_udp_blocked()
+    {
+        for raw in [
+            "zero local ICE candidates gathered (disable_non_proxied_udp or non-proxied UDP blocked)",
+            "WebRTC policy error: disable_non_proxied_udp",
+            "no local ICE candidates returned after gathering completed",
+            "ICE candidate gathering blocked by browser extension",
+            "non-proxied UDP is blocked",
+        ] {
+            let err = classify_webrtc_connect_error(raw);
+            assert_eq!(
+                err.code,
+                OobWasmErrorCode::OutOfBandUdpBlocked,
+                "expected OutOfBandUdpBlocked for {raw:?}"
+            );
+            assert!(
+                err.to_wire_string()
+                    .starts_with("[s3nomi:outOfBandUdpBlocked]"),
+                "expected wire tag prefix for {raw:?}, got {}",
+                err.to_wire_string()
+            );
+            assert!(
+                err.message.contains("disable_non_proxied_udp"),
+                "expected diagnostic detail for {raw:?}, got {}",
+                err.message
+            );
+        }
+
+        let policy_fetch = classify_webrtc_fetch_error(
+            &ant_core::data::Error::Network("zero local ICE candidates gathered".into()),
+            true,
+            2,
+        );
+        assert_eq!(policy_fetch.code, OobWasmErrorCode::OutOfBandUdpBlocked);
+        assert!(policy_fetch
+            .to_wire_string()
+            .starts_with("[s3nomi:outOfBandUdpBlocked]"));
+
+        let mismatch = classify_webrtc_connect_error(
+            "network_mismatch: peer does not support the shared storage protocol",
+        );
+        assert_eq!(mismatch.code, OobWasmErrorCode::OutOfBandP2pFailed);
+    }
+
+    #[test]
     fn bundled_and_custom_webrtc_seeds_enforce_certhash_pins_and_ssrf_guards() {
         let bundled = resolve_effective_webrtc_seeds(&[]).expect("bundled webrtc seeds");
         assert!(!bundled.is_empty());

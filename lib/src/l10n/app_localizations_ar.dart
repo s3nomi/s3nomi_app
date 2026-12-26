@@ -2313,7 +2313,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get privacyProxyReadToggleSubtitle =>
-      'معطل افتراضياً (قراءة Autonomi P2P مباشرة بلا استهلاك نقل). فعّله لإخفاء عنوان IP عن أقران P2P؛ تُحتسب تنزيلات HTTPS ضمن حد النقل السنوي 10x ولا تنطبق أبداً على روابط /s/ العامة.';
+      'مفعّل افتراضياً في خزنة الويب ومعطّل على سطح المكتب والجوال (قراءة Autonomi P2P مباشرة بلا استهلاك نقل). يوجّه التنزيلات عبر HTTPS للبوابة لإخفاء عنوان IP عن أقران P2P؛ يُحتسب ضمن حد النقل السنوي 10x ولا ينطبق أبداً على روابط /s/ العامة.';
 
   @override
   String get privacyProxyReadActiveBadge =>

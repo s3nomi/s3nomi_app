@@ -3417,6 +3417,12 @@ static PROXY_ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct ProxyEnvGuard {
     saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    saved_explicit_proxy: Option<(String, bool)>,
+    saved_active_endpoint: Option<String>,
+    saved_allow_direct_udp: bool,
+    saved_explicit_privacy_proxy: bool,
+    saved_os_proxy_cache: Option<OsProxyCacheEntry>,
+    _pp_lock: std::sync::RwLockWriteGuard<'static, ()>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -3436,6 +3442,7 @@ impl ProxyEnvGuard {
         let lock = PROXY_ENV_MUTEX
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pp_lock = crate::s3_utils::privacy_proxy_test_write_lock();
         let saved = Self::KEYS
             .iter()
             .map(|&k| (k, std::env::var_os(k)))
@@ -3443,7 +3450,29 @@ impl ProxyEnvGuard {
         for k in Self::KEYS {
             std::env::remove_var(k);
         }
-        Self { saved, _lock: lock }
+        let saved_explicit_proxy =
+            explicit_proxy_url_global().map(|u| (u, explicit_proxy_allows_loopback_global()));
+        let saved_active_endpoint = active_endpoint_global();
+        let saved_allow_direct_udp = crate::s3_utils::allow_direct_udp_with_proxy_global();
+        let saved_explicit_privacy_proxy = crate::s3_utils::explicit_privacy_proxy_read_global();
+        let saved_os_proxy_cache = os_proxy_cache()
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let _ = set_explicit_proxy_url_global(None);
+        set_active_endpoint_global(None);
+        crate::s3_utils::set_allow_direct_udp_with_proxy_global(false);
+        crate::s3_utils::set_privacy_proxy_read_global(false);
+        Self {
+            saved,
+            saved_explicit_proxy,
+            saved_active_endpoint,
+            saved_allow_direct_udp,
+            saved_explicit_privacy_proxy,
+            saved_os_proxy_cache,
+            _pp_lock: pp_lock,
+            _lock: lock,
+        }
     }
 }
 
@@ -3455,6 +3484,19 @@ impl Drop for ProxyEnvGuard {
                 None => std::env::remove_var(k),
             }
         }
+        match self.saved_explicit_proxy.take() {
+            Some((url, allow_loopback)) => {
+                let _ = set_explicit_proxy_url_global_with_loopback(Some(&url), allow_loopback);
+            }
+            None => {
+                let _ = set_explicit_proxy_url_global(None);
+            }
+        }
+        set_active_endpoint_global(self.saved_active_endpoint.as_deref());
+        crate::s3_utils::set_allow_direct_udp_with_proxy_global(self.saved_allow_direct_udp);
+        crate::s3_utils::set_privacy_proxy_read_global(self.saved_explicit_privacy_proxy);
+        *os_proxy_cache().write().unwrap_or_else(|e| e.into_inner()) =
+            self.saved_os_proxy_cache.take();
     }
 }
 
@@ -3732,6 +3774,611 @@ fn test_s3_client_proxy_selection_respects_no_proxy_and_loopback_rules() {
     assert_eq!(
         resolve_proxy_for_url(&url::Url::parse("http://127.0.1.1:8080/").unwrap()),
         None
+    );
+}
+
+#[test]
+fn env_proxy_suppresses_direct_udp_for_non_loopback_endpoints_and_session() {
+    use crate::api::client::{ConnectionConfig, S3nomiSession};
+    use crate::s3_utils::{explicit_privacy_proxy_read_global, privacy_proxy_read_global};
+    use crate::transfer_engine::{verify_committed_datamap_spot_check, VaultCommitDisposition};
+
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+
+    // ALL_PROXY activates automatic UDP suppression without clobbering raw opt-in toggle.
+    std::env::set_var("ALL_PROXY", "socks5h://127.0.0.1:9050");
+    assert!(!explicit_privacy_proxy_read_global());
+    assert!(privacy_proxy_read_global());
+    assert!(effective_proxy_suppresses_direct_udp());
+    assert!(effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+        "https://s3.s3nomi.net"
+    )));
+    assert!(effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+        s3nomi_loader_verify::DEFAULT_RELEASE_MANIFEST_URL
+    )));
+
+    let mut remote_cfg = ConnectionConfig::default_config();
+    remote_cfg.endpoint = "https://s3.s3nomi.net".to_string();
+    let remote_session = S3nomiSession::new(remote_cfg);
+    assert!(
+        remote_session.privacy_proxy_read(),
+        "non-loopback session must auto-enable privacy_proxy_read when ALL_PROXY is set"
+    );
+    assert_eq!(
+        verify_committed_datamap_spot_check(
+            "https://s3.s3nomi.net",
+            &[],
+            "autonomi://0000000000000000000000000000000000000000000000000000000000000001",
+            0,
+            64,
+            None,
+        )
+        .expect("spot check should skip cleanly under ALL_PROXY"),
+        VaultCommitDisposition::SkippedPrivacyProxyActive
+    );
+
+    // HTTPS_PROXY suppresses direct UDP for remote HTTPS endpoints.
+    std::env::remove_var("ALL_PROXY");
+    std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+    assert!(privacy_proxy_read_global());
+    assert!(remote_session.privacy_proxy_read());
+    assert!(effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+        "https://s3.s3nomi.net"
+    )));
+    assert!(!effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+        "http://remote.example:8080"
+    )));
+
+    // HTTP_PROXY suppresses non-loopback HTTP endpoints and endpoint-less checks,
+    // while not falsely suppressing HTTPS when HTTPS_PROXY and ALL_PROXY are unset.
+    std::env::remove_var("HTTPS_PROXY");
+    std::env::set_var("HTTP_PROXY", "http://proxy.example:8080");
+    assert!(privacy_proxy_read_global());
+    assert!(effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+        "http://remote.example:8080"
+    )));
+    assert!(!effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+        "https://s3.s3nomi.net"
+    )));
+    assert!(!remote_session.privacy_proxy_read());
+    assert!(!explicit_privacy_proxy_read_global());
+}
+
+#[test]
+fn loopback_and_no_proxy_endpoints_bypass_env_proxy_udp_suppression() {
+    use crate::api::client::{ConnectionConfig, S3nomiSession};
+    use crate::s3_utils::privacy_proxy_read_global;
+
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+    std::env::set_var("ALL_PROXY", "socks5h://127.0.0.1:9050");
+    std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+
+    // Loopback targets do not falsely trip remote env-proxy suppression.
+    for loopback in [
+        "http://127.0.0.1:9120",
+        "http://[::1]:9120",
+        "http://localhost:9120",
+    ] {
+        set_active_endpoint_global(Some(loopback));
+        assert!(
+            !privacy_proxy_read_global(),
+            "loopback endpoint {loopback} must bypass env proxy UDP suppression"
+        );
+        let mut cfg = ConnectionConfig::default_config();
+        cfg.endpoint = loopback.to_string();
+        let session = S3nomiSession::new(cfg);
+        assert!(!session.privacy_proxy_read());
+    }
+
+    // NO_PROXY-matched active endpoint bypasses env proxy suppression while non-matched stays suppressed.
+    std::env::set_var("NO_PROXY", "s3.s3nomi.net, .internal.example");
+    set_active_endpoint_global(Some("https://s3.s3nomi.net"));
+    assert!(!privacy_proxy_read_global());
+    assert!(!effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+        "https://gw.internal.example"
+    )));
+    set_active_endpoint_global(Some("https://other.example"));
+    assert!(privacy_proxy_read_global());
+
+    // Wildcard NO_PROXY bypasses even when no active endpoint is recorded.
+    set_active_endpoint_global(None);
+    std::env::set_var("NO_PROXY", "*");
+    assert!(!privacy_proxy_read_global());
+
+    // Explicit proxy opting into allow_loopback_target still suppresses UDP on loopback.
+    set_explicit_proxy_url_global_with_loopback(Some("socks5h://127.0.0.1:9050"), true)
+        .expect("set explicit proxy with loopback");
+    assert!(effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+        "http://127.0.0.1:9120"
+    )));
+}
+
+#[test]
+fn session_update_config_syncs_active_endpoint_for_env_proxy_suppression() {
+    use crate::api::client::{ConnectionConfig, S3nomiSession};
+    use crate::s3_utils::privacy_proxy_read_global;
+
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+    std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+    assert!(privacy_proxy_read_global());
+
+    let session = S3nomiSession::new(ConnectionConfig::default_config());
+
+    let mut loopback_cfg = ConnectionConfig::default_config();
+    loopback_cfg.endpoint = "http://127.0.0.1:9120".to_string();
+    session.update_config(loopback_cfg);
+    assert_eq!(
+        active_endpoint_global().as_deref(),
+        Some("http://127.0.0.1:9120")
+    );
+    assert!(
+        !privacy_proxy_read_global(),
+        "loopback S3nomiSession endpoint must prevent oob_router/vault_epoch from suppressing QUIC under HTTPS_PROXY"
+    );
+    assert!(!session.privacy_proxy_read());
+
+    let mut remote_cfg = ConnectionConfig::default_config();
+    remote_cfg.endpoint = "https://s3.s3nomi.net".to_string();
+    session.update_config(remote_cfg);
+    assert_eq!(
+        active_endpoint_global().as_deref(),
+        Some("https://s3.s3nomi.net")
+    );
+    assert!(
+        privacy_proxy_read_global(),
+        "remote HTTPS S3nomiSession endpoint must suppress direct QUIC under HTTPS_PROXY"
+    );
+    assert!(session.privacy_proxy_read());
+
+    let mut ipv6_loopback_cfg = ConnectionConfig::default_config();
+    ipv6_loopback_cfg.endpoint = "http://[::1]:9120".to_string();
+    session.update_config(ipv6_loopback_cfg);
+    assert!(!privacy_proxy_read_global());
+    assert!(!session.privacy_proxy_read());
+}
+
+#[test]
+fn allow_direct_udp_with_proxy_overrides_automatic_suppression_but_preserves_explicit_toggle() {
+    use crate::api::client::{ConnectionConfig, S3nomiSession};
+    use crate::s3_utils::{
+        allow_direct_udp_with_proxy_global, privacy_proxy_read_global,
+        set_allow_direct_udp_with_proxy_global, set_privacy_proxy_read_global,
+    };
+
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+    std::env::set_var("ALL_PROXY", "socks5h://127.0.0.1:9050");
+    set_explicit_proxy_url_global(Some("socks5h://127.0.0.1:9050")).expect("set explicit proxy");
+    assert!(!allow_direct_udp_with_proxy_global());
+    assert!(privacy_proxy_read_global());
+
+    let mut remote_cfg = ConnectionConfig::default_config();
+    remote_cfg.endpoint = "https://s3.s3nomi.net".to_string();
+    let remote_session = S3nomiSession::new(remote_cfg);
+    assert!(remote_session.privacy_proxy_read());
+
+    set_allow_direct_udp_with_proxy_global(true);
+    assert!(allow_direct_udp_with_proxy_global());
+    assert!(!privacy_proxy_read_global());
+    assert!(!effective_proxy_suppresses_direct_udp());
+    assert!(!remote_session.privacy_proxy_read());
+
+    // Explicit manual privacy_proxy_read toggle remains respected even when direct-UDP bypass is set.
+    set_privacy_proxy_read_global(true);
+    assert!(privacy_proxy_read_global());
+    assert!(remote_session.privacy_proxy_read());
+}
+
+#[test]
+fn verify_committed_datamap_spot_check_suppresses_udp_for_remote_endpoint_with_loopback_active_endpoint(
+) {
+    use crate::transfer_engine::{verify_committed_datamap_spot_check, VaultCommitDisposition};
+
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+    std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+    set_active_endpoint_global(Some("http://127.0.0.1:9120"));
+
+    let disposition = verify_committed_datamap_spot_check(
+        "https://s3.s3nomi.net",
+        &[],
+        "autonomi://deadbeef",
+        0,
+        64,
+        None,
+    )
+    .expect("spot check must skip cleanly rather than probe UDP");
+    assert_eq!(
+        disposition,
+        VaultCommitDisposition::SkippedPrivacyProxyActive
+    );
+}
+
+#[test]
+fn windows_wininet_proxy_parser_handles_single_per_scheme_and_override_bypass() {
+    let single = parse_windows_wininet_proxy_config(
+        "127.0.0.1:7890",
+        Some("localhost;127.*;<local>;*.corp.example"),
+    )
+    .expect("parse single WinINET proxy");
+    assert_eq!(single.http.as_deref(), Some("http://127.0.0.1:7890/"));
+    assert_eq!(single.https.as_deref(), Some("http://127.0.0.1:7890/"));
+    assert_eq!(single.socks, None);
+    assert_eq!(
+        single.proxy_for_url(&url::Url::parse("https://s3.s3nomi.net").unwrap()),
+        Some("http://127.0.0.1:7890/".to_string())
+    );
+    assert_eq!(
+        single.proxy_for_url(&url::Url::parse("https://api.corp.example").unwrap()),
+        None
+    );
+    assert_eq!(
+        single.proxy_for_url(&url::Url::parse("https://evilcorp.example").unwrap()),
+        Some("http://127.0.0.1:7890/".to_string())
+    );
+    assert_eq!(
+        single.proxy_for_url(&url::Url::parse("http://intranet/").unwrap()),
+        None
+    );
+    assert_eq!(
+        single.proxy_for_url(&url::Url::parse("http://127.0.0.9:8080/").unwrap()),
+        None
+    );
+
+    let multi = parse_windows_wininet_proxy_config(
+        "http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080",
+        None,
+    )
+    .expect("parse per-scheme WinINET proxy");
+    assert_eq!(multi.http.as_deref(), Some("http://127.0.0.1:8080/"));
+    assert_eq!(multi.https.as_deref(), Some("http://127.0.0.1:8443/"));
+    assert_eq!(multi.socks.as_deref(), Some("socks5h://127.0.0.1:1080"));
+    assert_eq!(
+        multi.proxy_for_url(&url::Url::parse("http://remote.example").unwrap()),
+        Some("http://127.0.0.1:8080/".to_string())
+    );
+    assert_eq!(
+        multi.proxy_for_url(&url::Url::parse("https://remote.example").unwrap()),
+        Some("http://127.0.0.1:8443/".to_string())
+    );
+
+    let socks_only = parse_windows_wininet_proxy_config("socks=127.0.0.1:1080", None)
+        .expect("parse socks-only WinINET proxy");
+    assert_eq!(
+        socks_only.proxy_for_url(&url::Url::parse("https://s3.s3nomi.net").unwrap()),
+        Some("socks5h://127.0.0.1:1080".to_string())
+    );
+
+    assert_eq!(parse_windows_wininet_proxy_config("   ", None), None);
+    assert_eq!(
+        parse_windows_wininet_proxy_config("ftp=127.0.0.1:2121", None),
+        None
+    );
+}
+
+#[test]
+fn macos_scutil_proxy_parser_handles_enabled_disabled_ipv6_and_exceptions_list() {
+    let scutil_output = r#"
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : 169.254/16
+    2 : localhost
+  }
+  HTTPEnable : 1
+  HTTPProxy : 127.0.0.1
+  HTTPPort : 7890
+  HTTPSEnable : 0
+  HTTPSProxy : 127.0.0.1
+  HTTPSPort : 7899
+  SOCKSEnable : 1
+  SOCKSProxy : ::1
+  SOCKSPort : 7891
+}
+"#;
+    let parsed = parse_macos_scutil_proxy_output(scutil_output).expect("parse scutil output");
+    assert_eq!(parsed.http.as_deref(), Some("http://127.0.0.1:7890/"));
+    assert_eq!(parsed.https, None);
+    assert_eq!(parsed.socks.as_deref(), Some("socks5h://[::1]:7891"));
+    assert_eq!(
+        parsed.proxy_for_url(&url::Url::parse("http://remote.example").unwrap()),
+        Some("http://127.0.0.1:7890/".to_string())
+    );
+    assert_eq!(
+        parsed.proxy_for_url(&url::Url::parse("https://s3.s3nomi.net").unwrap()),
+        Some("socks5h://[::1]:7891".to_string())
+    );
+    assert_eq!(
+        parsed.proxy_for_url(&url::Url::parse("http://printer.local").unwrap()),
+        None
+    );
+    assert_eq!(
+        parsed.proxy_for_url(&url::Url::parse("http://169.254.169.254/latest").unwrap()),
+        None
+    );
+
+    let disabled_output = r#"
+<dictionary> {
+  HTTPEnable : 0
+  HTTPProxy : 127.0.0.1
+  HTTPPort : 7890
+  HTTPSEnable : 0
+  SOCKSEnable : 0
+}
+"#;
+    assert_eq!(parse_macos_scutil_proxy_output(disabled_output), None);
+}
+
+#[test]
+fn os_system_proxy_fallback_honors_explicit_env_loopback_and_bypass_precedence() {
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+    let os_cfg =
+        parse_windows_wininet_proxy_config("127.0.0.1:7890", Some("*.internal.example;10.0.0.0/8"))
+            .expect("os cfg");
+    let empty_env = |_: &str| None;
+
+    // Loopback target bypasses OS system proxy.
+    assert_eq!(
+        resolve_proxy_for_url_with_os(
+            &url::Url::parse("http://127.0.0.1:9120").unwrap(),
+            empty_env,
+            Some(&os_cfg),
+        ),
+        None
+    );
+
+    // Remote non-bypassed target uses OS system proxy when no env or explicit proxy is set.
+    assert_eq!(
+        resolve_proxy_for_url_with_os(
+            &url::Url::parse("https://s3.s3nomi.net").unwrap(),
+            empty_env,
+            Some(&os_cfg),
+        ),
+        Some("http://127.0.0.1:7890/".to_string())
+    );
+
+    // OS bypass list skips matching hosts and CIDRs.
+    assert_eq!(
+        active_env_or_explicit_proxy_for_endpoint_with_os(
+            Some("https://svc.internal.example"),
+            empty_env,
+            Some(&os_cfg),
+        ),
+        None
+    );
+    assert_eq!(
+        active_env_or_explicit_proxy_for_endpoint_with_os(
+            Some("http://10.4.5.6:8080"),
+            empty_env,
+            Some(&os_cfg),
+        ),
+        None
+    );
+
+    // NO_PROXY bypasses OS system proxy as well.
+    let no_proxy_env = |k: &str| (k == "NO_PROXY").then(|| "s3.s3nomi.net".to_string());
+    assert_eq!(
+        resolve_proxy_for_url_with_os(
+            &url::Url::parse("https://s3.s3nomi.net").unwrap(),
+            no_proxy_env,
+            Some(&os_cfg),
+        ),
+        None
+    );
+
+    // Any env proxy var takes precedence over OS system proxy fallback.
+    let http_only_env = |k: &str| (k == "HTTP_PROXY").then(|| "http://env-proxy:3128".to_string());
+    assert_eq!(
+        resolve_proxy_for_url_with_os(
+            &url::Url::parse("http://remote.example").unwrap(),
+            http_only_env,
+            Some(&os_cfg),
+        ),
+        Some("http://env-proxy:3128".to_string())
+    );
+    assert_eq!(
+        resolve_proxy_for_url_with_os(
+            &url::Url::parse("https://s3.s3nomi.net").unwrap(),
+            http_only_env,
+            Some(&os_cfg),
+        ),
+        None
+    );
+
+    // Explicit proxy takes highest precedence over OS system proxy.
+    set_explicit_proxy_url_global(Some("socks5h://127.0.0.1:9050")).expect("set explicit proxy");
+    assert_eq!(
+        resolve_proxy_for_url_with_os(
+            &url::Url::parse("https://s3.s3nomi.net").unwrap(),
+            empty_env,
+            Some(&os_cfg),
+        ),
+        Some("socks5h://127.0.0.1:9050".to_string())
+    );
+}
+
+#[test]
+fn win32_hkey_current_user_bits_sign_extends_on_64_bit_targets() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(
+        WIN32_HKEY_CURRENT_USER_BITS as u64,
+        0xFFFF_FFFF_8000_0001u64
+    );
+    #[cfg(target_pointer_width = "32")]
+    assert_eq!(WIN32_HKEY_CURRENT_USER_BITS as u32, 0x8000_0001u32);
+}
+
+#[test]
+fn windows_wininet_proxy_parser_handles_uppercase_socks_and_equals_in_url_credentials() {
+    let uppercase_socks = parse_windows_wininet_proxy_config("SOCKS://127.0.0.1:1080", None)
+        .expect("parse uppercase SOCKS:// single proxy");
+    assert_eq!(
+        uppercase_socks.socks.as_deref(),
+        Some("socks5h://127.0.0.1:1080")
+    );
+    assert_eq!(uppercase_socks.http, None);
+    assert_eq!(uppercase_socks.https, None);
+
+    let keyed_uppercase_socks =
+        parse_windows_wininet_proxy_config("socks=SOCKS://127.0.0.1:1080", None)
+            .expect("parse per-scheme uppercase SOCKS:// proxy");
+    assert_eq!(
+        keyed_uppercase_socks.socks.as_deref(),
+        Some("socks5h://127.0.0.1:1080")
+    );
+
+    let single_url_with_eq =
+        parse_windows_wininet_proxy_config("http://user:pa=ss@proxy.example:8080", None)
+            .expect("parse single proxy URL containing '=' in credentials");
+    assert_eq!(
+        single_url_with_eq.http.as_deref(),
+        Some("http://user:pa%3Dss@proxy.example:8080/")
+    );
+    assert_eq!(
+        single_url_with_eq.https.as_deref(),
+        Some("http://user:pa%3Dss@proxy.example:8080/")
+    );
+
+    let socks_url_with_eq =
+        parse_windows_wininet_proxy_config("socks5h://user:tok==@proxy.example:1080", None)
+            .expect("parse single SOCKS5H proxy URL containing '==' in credentials");
+    assert_eq!(
+        socks_url_with_eq.socks.as_deref(),
+        Some("socks5h://user:tok%3D%3D@proxy.example:1080")
+    );
+
+    let per_scheme_with_eq =
+        parse_windows_wininet_proxy_config("https=http://user:pa=ss@proxy.example:8443", None)
+            .expect("parse per-scheme proxy URL containing '=' in credentials");
+    assert_eq!(
+        per_scheme_with_eq.https.as_deref(),
+        Some("http://user:pa%3Dss@proxy.example:8443/")
+    );
+    assert_eq!(per_scheme_with_eq.http, None);
+
+    // Non-ASCII input before `:` must never panic during case-insensitive `socks://` prefix check.
+    assert_eq!(
+        parse_windows_wininet_proxy_config("€€€://bad.example:1080", None),
+        None
+    );
+}
+
+#[test]
+fn macos_scutil_proxy_parser_handles_single_line_empty_exceptions_list() {
+    for empty_array in ["<array> { }", "<array> {}"] {
+        let scutil_output = format!(
+            r#"
+<dictionary> {{
+  ExceptionsList : {empty_array}
+  HTTPSEnable : 1
+  HTTPSProxy : 127.0.0.1
+  HTTPSPort : 8443
+  SOCKSEnable : 1
+  SOCKSProxy : 127.0.0.1
+  SOCKSPort : 1080
+}}
+"#
+        );
+        let parsed = parse_macos_scutil_proxy_output(&scutil_output)
+            .expect("single-line empty ExceptionsList must not swallow subsequent entries");
+        assert_eq!(parsed.https.as_deref(), Some("http://127.0.0.1:8443/"));
+        assert_eq!(parsed.socks.as_deref(), Some("socks5h://127.0.0.1:1080"));
+        assert_eq!(
+            active_env_or_explicit_proxy_for_endpoint_with_os(
+                Some("https://s3.s3nomi.net"),
+                |_| None,
+                Some(&parsed),
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:8443/")
+        );
+    }
+}
+
+#[test]
+fn nonblocking_proxy_lookup_reads_cached_os_proxy_without_blocking_on_write_lock_or_miss() {
+    use crate::api::client::{ConnectionConfig, S3nomiSession};
+    use crate::s3_utils::privacy_proxy_read_for_endpoint_nonblocking;
+    use std::time::Instant;
+
+    let _env_guard = ProxyEnvGuard::acquire_cleared();
+    let mut cfg = ConnectionConfig::default_config();
+    cfg.endpoint = "https://s3.s3nomi.net".to_string();
+    let session = S3nomiSession::new(cfg);
+
+    // Cold/empty cache returns false without blocking or spawning OS probes.
+    assert!(
+        !effective_proxy_suppresses_direct_udp_for_endpoint_nonblocking(Some(
+            "https://s3.s3nomi.net"
+        ))
+    );
+    assert!(!privacy_proxy_read_for_endpoint_nonblocking(Some(
+        "https://s3.s3nomi.net"
+    )));
+    assert!(!session.privacy_proxy_read());
+
+    // Stale (expired > 5s) cached OS proxy snapshot is still returned non-blockingly.
+    let stale_time = Instant::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
+    let os_cfg = parse_windows_wininet_proxy_config("127.0.0.1:7890", None).expect("os cfg");
+    *os_proxy_cache().write().unwrap_or_else(|e| e.into_inner()) = Some((stale_time, Some(os_cfg)));
+    assert!(
+        effective_proxy_suppresses_direct_udp_for_endpoint_nonblocking(Some(
+            "https://s3.s3nomi.net"
+        ))
+    );
+    assert!(privacy_proxy_read_for_endpoint_nonblocking(Some(
+        "https://s3.s3nomi.net"
+    )));
+    assert!(session.privacy_proxy_read());
+    // Loopback still bypasses the cached OS proxy snapshot.
+    assert!(
+        !effective_proxy_suppresses_direct_udp_for_endpoint_nonblocking(Some(
+            "http://127.0.0.1:9120"
+        ))
+    );
+
+    // When the OS proxy cache is write-locked, non-blocking lookup returns None immediately.
+    let write_guard = os_proxy_cache().write().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(cached_os_system_proxy_nonblocking(), None);
+    assert!(
+        !effective_proxy_suppresses_direct_udp_for_endpoint_nonblocking(Some(
+            "https://s3.s3nomi.net"
+        ))
+    );
+    drop(write_guard);
+}
+
+#[cfg(unix)]
+#[test]
+fn command_stdout_with_timeout_captures_output_rejects_failure_and_kills_hung_child() {
+    use std::process::Command;
+    use std::time::Instant;
+
+    let mut ok_cmd = Command::new("sh");
+    ok_cmd.args(["-c", "printf 'proxy-ok'"]);
+    assert_eq!(
+        run_command_stdout_with_timeout(&mut ok_cmd, Duration::from_secs(2)).as_deref(),
+        Some("proxy-ok")
+    );
+
+    let mut fail_cmd = Command::new("sh");
+    fail_cmd.args(["-c", "printf 'ignored'; exit 1"]);
+    assert_eq!(
+        run_command_stdout_with_timeout(&mut fail_cmd, Duration::from_secs(2)),
+        None
+    );
+
+    let started = Instant::now();
+    let mut hung_cmd = Command::new("sh");
+    hung_cmd.args(["-c", "sleep 5"]);
+    assert_eq!(
+        run_command_stdout_with_timeout(&mut hung_cmd, Duration::from_millis(120)),
+        None
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "timed-out child must be killed promptly, took {:?}",
+        started.elapsed()
     );
 }
 

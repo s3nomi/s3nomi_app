@@ -15,7 +15,6 @@ import 'test_helpers/s3nomi_fixture.dart';
 import 'test_helpers/test_rust_lib.dart';
 
 const String _kLiveMetricsToken = 'live-s3nomi-metrics-secret-2026';
-const String _kLiveFixtureAdminToken = 's3nomi-test-fixture-admin-token';
 
 S3nomiTestFixture? _activeFixture;
 S3nomiTestFixture get fixture => _activeFixture!;
@@ -125,24 +124,7 @@ List<String> _discoverLiveDevnetQuicSeeds(String runDirPath) {
   return customSeeds;
 }
 
-String? _resolveLiveSiteBinary() {
-  final explicit = Platform.environment['S3NOMI_SITE_BIN']?.trim();
-  if (explicit != null && explicit.isNotEmpty && File(explicit).existsSync()) {
-    return File(explicit).absolute.path;
-  }
-  final binName = Platform.isWindows ? 's3nomi_site.exe' : 's3nomi_site';
-  final repoRoot = Directory.current.path;
-  final candidates = <String>[
-    '$repoRoot/../s3nomi_site/target/release/$binName',
-    '$repoRoot/../s3nomi_site/target/debug/$binName',
-  ];
-  for (final candidate in candidates) {
-    if (File(candidate).existsSync()) {
-      return File(candidate).absolute.path;
-    }
-  }
-  return null;
-}
+String? _resolveLiveSiteBinary() => S3nomiTestFixture.findBinary('s3nomi_site');
 
 String _flipLastCrockfordChar(String code) {
   final last = code[code.length - 1];
@@ -167,10 +149,8 @@ Future<void> _verifyOptionalLiveSitePairingRelay({
   final siteTempDir = await Directory.systemTemp.createTemp(
     's3nomi_site_pair_live_',
   );
-  final siblingSiteDir = Directory('${Directory.current.path}/../s3nomi_site');
-  final siteWorkDir = siblingSiteDir.existsSync()
-      ? siblingSiteDir.absolute.path
-      : siteTempDir.path;
+  final siteWorkDir =
+      S3nomiTestFixture.resolveS3nomiSiteDir() ?? siteTempDir.path;
 
   final siteProc = await Process.start(
     siteBinPath,
@@ -183,7 +163,7 @@ Future<void> _verifyOptionalLiveSitePairingRelay({
       'S3NOMI_DEVNET': 'true',
       'ORDERS_FILE': '${siteTempDir.path}/orders.jsonl',
       'S3NOMI_ADMIN_URL': fixture.credentials.endpoint,
-      'S3NOMI_ADMIN_TOKEN': _kLiveFixtureAdminToken,
+      'S3NOMI_ADMIN_TOKEN': S3nomiTestFixture.fixtureAdminToken,
       'S3NOMI_METRICS_TOKEN': _kLiveMetricsToken,
       'S3NOMI_PUBLIC_ENDPOINT': fixture.credentials.endpoint,
       'S3NOMI_ALLOW_DEV': '1',
@@ -2682,6 +2662,7 @@ void main() {
         tenant: fixture.credentials.tenant,
         bucket: fixture.credentials.bucket,
         metricsToken: _kLiveMetricsToken,
+        adminToken: S3nomiTestFixture.fixtureAdminToken,
         isLiveDaemon: true,
         triggerImmediateBatchFlush: fixture.triggerImmediateBatchFlush,
       ),

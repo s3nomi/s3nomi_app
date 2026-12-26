@@ -6,15 +6,107 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// instead of direct Autonomi P2P and skipping direct P2P `Verify-on-Commit` UDP probes (`38.1.3`).
 /// Never applies to public `/s/<share_id>` links.
 static PRIVACY_PROXY_READ_ENABLED: AtomicBool = AtomicBool::new(false);
+static ALLOW_DIRECT_UDP_WITH_PROXY: AtomicBool = AtomicBool::new(false);
 
+/// Returns the raw stored opt-in Privacy Proxy Read toggle without consulting active
+/// explicit or environment proxies.
 #[inline]
-pub fn privacy_proxy_read_global() -> bool {
+pub fn explicit_privacy_proxy_read_global() -> bool {
     PRIVACY_PROXY_READ_ENABLED.load(Ordering::Acquire)
 }
 
+/// Returns `true` when the user has explicitly opted in to allowing direct Autonomi QUIC UDP
+/// traffic alongside an active proxy (`--allow-direct-udp-with-proxy`).
 #[inline]
+pub fn allow_direct_udp_with_proxy_global() -> bool {
+    ALLOW_DIRECT_UDP_WITH_PROXY.load(Ordering::Acquire)
+}
+
+/// Enables or disables the explicit direct-UDP bypass override alongside an active proxy.
+#[inline]
+pub fn set_allow_direct_udp_with_proxy_global(allow: bool) {
+    ALLOW_DIRECT_UDP_WITH_PROXY.store(allow, Ordering::Release);
+}
+
+#[inline]
+pub fn privacy_proxy_read_for_endpoint(endpoint: Option<&str>) -> bool {
+    if explicit_privacy_proxy_read_global() {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::s3_client::effective_proxy_suppresses_direct_udp_for_endpoint(endpoint)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = endpoint;
+        false
+    }
+}
+
+/// Non-blocking variant of [`privacy_proxy_read_for_endpoint`] safe for `#[frb(sync)]`
+/// UI threads: consults the explicit toggle, environment variables, and cached OS proxy
+/// snapshot without performing subprocess or registry I/O.
+#[inline]
+pub fn privacy_proxy_read_for_endpoint_nonblocking(endpoint: Option<&str>) -> bool {
+    if explicit_privacy_proxy_read_global() {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::s3_client::effective_proxy_suppresses_direct_udp_for_endpoint_nonblocking(endpoint)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = endpoint;
+        false
+    }
+}
+
+#[inline]
+pub fn privacy_proxy_read_global() -> bool {
+    if PRIVACY_PROXY_READ_ENABLED.load(Ordering::Acquire) {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::s3_client::effective_proxy_suppresses_direct_udp()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
 pub fn set_privacy_proxy_read_global(enabled: bool) {
     PRIVACY_PROXY_READ_ENABLED.store(enabled, Ordering::Release);
+    #[cfg(not(target_arch = "wasm32"))]
+    if enabled {
+        // Scrub in-memory chunk caches synchronously, then evict and retire all pooled
+        // QUIC clients off-thread so live P2P sockets never keep sending UDP packets.
+        let _ = crate::oob_read::scrub_oob_chunk_caches();
+        let _ = crate::oob_read::evict_and_retire_all_oob_clients();
+    }
+}
+
+#[cfg(test)]
+fn privacy_proxy_test_rwlock() -> &'static std::sync::RwLock<()> {
+    static LOCK: std::sync::OnceLock<std::sync::RwLock<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::RwLock::new(()))
+}
+
+#[cfg(test)]
+pub(crate) fn privacy_proxy_test_read_lock() -> std::sync::RwLockReadGuard<'static, ()> {
+    privacy_proxy_test_rwlock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+pub(crate) fn privacy_proxy_test_write_lock() -> std::sync::RwLockWriteGuard<'static, ()> {
+    privacy_proxy_test_rwlock()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Canonical datamap sentinel for objects spooled on the s3nomi gateway awaiting

@@ -1460,6 +1460,28 @@ impl Default for OobClientPool {
     }
 }
 
+fn proxy_endpoint_for_source(source: &OobBootstrapSource) -> Option<&'static str> {
+    match source {
+        OobBootstrapSource::LocalDevnet { .. } => Some("http://127.0.0.1"),
+        OobBootstrapSource::Mainnet | OobBootstrapSource::CustomSeeds(_) => None,
+    }
+}
+
+fn privacy_proxy_blocks_source(source: &OobBootstrapSource) -> bool {
+    crate::s3_utils::privacy_proxy_read_for_endpoint(proxy_endpoint_for_source(source))
+}
+
+fn privacy_proxy_blocks_source_nonblocking(source: &OobBootstrapSource) -> bool {
+    crate::s3_utils::privacy_proxy_read_for_endpoint_nonblocking(proxy_endpoint_for_source(source))
+}
+
+fn privacy_proxy_udp_blocked_error() -> S3nomiError {
+    S3nomiError::new(
+        S3nomiErrorCode::OutOfBandUdpBlocked,
+        "Direct Autonomi QUIC UDP P2P access is blocked while Privacy Proxy Read or proxy mode is active",
+    )
+}
+
 impl OobClientPool {
     pub fn new() -> Self {
         Self::with_max_client_age(OOB_MAX_CLIENT_AGE)
@@ -1501,116 +1523,42 @@ impl OobClientPool {
             .await
     }
 
-    async fn get_or_connect_inner(
+    fn evict_source_entries(&self, source: &OobBootstrapSource) -> Vec<Arc<Client>> {
+        let mut to_retire = Vec::new();
+        let mut guard = self.lock_entries();
+        for ipv6 in [true, false] {
+            if let Some(removed) = guard.remove(&(source.clone(), ipv6)) {
+                to_retire.push(removed.client);
+            }
+        }
+        to_retire
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_connected_client_if_allowed(
         &self,
         source: &OobBootstrapSource,
-        initial_ipv6: bool,
+        key: (OobBootstrapSource, bool),
+        effective_ipv6: bool,
         enforce_dynamic_policy: bool,
-    ) -> Result<Arc<Client>, S3nomiError> {
-        let mut effective_ipv6 = initial_ipv6;
-        let mut retried_ipv4_only = false;
-
-        loop {
-            let env_v4_pre = effective_ipv6
-                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
-            if env_v4_pre || (effective_ipv6 && OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire)) {
-                effective_ipv6 = false;
-                retried_ipv4_only = true;
-            }
-            let key = (source.clone(), effective_ipv6);
-            let mut to_retire: Vec<Arc<Client>> = Vec::new();
-            let mut retry_now = false;
-            let cached_hit = {
-                let mut guard = self.lock_entries();
-                let explicit_v4_now =
-                    effective_ipv6 && OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire);
-                if revalidate_post_connect_ipv6_policy(
-                    effective_ipv6,
-                    false,
-                    explicit_v4_now,
-                    !explicit_v4_now,
-                ) == PostConnectPolicyDecision::RetireAndRetryIpv4Only
-                {
-                    retry_now = true;
-                    None
-                } else {
-                    let incompatible_key = (source.clone(), !effective_ipv6);
-                    if let Some(removed) = guard.remove(&incompatible_key) {
-                        to_retire.push(removed.client);
-                    }
-                    if let Some(existing) = guard.get(&key) {
-                        if existing.created_at.elapsed() < self.max_client_age {
-                            Some(Arc::clone(&existing.client))
-                        } else {
-                            if let Some(removed) = guard.remove(&key) {
-                                to_retire.push(removed.client);
-                            }
-                            None
-                        }
-                    } else {
-                        None
+        env_v4_after_dial: bool,
+        dynamic_ipv6_now: bool,
+        proxy_blocked_after_dial: bool,
+        client: Arc<Client>,
+    ) -> Result<Option<Arc<Client>>, S3nomiError> {
+        let mut displaced: Vec<Arc<Client>> = Vec::new();
+        let mut proxy_blocked = false;
+        let decision = {
+            let mut guard = self.lock_entries();
+            if proxy_blocked_after_dial || privacy_proxy_blocks_source_nonblocking(source) {
+                proxy_blocked = true;
+                for ipv6 in [true, false] {
+                    if let Some(old) = guard.remove(&(source.clone(), ipv6)) {
+                        displaced.push(old.client);
                     }
                 }
-            };
-            for old in to_retire {
-                retire_client_off_thread(old);
-            }
-            if retry_now && !retried_ipv4_only {
-                effective_ipv6 = false;
-                retried_ipv4_only = true;
-                continue;
-            }
-            if let Some(client) = cached_hit {
-                return Ok(client);
-            }
-
-            // Single-flight concurrent connects without holding `std::sync::Mutex` across `.await`.
-            let _connect_guard = self.connect_gate.lock().await;
-            let env_v4_before_dial = effective_ipv6
-                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
-            let mut stale_before_dial = false;
-            {
-                let guard = self.lock_entries();
-                let explicit_v4_now = effective_ipv6
-                    && (env_v4_before_dial || OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire));
-                if explicit_v4_now {
-                    stale_before_dial = true;
-                } else if let Some(existing) = guard.get(&key) {
-                    if existing.created_at.elapsed() < self.max_client_age {
-                        return Ok(Arc::clone(&existing.client));
-                    }
-                }
-            }
-            if stale_before_dial && !retried_ipv4_only {
-                drop(_connect_guard);
-                effective_ipv6 = false;
-                retried_ipv4_only = true;
-                continue;
-            }
-
-            let (peers, allow_loopback) =
-                resolve_oob_bootstrap_peers_for_ipv6(source, effective_ipv6)?;
-            let cfg = build_oob_client_config(allow_loopback, effective_ipv6);
-            let raw_client = Client::connect_multiaddrs(&peers, cfg)
-                .await
-                .map_err(classify_ant_connect_error)?;
-            let client = Arc::new(apply_oob_chunk_cache(raw_client));
-
-            // Re-evaluate active IPv6 policy outside `self.entries` (route probe touches sockets)
-            // and re-check the explicit atomic toggle inside `self.entries` so insertion is
-            // linearizable with `set_oob_ipv4_only_global(true)`.
-            let env_v4_after_dial = effective_ipv6
-                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
-            let dynamic_ipv6_now = if effective_ipv6 && enforce_dynamic_policy && !env_v4_after_dial
-            {
-                resolve_effective_oob_ipv6()
+                PostConnectPolicyDecision::Accept
             } else {
-                effective_ipv6
-            };
-
-            let mut displaced: Vec<Arc<Client>> = Vec::new();
-            let decision = {
-                let mut guard = self.lock_entries();
                 let explicit_v4_now = effective_ipv6
                     && (env_v4_after_dial || OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire));
                 let decision = revalidate_post_connect_ipv6_policy(
@@ -1635,23 +1583,207 @@ impl OobClientPool {
                     }
                 }
                 decision
+            }
+        };
+        for old in displaced {
+            retire_client_off_thread(old);
+        }
+        if proxy_blocked {
+            retire_client_off_thread(client);
+            return Err(privacy_proxy_udp_blocked_error());
+        }
+        if decision == PostConnectPolicyDecision::RetireAndRetryIpv4Only {
+            retire_client_off_thread(client);
+            return Ok(None);
+        }
+        Ok(Some(client))
+    }
+
+    async fn get_or_connect_inner(
+        &self,
+        source: &OobBootstrapSource,
+        initial_ipv6: bool,
+        enforce_dynamic_policy: bool,
+    ) -> Result<Arc<Client>, S3nomiError> {
+        let mut effective_ipv6 = initial_ipv6;
+        let mut retried_ipv4_only = false;
+
+        loop {
+            if privacy_proxy_blocks_source(source) {
+                for old in self.evict_source_entries(source) {
+                    retire_client_off_thread(old);
+                }
+                return Err(privacy_proxy_udp_blocked_error());
+            }
+            let env_v4_pre = effective_ipv6
+                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
+            if env_v4_pre || (effective_ipv6 && OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire)) {
+                effective_ipv6 = false;
+                retried_ipv4_only = true;
+            }
+            let key = (source.clone(), effective_ipv6);
+            let mut to_retire: Vec<Arc<Client>> = Vec::new();
+            let mut retry_now = false;
+            let mut proxy_blocked = false;
+            let cached_hit = {
+                let mut guard = self.lock_entries();
+                if privacy_proxy_blocks_source_nonblocking(source) {
+                    proxy_blocked = true;
+                    for ipv6 in [true, false] {
+                        if let Some(removed) = guard.remove(&(source.clone(), ipv6)) {
+                            to_retire.push(removed.client);
+                        }
+                    }
+                    None
+                } else {
+                    let explicit_v4_now =
+                        effective_ipv6 && OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire);
+                    if revalidate_post_connect_ipv6_policy(
+                        effective_ipv6,
+                        false,
+                        explicit_v4_now,
+                        !explicit_v4_now,
+                    ) == PostConnectPolicyDecision::RetireAndRetryIpv4Only
+                    {
+                        retry_now = true;
+                        None
+                    } else {
+                        let incompatible_key = (source.clone(), !effective_ipv6);
+                        if let Some(removed) = guard.remove(&incompatible_key) {
+                            to_retire.push(removed.client);
+                        }
+                        if let Some(existing) = guard.get(&key) {
+                            if existing.created_at.elapsed() < self.max_client_age {
+                                Some(Arc::clone(&existing.client))
+                            } else {
+                                if let Some(removed) = guard.remove(&key) {
+                                    to_retire.push(removed.client);
+                                }
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                }
             };
-            for old in displaced {
+            for old in to_retire {
                 retire_client_off_thread(old);
             }
-            if decision == PostConnectPolicyDecision::RetireAndRetryIpv4Only {
-                retire_client_off_thread(client);
-                if !retried_ipv4_only {
-                    drop(_connect_guard);
-                    effective_ipv6 = false;
-                    retried_ipv4_only = true;
-                    continue;
-                }
-                return Err(S3nomiError::out_of_band_udp_blocked(
-                    "IPv4-only policy became active while establishing dual-stack Autonomi QUIC connection",
-                ));
+            if proxy_blocked {
+                return Err(privacy_proxy_udp_blocked_error());
             }
-            return Ok(client);
+            if retry_now && !retried_ipv4_only {
+                effective_ipv6 = false;
+                retried_ipv4_only = true;
+                continue;
+            }
+            if let Some(client) = cached_hit {
+                return Ok(client);
+            }
+
+            // Single-flight concurrent connects without holding `std::sync::Mutex` across `.await`.
+            let _connect_guard = self.connect_gate.lock().await;
+            if privacy_proxy_blocks_source(source) {
+                for old in self.evict_source_entries(source) {
+                    retire_client_off_thread(old);
+                }
+                return Err(privacy_proxy_udp_blocked_error());
+            }
+            let env_v4_before_dial = effective_ipv6
+                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
+            let mut stale_before_dial = false;
+            let mut proxy_blocked_before_dial = false;
+            let mut before_dial_to_retire: Vec<Arc<Client>> = Vec::new();
+            let cached_before_dial = {
+                let mut guard = self.lock_entries();
+                if privacy_proxy_blocks_source_nonblocking(source) {
+                    proxy_blocked_before_dial = true;
+                    for ipv6 in [true, false] {
+                        if let Some(removed) = guard.remove(&(source.clone(), ipv6)) {
+                            before_dial_to_retire.push(removed.client);
+                        }
+                    }
+                    None
+                } else {
+                    let explicit_v4_now = effective_ipv6
+                        && (env_v4_before_dial || OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire));
+                    if explicit_v4_now {
+                        stale_before_dial = true;
+                        None
+                    } else if let Some(existing) = guard.get(&key) {
+                        if existing.created_at.elapsed() < self.max_client_age {
+                            Some(Arc::clone(&existing.client))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            for old in before_dial_to_retire {
+                retire_client_off_thread(old);
+            }
+            if proxy_blocked_before_dial {
+                return Err(privacy_proxy_udp_blocked_error());
+            }
+            if let Some(client) = cached_before_dial {
+                return Ok(client);
+            }
+            if stale_before_dial && !retried_ipv4_only {
+                drop(_connect_guard);
+                effective_ipv6 = false;
+                retried_ipv4_only = true;
+                continue;
+            }
+
+            let (peers, allow_loopback) =
+                resolve_oob_bootstrap_peers_for_ipv6(source, effective_ipv6)?;
+            let cfg = build_oob_client_config(allow_loopback, effective_ipv6);
+            let raw_client = Client::connect_multiaddrs(&peers, cfg)
+                .await
+                .map_err(classify_ant_connect_error)?;
+            let client = Arc::new(apply_oob_chunk_cache(raw_client));
+
+            // Re-evaluate active proxy and IPv6 policy outside `self.entries` (OS/route probes
+            // touch sockets) and re-check the explicit atomic toggles inside `self.entries` so
+            // insertion is linearizable with both `set_privacy_proxy_read_global(true)` and
+            // `set_oob_ipv4_only_global(true)`.
+            let proxy_blocked_after_dial = privacy_proxy_blocks_source(source);
+            let env_v4_after_dial = effective_ipv6
+                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
+            let dynamic_ipv6_now = if !proxy_blocked_after_dial
+                && effective_ipv6
+                && enforce_dynamic_policy
+                && !env_v4_after_dial
+            {
+                resolve_effective_oob_ipv6()
+            } else {
+                effective_ipv6
+            };
+
+            if let Some(accepted) = self.commit_connected_client_if_allowed(
+                source,
+                key,
+                effective_ipv6,
+                enforce_dynamic_policy,
+                env_v4_after_dial,
+                dynamic_ipv6_now,
+                proxy_blocked_after_dial,
+                client,
+            )? {
+                return Ok(accepted);
+            }
+            if !retried_ipv4_only {
+                drop(_connect_guard);
+                effective_ipv6 = false;
+                retried_ipv4_only = true;
+                continue;
+            }
+            return Err(S3nomiError::out_of_band_udp_blocked(
+                "IPv4-only policy became active while establishing dual-stack Autonomi QUIC connection",
+            ));
         }
     }
 
@@ -1738,6 +1870,23 @@ impl OobClientPool {
     #[cfg(test)]
     pub(crate) fn pooled_client_count(&self) -> usize {
         self.lock_entries().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_client(
+        &self,
+        source: OobBootstrapSource,
+        effective_ipv6: bool,
+        client: Arc<Client>,
+    ) {
+        let mut guard = self.lock_entries();
+        guard.insert(
+            (source, effective_ipv6),
+            PooledClientEntry {
+                client,
+                created_at: Instant::now(),
+            },
+        );
     }
 }
 

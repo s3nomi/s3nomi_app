@@ -3431,24 +3431,66 @@ cmd_web_e2e() {
 }
 
 cmd_live_daemon() {
-  local default_s3nomi_dir="${REPO_ROOT}/../s3nomi"
-  export S3NOMI_DIR="${S3NOMI_DIR:-${default_s3nomi_dir}}"
-  local s3nomi_bin="${S3NOMI_BIN:-}"
-  local onboard_bin="${ONBOARD_BIN:-}"
-  local anvil_bin="${ANVIL_BIN:-}"
+  local with_site=0
+  local -a forward_args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --with-site)
+        with_site=1
+        shift
+        ;;
+      --)
+        shift
+        forward_args+=("$@")
+        break
+        ;;
+      *)
+        forward_args+=("$1")
+        shift
+        ;;
+    esac
+  done
 
-  if [[ -z "${s3nomi_bin}" || ! -x "${s3nomi_bin}" ]]; then
-    if [[ -x "${S3NOMI_DIR}/target/release/s3nomi" ]]; then
-      s3nomi_bin="${S3NOMI_DIR}/target/release/s3nomi"
-    elif [[ -x "${S3NOMI_DIR}/target/debug/s3nomi" ]]; then
-      s3nomi_bin="${S3NOMI_DIR}/target/debug/s3nomi"
+  local default_s3nomi_dir="${REPO_ROOT}/../s3nomi"
+  local fallback_s3nomi_dir="${REPO_ROOT}/../../s3nomi"
+  if [[ -z "${S3NOMI_DIR:-}" || ! -d "${S3NOMI_DIR}" ]]; then
+    if [[ -d "${default_s3nomi_dir}" ]]; then
+      export S3NOMI_DIR="${default_s3nomi_dir}"
+    elif [[ -d "${fallback_s3nomi_dir}" ]]; then
+      export S3NOMI_DIR="${fallback_s3nomi_dir}"
     else
-      s3nomi_bin=""
+      export S3NOMI_DIR="${default_s3nomi_dir}"
     fi
   fi
 
-  if [[ -z "${onboard_bin}" || ! -x "${onboard_bin}" ]]; then
-    onboard_bin=""
+  local default_site_dir="${REPO_ROOT}/../s3nomi_site"
+  local fallback_site_dir="${REPO_ROOT}/../../s3nomi_site"
+  if [[ -z "${S3NOMI_SITE_DIR:-}" || ! -d "${S3NOMI_SITE_DIR}" ]]; then
+    if [[ -d "${default_site_dir}" ]]; then
+      export S3NOMI_SITE_DIR="${default_site_dir}"
+    elif [[ -d "${fallback_site_dir}" ]]; then
+      export S3NOMI_SITE_DIR="${fallback_site_dir}"
+    else
+      export S3NOMI_SITE_DIR="${default_site_dir}"
+    fi
+  fi
+
+  local s3nomi_bin="${S3NOMI_BIN:-}"
+  local onboard_bin="${ONBOARD_BIN:-}"
+  local anvil_bin="${ANVIL_BIN:-}"
+  local site_bin="${S3NOMI_SITE_BIN:-}"
+
+  if [[ -n "${s3nomi_bin}" ]]; then
+    [[ -x "${s3nomi_bin}" ]] || s3nomi_bin=""
+  elif [[ -x "${S3NOMI_DIR}/target/release/s3nomi" ]]; then
+    s3nomi_bin="${S3NOMI_DIR}/target/release/s3nomi"
+  elif [[ -x "${S3NOMI_DIR}/target/debug/s3nomi" ]]; then
+    s3nomi_bin="${S3NOMI_DIR}/target/debug/s3nomi"
+  fi
+
+  if [[ -n "${onboard_bin}" ]]; then
+    [[ -x "${onboard_bin}" ]] || onboard_bin=""
+  else
     local candidate
     for candidate in \
       "${S3NOMI_DIR}/target/release/onboard" \
@@ -3462,23 +3504,38 @@ cmd_live_daemon() {
     done
   fi
 
-  if [[ -z "${anvil_bin}" || ! -x "${anvil_bin}" ]]; then
-    if command -v anvil >/dev/null 2>&1; then
-      anvil_bin="$(command -v anvil)"
-    elif [[ -x "${HOME:-}/.foundry/bin/anvil" ]]; then
-      anvil_bin="${HOME}/.foundry/bin/anvil"
-    else
-      anvil_bin=""
-    fi
+  if [[ -n "${anvil_bin}" ]]; then
+    [[ -x "${anvil_bin}" ]] || anvil_bin=""
+  elif [[ -x "${S3NOMI_DIR}/target/release/anvil" ]]; then
+    anvil_bin="${S3NOMI_DIR}/target/release/anvil"
+  elif [[ -x "${S3NOMI_DIR}/target/debug/anvil" ]]; then
+    anvil_bin="${S3NOMI_DIR}/target/debug/anvil"
+  elif command -v anvil >/dev/null 2>&1; then
+    anvil_bin="$(command -v anvil)"
+  elif [[ -x "${HOME:-}/.foundry/bin/anvil" ]]; then
+    anvil_bin="${HOME}/.foundry/bin/anvil"
   fi
 
-  if [[ -z "${s3nomi_bin}" || -z "${onboard_bin}" || -z "${anvil_bin}" ]]; then
+  if [[ -n "${site_bin}" ]]; then
+    [[ -x "${site_bin}" ]] || site_bin=""
+  elif [[ -x "${S3NOMI_SITE_DIR}/target/release/s3nomi_site" ]]; then
+    site_bin="${S3NOMI_SITE_DIR}/target/release/s3nomi_site"
+  elif [[ -x "${S3NOMI_SITE_DIR}/target/debug/s3nomi_site" ]]; then
+    site_bin="${S3NOMI_SITE_DIR}/target/debug/s3nomi_site"
+  fi
+
+  if [[ -z "${s3nomi_bin}" || -z "${onboard_bin}" || -z "${anvil_bin}" ]] || \
+     [[ "${with_site}" -eq 1 && -z "${site_bin}" ]]; then
     echo "Error: ./tool/dev.sh live-daemon refused to run (fail-closed preflight)." >&2
     echo "Resolved S3NOMI_DIR=${S3NOMI_DIR}" >&2
+    echo "Resolved S3NOMI_SITE_DIR=${S3NOMI_SITE_DIR}" >&2
     [[ -n "${s3nomi_bin}" ]] || echo "  Missing executable: s3nomi (expected in \${S3NOMI_DIR}/target/{release,debug}/s3nomi or S3NOMI_BIN)" >&2
     [[ -n "${onboard_bin}" ]] || echo "  Missing executable: onboard / s3nomi-onboard (expected in \${S3NOMI_DIR}/target/{release,debug}/ or ONBOARD_BIN)" >&2
-    [[ -n "${anvil_bin}" ]] || echo "  Missing executable: anvil (expected in PATH or ~/.foundry/bin/anvil or ANVIL_BIN)" >&2
-    echo "Build ../s3nomi release binaries and install Foundry anvil, then re-run ./tool/dev.sh live-daemon." >&2
+    [[ -n "${anvil_bin}" ]] || echo "  Missing executable: anvil (expected in ANVIL_BIN, \${S3NOMI_DIR}/target/{release,debug}/anvil, PATH, or ~/.foundry/bin/anvil)" >&2
+    if [[ "${with_site}" -eq 1 && -z "${site_bin}" ]]; then
+      echo "  Missing executable: s3nomi_site (expected in \${S3NOMI_SITE_DIR}/target/{release,debug}/s3nomi_site or S3NOMI_SITE_BIN)" >&2
+    fi
+    echo "Build ../s3nomi binaries and install Foundry anvil, then re-run ./tool/dev.sh live-daemon." >&2
     return 1
   fi
 
@@ -3486,16 +3543,21 @@ cmd_live_daemon() {
   anvil_dir="$(dirname "${anvil_bin}")"
   echo "==> Running fail-closed live s3nomi --devnet integration tests..."
   echo "    S3NOMI_DIR=${S3NOMI_DIR}"
+  echo "    S3NOMI_SITE_DIR=${S3NOMI_SITE_DIR}"
   echo "    s3nomi=${s3nomi_bin}"
   echo "    onboard=${onboard_bin}"
   echo "    anvil=${anvil_bin}"
+  [[ -n "${site_bin}" ]] && echo "    s3nomi_site=${site_bin}"
   PATH="${anvil_dir}:${PATH}" \
   S3NOMI_DIR="${S3NOMI_DIR}" \
   S3NOMI_BIN="${s3nomi_bin}" \
   ONBOARD_BIN="${onboard_bin}" \
+  ANVIL_BIN="${anvil_bin}" \
+  S3NOMI_SITE_DIR="${S3NOMI_SITE_DIR}" \
+  S3NOMI_SITE_BIN="${site_bin}" \
   S3NOMI_REQUIRE_LIVE_DAEMON=1 \
     run_py_helper "run-flutter-tests" "${REPO_ROOT}" "1" "1" \
-      --tags=live-daemon --concurrency=1 test/s3nomi_backend_test.dart "$@"
+      --tags=live-daemon --concurrency=1 test/s3nomi_backend_test.dart "${forward_args[@]}"
 }
 
 cmd_codegen() {

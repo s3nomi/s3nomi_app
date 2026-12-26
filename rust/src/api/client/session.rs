@@ -819,6 +819,14 @@ impl S3nomiSessionInner {
                     ..diff
                 },
             );
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.vault_auth.config().endpoint.trim().is_empty() {
+                crate::s3_client::set_active_endpoint_global(Some(
+                    &self.vault_auth.config().endpoint,
+                ));
+            } else {
+                crate::s3_client::set_active_endpoint_global(None);
+            }
         }
     }
 
@@ -851,6 +859,17 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(ignore)]
     fn write_ui_prefs(&self) -> RwLockWriteGuard<'_, UiPreferences> {
         self.ui_prefs.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn explicit_ui_privacy_proxy_read(&self) -> bool {
+        self.read_ui_prefs().privacy_proxy_read()
+    }
+
+    #[cfg(test)]
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn set_ui_privacy_proxy_read_only_for_tests(&self, enabled: bool) {
+        self.write_ui_prefs().set_privacy_proxy_read(enabled);
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1036,7 +1055,11 @@ impl S3nomiSession {
                 .vault_auth
                 .set_transfer_group_id(transfer_group_id);
         }
-        *scoped.write_ui_prefs() = *self.read_ui_prefs();
+        let copied_ui_prefs = *self.read_ui_prefs();
+        *scoped.write_ui_prefs() = copied_ui_prefs;
+        if copied_ui_prefs.privacy_proxy_read() {
+            crate::s3_utils::set_privacy_proxy_read_global(true);
+        }
         Ok(scoped)
     }
 
@@ -1484,7 +1507,13 @@ impl S3nomiSession {
             inner
                 .vault_auth
                 .apply_resolved_gateway_tenant(&preflight.effective_tenant);
+            #[cfg(not(target_arch = "wasm32"))]
+            if !preflight.http_client.endpoint.trim().is_empty() {
+                crate::s3_client::set_active_endpoint_global(Some(&preflight.http_client.endpoint));
+            }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::s3_client::warm_os_system_proxy_cache();
 
         if !has_key_or_passphrase {
             if target_bucket.is_empty() {
@@ -1550,6 +1579,10 @@ impl S3nomiSession {
             *derived_key,
             create_canary_if_empty,
         )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if !http_client.endpoint.trim().is_empty() {
+            crate::s3_client::set_active_endpoint_global(Some(&http_client.endpoint));
+        }
         crate::transfer_engine::vault_epoch::maybe_verify_session_bucket_vault_epoch(
             self,
             &target_bucket,
@@ -1618,6 +1651,10 @@ impl S3nomiSession {
             inner
                 .vault_auth
                 .apply_resolved_gateway_tenant(&preflight.effective_tenant);
+            #[cfg(not(target_arch = "wasm32"))]
+            if !preflight.http_client.endpoint.trim().is_empty() {
+                crate::s3_client::set_active_endpoint_global(Some(&preflight.http_client.endpoint));
+            }
             inner.catalog.add_remote_buckets(&preflight.remote_buckets);
             if !preflight.configured_bucket.is_empty() {
                 let activated = inner
@@ -1630,6 +1667,8 @@ impl S3nomiSession {
             }
             inner.catalog.current_bucket().to_string()
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::s3_client::warm_os_system_proxy_cache();
 
         // Pre-warm and cache the tenant-salted Argon2id vault master key on the background worker
         // thread AFTER `ListBuckets` has populated `config.tenant` (when blank in the UI).
@@ -1856,7 +1895,30 @@ impl S3nomiSession {
     /// Returns whether opt-in Privacy Proxy Read routing via gateway HTTPS is enabled (`38.1.3`).
     #[flutter_rust_bridge::frb(sync)]
     pub fn privacy_proxy_read(&self) -> bool {
-        self.read_ui_prefs().privacy_proxy_read()
+        if self.read_ui_prefs().privacy_proxy_read()
+            || crate::s3_utils::explicit_privacy_proxy_read_global()
+        {
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match self.inner.try_read() {
+                Ok(inner) => {
+                    crate::s3_client::effective_proxy_suppresses_direct_udp_for_endpoint_nonblocking(
+                        Some(&inner.vault_auth.config().endpoint),
+                    )
+                }
+                Err(_) => {
+                    crate::s3_client::effective_proxy_suppresses_direct_udp_for_endpoint_nonblocking(
+                        None,
+                    )
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 
     /// Enables or disables opt-in Privacy Proxy Read routing via gateway HTTPS (`38.1.3`).
@@ -1973,6 +2035,12 @@ impl S3nomiSession {
         }
 
         inner.vault_auth.apply_updated_config(config, diff);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !inner.vault_auth.config().endpoint.trim().is_empty() {
+            crate::s3_client::set_active_endpoint_global(Some(&inner.vault_auth.config().endpoint));
+        } else {
+            crate::s3_client::set_active_endpoint_global(None);
+        }
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -3201,6 +3269,8 @@ impl S3nomiSession {
                 next_keyless_vault_key: None,
             },
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::s3_client::set_active_endpoint_global(None);
         inner.vault_auth.set_path_mode(path_mode);
 
         inner.catalog.register_and_activate_bucket(target_bucket);
@@ -3352,7 +3422,13 @@ impl S3nomiSession {
                     "Native self-updater is disabled in store or unsupported platform builds",
                 ));
             }
-            let privacy_proxy_read = self.read_ui_prefs().privacy_proxy_read();
+            let privacy_proxy_read = self.read_ui_prefs().privacy_proxy_read()
+                || crate::s3_utils::explicit_privacy_proxy_read_global()
+                || crate::s3_client::effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+                    manifest_url_override
+                        .as_deref()
+                        .unwrap_or(s3nomi_loader_verify::DEFAULT_RELEASE_MANIFEST_URL),
+                ));
             let (custom_seeds, cancel_flag) = {
                 let inner = self.read_inner();
                 (
@@ -3422,7 +3498,13 @@ impl S3nomiSession {
                     "Android APK updater staging directory path cannot be empty",
                 ));
             }
-            let privacy_proxy_read = self.read_ui_prefs().privacy_proxy_read();
+            let privacy_proxy_read = self.read_ui_prefs().privacy_proxy_read()
+                || crate::s3_utils::explicit_privacy_proxy_read_global()
+                || crate::s3_client::effective_proxy_suppresses_direct_udp_for_endpoint(Some(
+                    manifest_url_override
+                        .as_deref()
+                        .unwrap_or(s3nomi_loader_verify::DEFAULT_RELEASE_MANIFEST_URL),
+                ));
             let (custom_seeds, cancel_flag) = {
                 let inner = self.read_inner();
                 (
@@ -3622,6 +3704,14 @@ impl S3nomiSession {
                         next_keyless_vault_key: None,
                     };
                     inner.vault_auth.apply_updated_config(cfg, diff);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !inner.vault_auth.config().endpoint.trim().is_empty() {
+                        crate::s3_client::set_active_endpoint_global(Some(
+                            &inner.vault_auth.config().endpoint,
+                        ));
+                    } else {
+                        crate::s3_client::set_active_endpoint_global(None);
+                    }
                     inner.vault_auth.set_path_mode(kit.path_mode);
                     inner.vault_auth.set_unlock_posture(posture);
                     inner.vault_auth.set_recovery_kit_backup_required(false);
@@ -4345,7 +4435,7 @@ impl S3nomiSession {
         if restore {
             inner.catalog = std::mem::take(&mut cp.catalog);
             inner.quota = std::mem::take(&mut cp.quota);
-            let restored_oob = std::mem::replace(&mut cp.oob_state, SessionOobState::new());
+            let restored_oob = std::mem::take(&mut cp.oob_state);
             inner.oob_state.zeroize();
             inner.oob_state = restored_oob;
         }
@@ -5007,6 +5097,14 @@ impl S3nomiSession {
                 next_keyless_vault_key: keyless_vault_key.map(Zeroizing::new),
             };
             inner.vault_auth.apply_updated_config(cfg, diff);
+            #[cfg(not(target_arch = "wasm32"))]
+            if !inner.vault_auth.config().endpoint.trim().is_empty() {
+                crate::s3_client::set_active_endpoint_global(Some(
+                    &inner.vault_auth.config().endpoint,
+                ));
+            } else {
+                crate::s3_client::set_active_endpoint_global(None);
+            }
             inner.vault_auth.set_path_mode(path_mode);
             inner.vault_auth.set_unlock_posture(posture);
             inner
@@ -5103,6 +5201,12 @@ impl S3nomiSession {
                 next_keyless_vault_key: existing_vk.map(Zeroizing::new),
             },
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        if !inner.vault_auth.config().endpoint.trim().is_empty() {
+            crate::s3_client::set_active_endpoint_global(Some(&inner.vault_auth.config().endpoint));
+        } else {
+            crate::s3_client::set_active_endpoint_global(None);
+        }
         inner.vault_auth.set_path_mode(preserved_path_mode);
         inner.vault_auth.set_unlock_posture(posture);
 

@@ -1778,7 +1778,12 @@ void main() {
         'rust-checks',
         'wasm-verification',
         'dart-analyze-and-test',
+        'android-jvm-unit-tests',
+        'web-browser-e2e',
+        'linux-signed-loader-smoke',
         'release-smoke-builds',
+        'apple-smoke-matrix',
+        'publish-github-release',
       ]) {
         final jobSteps = ((jobs[jobName] as YamlMap)['steps'] as YamlList)
             .cast<YamlMap>();
@@ -1881,6 +1886,85 @@ void main() {
         contains('rust/target/dev-ffi/librust_lib_s3nomi_app.so'),
       );
 
+      final androidJvmJob = jobs['android-jvm-unit-tests'] as YamlMap;
+      expect(
+        '${androidJvmJob['if'] ?? ''}',
+        isNot(contains('refs/tags/v')),
+        reason: 'Android Kotlin JVM unit tests must run on every push and PR',
+      );
+      final androidJvmSteps = (androidJvmJob['steps'] as YamlList)
+          .cast<YamlMap>();
+      expect(
+        androidJvmSteps.any((s) {
+          final withMap = s['with'] as YamlMap?;
+          return s['uses'] == 'actions/setup-java@v6' &&
+              '${withMap?['java-version']}' == '21' &&
+              '${withMap?['cache']}' == 'gradle';
+        }),
+        isTrue,
+        reason:
+            'android-jvm-unit-tests must configure Java 21 with Gradle cache',
+      );
+      expect(
+        androidJvmSteps.any(
+          (s) => '${s['run'] ?? ''}'.contains('./gradlew testDebugUnitTest'),
+        ),
+        isTrue,
+        reason:
+            'android-jvm-unit-tests must execute ./gradlew testDebugUnitTest',
+      );
+
+      final webE2eJob = jobs['web-browser-e2e'] as YamlMap;
+      expect(
+        '${webE2eJob['if'] ?? ''}',
+        isNot(contains('refs/tags/v')),
+        reason: 'Headless browser WASM E2E must run on every push and PR',
+      );
+      expect(
+        (webE2eJob['needs'] as YamlList).cast<String>(),
+        contains('wasm-verification'),
+      );
+      final webE2eSteps = (webE2eJob['steps'] as YamlList).cast<YamlMap>();
+      expect(
+        webE2eSteps.any(
+          (s) => '${s['run'] ?? ''}'.contains('./tool/dev.sh web-e2e'),
+        ),
+        isTrue,
+        reason: 'web-browser-e2e must run ./tool/dev.sh web-e2e',
+      );
+
+      final linuxSignedJob = jobs['linux-signed-loader-smoke'] as YamlMap;
+      expect(
+        '${linuxSignedJob['if'] ?? ''}',
+        isNot(contains('refs/tags/v')),
+        reason: 'Linux signed-loader and AppImage smoke must run on every push and PR',
+      );
+      expect(
+        (linuxSignedJob['needs'] as YamlList).cast<String>(),
+        contains('rust-checks'),
+      );
+      final linuxSignedRun = (linuxSignedJob['steps'] as YamlList)
+          .cast<YamlMap>()
+          .map((s) => '${s['run'] ?? ''}')
+          .join('\n');
+      for (final requiredToken in const <String>[
+        'S3NOMI_OFFICIAL_SIGNED_RELEASE=1 flutter build linux --debug',
+        'sign-release --keygen',
+        'sign-ffi-lib',
+        'S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON',
+        '--s3nomi-self-test',
+        'soname_noload=ok',
+        'tool/package_linux_appimage.py',
+        '--require-ffi-sig',
+      ]) {
+        expect(
+          linuxSignedRun,
+          contains(requiredToken),
+          reason:
+              'linux-signed-loader-smoke must verify $requiredToken on every push and PR',
+        );
+      }
+
       final smokeJob = jobs['release-smoke-builds'] as YamlMap;
       final smokeNeeds = (smokeJob['needs'] as YamlList).cast<String>();
       expect(
@@ -1890,6 +1974,17 @@ void main() {
           'wasm-verification',
           'dart-analyze-and-test',
         ]),
+      );
+      final smokeMatrixTargets =
+          (((smokeJob['strategy'] as YamlMap)['matrix'] as YamlMap)['include']
+                  as YamlList)
+              .cast<YamlMap>()
+              .map((entry) => '${entry['target']}')
+              .toList();
+      expect(
+        smokeMatrixTargets,
+        unorderedEquals(const <String>['apk', 'linux', 'windows', 'web']),
+        reason: 'release-smoke-builds must require core apk/linux/windows/web legs fail-closed',
       );
       final smokeSteps = (smokeJob['steps'] as YamlList).cast<YamlMap>();
       final smokeCacheStep = smokeSteps.firstWhere(
@@ -1907,6 +2002,145 @@ void main() {
         isTrue,
         reason: 'release-smoke-builds (web) must download verified web-wasm-pkg artifact',
       );
+      final smokeCombinedRun = smokeSteps
+          .map((s) => '${s['run'] ?? ''}')
+          .join('\n');
+      expect(
+        smokeCombinedRun,
+        contains('export S3NOMI_OFFICIAL_SIGNED_RELEASE=1'),
+      );
+      expect(smokeCombinedRun, contains('sign-ffi-lib'));
+      expect(smokeCombinedRun, contains('--require-ffi-sig'));
+
+      final appleMatrixJob = jobs['apple-smoke-matrix'] as YamlMap;
+      final appleMatrixTargets =
+          (((appleMatrixJob['strategy'] as YamlMap)['matrix']
+                      as YamlMap)['include']
+                  as YamlList)
+              .cast<YamlMap>()
+              .map((entry) => '${entry['target']}')
+              .toList();
+      expect(
+        appleMatrixTargets,
+        unorderedEquals(const <String>['macos', 'ios']),
+        reason:
+            'apple-smoke-matrix must isolate macos and ios Apple smoke legs',
+      );
+      final appleMatrixSteps = (appleMatrixJob['steps'] as YamlList)
+          .cast<YamlMap>();
+      expect(
+        '${appleMatrixSteps.first['run'] ?? ''}',
+        contains('apple-started-'),
+        reason: 'apple-smoke-matrix must record allocation markers in step 1',
+      );
+      expect(
+        appleMatrixSteps.any(
+          (s) =>
+              s['uses'] == 'actions/upload-artifact@v7' &&
+              '${(s['with'] as YamlMap?)?['name'] ?? ''}'.contains(
+                'apple-passed-',
+              ),
+        ),
+        isTrue,
+        reason: 'apple-smoke-matrix must upload completion markers after all checks',
+      );
+
+      final appleGateJob = jobs['apple-smoke-builds'] as YamlMap;
+      expect(
+        (appleGateJob['needs'] as YamlList).cast<String>(),
+        equals(const <String>['apple-smoke-matrix']),
+      );
+      final appleGateOutputs = appleGateJob['outputs'] as YamlMap;
+      for (final key in const <String>[
+        'runner_started',
+        'macos_started',
+        'macos_passed',
+        'ios_started',
+        'ios_passed',
+        'matrix_result',
+      ]) {
+        expect(
+          appleGateOutputs.containsKey(key),
+          isTrue,
+          reason: 'apple-smoke-builds must export $key',
+        );
+      }
+      final appleGateRun = (appleGateJob['steps'] as YamlList)
+          .cast<YamlMap>()
+          .map((s) => '${s['run'] ?? ''}')
+          .join('\n');
+      expect(appleGateRun, contains('if matrix_result != "success":'));
+      expect(appleGateRun, contains('/actions/runs/'));
+      expect(appleGateRun, contains('if not isinstance(payload, dict):'));
+      expect(
+        appleGateRun,
+        contains(
+          'if not isinstance(jobs, list) or not isinstance(total_count, int) or isinstance(total_count, bool) or total_count > len(jobs):',
+        ),
+      );
+      expect(appleGateRun, contains('len(matched) != 1'));
+      expect(appleGateRun, contains('if not isinstance(raw_steps, list):'));
+      expect(
+        appleGateRun,
+        contains('if not steps and conclusion != "failure":'),
+      );
+      expect(
+        appleGateRun,
+        contains(
+          'macos_passed = bool(macos_passed and steps and conclusion == "success")',
+        ),
+      );
+      expect(
+        appleGateRun,
+        contains(
+          'ios_passed = bool(ios_passed and steps and conclusion == "success")',
+        ),
+      );
+      expect(appleGateRun, contains('exit 1'));
+
+      final publishJob = jobs['publish-github-release'] as YamlMap;
+      expect(
+        (publishJob['needs'] as YamlList).cast<String>(),
+        unorderedEquals(const <String>[
+          'release-smoke-builds',
+          'apple-smoke-builds',
+        ]),
+      );
+      final publishIf = '${publishJob['if'] ?? ''}';
+      expect(publishIf, contains('always()'));
+      expect(publishIf, contains("startsWith(github.ref, 'refs/tags/v')"));
+      expect(
+        publishIf,
+        contains("needs.release-smoke-builds.result == 'success'"),
+      );
+      final publishRun = (publishJob['steps'] as YamlList)
+          .cast<YamlMap>()
+          .map((s) => '${s['run'] ?? ''}')
+          .join('\n');
+      for (final requiredPublishToken in const <String>[
+        's3nomi-app-\${VER}-linux-x86_64.AppImage',
+        's3nomi-app-\${VER}-windows-x86_64.exe',
+        's3nomi-app-\${VER}-android-universal.apk',
+        's3nomi-cli-\${VER}-linux-x86_64.tar.gz',
+        's3nomi-cli-\${VER}-windows-x86_64.zip',
+        's3nomi-app-\${VER}-macos-universal.dmg',
+        's3nomi-cli-\${VER}-macos-universal.tar.gz',
+        'self-verify --offline',
+        'APPLE_RUNNER_STARTED MACOS_STARTED MACOS_PASSED IOS_STARTED IOS_PASSED',
+        '"\${apple_flag_val}" != "true" && "\${apple_flag_val}" != "false"',
+        '"\${MACOS_STARTED}" == "false"',
+        '"\${IOS_STARTED}" == "false"',
+        '::warning::',
+        'exit 1',
+      ]) {
+        expect(
+          publishRun,
+          contains(requiredPublishToken),
+          reason:
+              'publish-github-release must enforce $requiredPublishToken in release gating',
+        );
+      }
+
       expect(raw, contains('./tool/dev.sh linux-smoke'));
       expect(raw, contains('./gradlew testDebugUnitTest'));
       expect(
@@ -1958,7 +2192,7 @@ void main() {
             'release-smoke-builds must build & smoke-verify release s3nomi-cli',
       );
       final cliSmokeIf = '${cliSmokeStep['if'] ?? ''}';
-      for (final desktopTarget in const <String>['linux', 'macos', 'windows']) {
+      for (final desktopTarget in const <String>['linux', 'windows']) {
         expect(
           cliSmokeIf,
           contains(desktopTarget),
@@ -1966,29 +2200,54 @@ void main() {
               's3nomi-cli release smoke step must target $desktopTarget in CI',
         );
       }
+      final macCliSmokeStep = appleMatrixSteps.firstWhere(
+        (s) => '${s['run'] ?? ''}'.contains(
+          'cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli',
+        ),
+        orElse: () => YamlMap(),
+      );
+      expect(
+        macCliSmokeStep.isNotEmpty &&
+            '${macCliSmokeStep['if'] ?? ''}'.contains('macos'),
+        isTrue,
+        reason: 's3nomi-cli release smoke step must target macos in apple-smoke-matrix',
+      );
 
-      for (final targetOs in const <String>['windows', 'macos']) {
-        final matchingSteps = smokeSteps.where((s) {
-          final run = '${s['run'] ?? ''}';
-          final cond = '${s['if'] ?? ''}'.toLowerCase();
-          return run.contains('cargo test') &&
-              (cond.isEmpty || cond.contains(targetOs));
-        }).toList();
-        final combinedRun = matchingSteps
-            .map((s) => '${s['run'] ?? ''}')
-            .join('\n');
-        for (final suite in const <String>[
-          'fs_security',
-          'mlock_secret',
-          's3nomi_loader_verify',
-        ]) {
-          expect(
-            combinedRun,
-            contains(suite),
-            reason:
-                'release-smoke-builds must run Rust $suite security tests on $targetOs',
-          );
-        }
+      final windowsSecuritySteps = smokeSteps.where((s) {
+        final run = '${s['run'] ?? ''}';
+        final cond = '${s['if'] ?? ''}'.toLowerCase();
+        return run.contains('cargo test') &&
+            (cond.isEmpty || cond.contains('windows'));
+      }).toList();
+      final windowsCombinedRun = windowsSecuritySteps
+          .map((s) => '${s['run'] ?? ''}')
+          .join('\n');
+      final macSecuritySteps = appleMatrixSteps.where((s) {
+        final run = '${s['run'] ?? ''}';
+        final cond = '${s['if'] ?? ''}'.toLowerCase();
+        return run.contains('cargo test') &&
+            (cond.isEmpty || cond.contains('macos'));
+      }).toList();
+      final macCombinedRun = macSecuritySteps
+          .map((s) => '${s['run'] ?? ''}')
+          .join('\n');
+      for (final suite in const <String>[
+        'fs_security',
+        'mlock_secret',
+        's3nomi_loader_verify',
+      ]) {
+        expect(
+          windowsCombinedRun,
+          contains(suite),
+          reason:
+              'release-smoke-builds must run Rust $suite security tests on windows',
+        );
+        expect(
+          macCombinedRun,
+          contains(suite),
+          reason:
+              'apple-smoke-matrix must run Rust $suite security tests on macos',
+        );
       }
 
       final devScript = File('tool/dev.sh');

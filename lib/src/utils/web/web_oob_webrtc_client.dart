@@ -188,7 +188,13 @@ abstract final class WebOobWebrtcClient {
     required int fileLength,
     Iterable<String>? customWebrtcSeeds,
     JsOobAbortSignal? abortSignal,
+    required bool privacyProxyActive,
   }) async {
+    if (privacyProxyActive) {
+      throw OobWasmInteropCodec.privacyProxyWebrtcGuardError(
+        privacyProxyActive: true,
+      )!;
+    }
     final mod = await _ensureLoaded();
     final normalizedSeeds = OobWasmInteropCodec.normalizeCustomWebrtcSeeds(
       customWebrtcSeeds,
@@ -226,6 +232,9 @@ abstract final class WebOobWebrtcClient {
     Iterable<String>? customWebrtcSeeds,
     JsOobAbortSignal? abortSignal,
   }) async {
+    if (privacyProxyActive) {
+      return CommitVerificationDisposition.committedSkippedPrivacyProxy;
+    }
     final mod = await _ensureLoaded();
     final normalizedSeeds = OobWasmInteropCodec.normalizeCustomWebrtcSeeds(
       customWebrtcSeeds,

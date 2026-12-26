@@ -26,6 +26,8 @@ class S3nomiCredentials {
 }
 
 class S3nomiTestFixture {
+  static const String fixtureAdminToken = 's3nomi-test-fixture-admin-token';
+
   final int port;
   final String tenant;
   final String bucket;
@@ -37,6 +39,11 @@ class S3nomiTestFixture {
   final List<Map<String, Object?>> _preStartOnboards = <Map<String, Object?>>[];
 
   S3nomiCredentials get credentials => _credentials!;
+  String get adminToken => fixtureAdminToken;
+  int? get sitePort => null;
+  String? get siteOrigin => null;
+  String? get ordersFilePath => null;
+  String? get ordersResultsFilePath => null;
 
   S3nomiTestFixture({
     required this.port,
@@ -49,11 +56,43 @@ class S3nomiTestFixture {
 
   static Future<int> findAvailablePort() async => 39300;
 
+  static String? resolveS3nomiDir() => null;
+
+  static String? resolveS3nomiSiteDir() => null;
+
+  static String? findAnvilBinary() => null;
+
   static String? findBinary(String name) => null;
+
+  static bool hasAnvilBinary() => false;
 
   static String? get liveDaemonSkipReason => null;
 
   Future<void> triggerImmediateBatchFlush() async {}
+
+  Future<void> stopOrderWatcher() async {}
+
+  Future<void> stopSite() async {}
+
+  Future<String> startOrderWatcher({String? ordersPath}) {
+    throw UnsupportedError('startOrderWatcher is not supported on Web');
+  }
+
+  Future<String> startSite({
+    String? ordersPath,
+    int? sitePort,
+    String? siteWorkDir,
+  }) {
+    throw UnsupportedError('startSite is not supported on Web');
+  }
+
+  Future<String> startTriProcessStack({
+    String? ordersPath,
+    int? sitePort,
+    String? siteWorkDir,
+  }) {
+    throw UnsupportedError('startTriProcessStack is not supported on Web');
+  }
 
   Future<S3nomiCredentials> onboardTenant(
     String tenantName,

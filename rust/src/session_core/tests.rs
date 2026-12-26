@@ -3434,7 +3434,8 @@ fn test_session_privacy_proxy_read_defaults_false_and_does_not_contend_on_inner_
         }
     }
 
-    let _restore = PrivacyProxyGuard(crate::s3_utils::privacy_proxy_read_global());
+    let _pp_write = crate::s3_utils::privacy_proxy_test_write_lock();
+    let _restore = PrivacyProxyGuard(crate::s3_utils::explicit_privacy_proxy_read_global());
     crate::s3_utils::set_privacy_proxy_read_global(false);
 
     let session = Arc::new(S3nomiSession::new(ConnectionConfig::default_config()));
@@ -3792,4 +3793,68 @@ fn apply_updated_config_preserves_outgoing_tokens_and_cache_when_config_unchange
         auth.is_bucket_vault_verified("bucket-a", &key_hash),
         "verified vault cache must stay warm when credentials/context are unchanged"
     );
+}
+
+#[test]
+fn enabling_privacy_proxy_read_evicts_pooled_quic_clients_and_scrubs_caches() {
+    use crate::oob_read::client_pool::{
+        block_on_oob, global_oob_client_pool, oob_cache_scrub_invocation_count,
+    };
+    use crate::oob_read::OobBootstrapSource;
+    use crate::s3_utils::{explicit_privacy_proxy_read_global, set_privacy_proxy_read_global};
+
+    struct PrivacyProxyGuard(bool);
+    impl Drop for PrivacyProxyGuard {
+        fn drop(&mut self) {
+            set_privacy_proxy_read_global(self.0);
+        }
+    }
+
+    let _pp_write = crate::s3_utils::privacy_proxy_test_write_lock();
+    let _restore = PrivacyProxyGuard(explicit_privacy_proxy_read_global());
+    set_privacy_proxy_read_global(false);
+
+    let session = S3nomiSession::new(ConnectionConfig::default_config());
+    let pool = global_oob_client_pool();
+
+    let client = block_on_oob(async {
+        let net = ant_core::data::Network::new(&[], true, false)
+            .await
+            .expect("bind loopback client node");
+        Arc::new(ant_core::data::Client::from_network(
+            net,
+            ant_core::data::ClientConfig::default(),
+        ))
+    });
+
+    // 1. Toggling `session.set_privacy_proxy_read(true)` scrubs caches and evicts pooled clients.
+    pool.insert_test_client(
+        OobBootstrapSource::LocalDevnet {
+            port_hint: Some(19123),
+        },
+        false,
+        Arc::clone(&client),
+    );
+    assert!(pool.pooled_client_count() >= 1);
+    let scrubs_before = oob_cache_scrub_invocation_count();
+
+    session.set_privacy_proxy_read(true);
+    assert_eq!(pool.pooled_client_count(), 0);
+    assert!(oob_cache_scrub_invocation_count() > scrubs_before);
+
+    // 2. Calling `set_privacy_proxy_read_global(true)` directly also scrubs and evicts.
+    set_privacy_proxy_read_global(false);
+    pool.insert_test_client(
+        OobBootstrapSource::LocalDevnet {
+            port_hint: Some(19124),
+        },
+        false,
+        client,
+    );
+    assert!(pool.pooled_client_count() >= 1);
+    let scrubs_before_global = oob_cache_scrub_invocation_count();
+
+    set_privacy_proxy_read_global(true);
+    assert_eq!(pool.pooled_client_count(), 0);
+    assert!(oob_cache_scrub_invocation_count() > scrubs_before_global);
 }

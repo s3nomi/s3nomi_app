@@ -19,7 +19,9 @@ use rust_lib_s3nomi_app::oob_read::OobBootstrapSource;
 use rust_lib_s3nomi_app::s3_client::{
     build_cli_http_client_for_url, extract_cli_transport_security_error, probe_tls13_pq_endpoint,
 };
-use rust_lib_s3nomi_app::s3_utils::{ensure_endpoint_secure_transport, privacy_proxy_read_global};
+use rust_lib_s3nomi_app::s3_utils::{
+    ensure_endpoint_secure_transport, privacy_proxy_read_for_endpoint,
+};
 use rust_lib_s3nomi_app::transfer_engine::{
     check_oob_bootstrap_available, connect_native_oob_fetcher,
 };
@@ -554,11 +556,15 @@ pub fn cmd_doctor(
         };
 
         // 6. Strict TLS 1.3 X25519MLKEM768 (0x11ec) probe
-        let tls_target = if probe_endpoint.starts_with("https://") {
+        let probe_was_https = probe_endpoint.starts_with("https://");
+        let tls_target = if probe_was_https {
             probe_endpoint
         } else {
             crate::cli::DEFAULT_ENDPOINT.to_string()
         };
+        if !has_ak || !probe_was_https {
+            crate::auth::maybe_warn_env_proxy_for_target(args, &tls_target);
+        }
         match probe_tls13_pq_endpoint(&tls_target, Duration::from_secs(10)) {
             Ok(status) => checks.push(DoctorCheckItem {
                 name: "tls13_x25519mlkem768".to_string(),
@@ -579,13 +585,12 @@ pub fn cmd_doctor(
         }
 
         // 7. Autonomi QUIC UDP P2P reachability check
-        if privacy_proxy_read_global() {
+        if privacy_proxy_read_for_endpoint(Some(&tls_target)) {
             checks.push(DoctorCheckItem {
                 name: "autonomi_quic_udp".to_string(),
                 status: "skipped".to_string(),
-                detail:
-                    "suppressed because --proxy is active without --allow-direct-udp-with-proxy"
-                        .to_string(),
+                detail: "suppressed because an active proxy or privacy-proxy mode is configured without --allow-direct-udp-with-proxy"
+                    .to_string(),
             });
         } else {
             match check_oob_bootstrap_available(&tls_target, &args.oob_seed).and_then(|avail| {
@@ -1248,7 +1253,24 @@ pub fn cmd_audit_web(
     let bootstrap_endpoint = targets.first().map(|(origin, _)| origin.as_str());
     let bootstrap_source =
         OobBootstrapSource::from_endpoint_and_custom_seeds(bootstrap_endpoint, &args.oob_seed)?;
-    let privacy_proxy = privacy_proxy_read_global();
+    let mut warned_proxy = false;
+    let mut privacy_proxy = false;
+    for (origin, _) in &targets {
+        if !warned_proxy {
+            warned_proxy = crate::auth::maybe_warn_env_proxy_for_target(args, origin.as_str());
+        }
+        if !privacy_proxy && privacy_proxy_read_for_endpoint(Some(origin.as_str())) {
+            privacy_proxy = true;
+        }
+    }
+    if manifest_source.starts_with("https://") || manifest_source.starts_with("http://") {
+        if !warned_proxy {
+            let _ = crate::auth::maybe_warn_env_proxy_for_target(args, manifest_source);
+        }
+        if !privacy_proxy && privacy_proxy_read_for_endpoint(Some(manifest_source)) {
+            privacy_proxy = true;
+        }
+    }
 
     if targets.len() == 1 {
         let (origin, resolved_surface) = &targets[0];
@@ -2169,7 +2191,13 @@ pub fn cmd_self_verify(
         manifest_seq = Some(verified.manifest.monotonic_seq);
 
         if !offline {
-            if privacy_proxy_read_global() {
+            let verify_target = if msrc.starts_with("https://") || msrc.starts_with("http://") {
+                msrc.as_str()
+            } else {
+                DEFAULT_RELEASE_MANIFEST_URL
+            };
+            crate::auth::maybe_warn_env_proxy_for_target(args, verify_target);
+            if privacy_proxy_read_for_endpoint(Some(verify_target)) {
                 if require_p2p_witness {
                     return Err(S3nomiError::out_of_band_udp_blocked(
                         "Cannot check required P2P witness while --proxy suppresses UDP",
@@ -2485,9 +2513,15 @@ pub fn cmd_update(
 
     let now_unix = (now_unix_millis().max(0) as u64) / 1_000;
     let persisted_seq = export_persisted_updater_max_seq();
-    let privacy_proxy = privacy_proxy_read_global();
     let is_local_manifest =
         !(manifest_src.starts_with("https://") || manifest_src.starts_with("http://"));
+    let update_target = if is_local_manifest {
+        DEFAULT_RELEASE_MANIFEST_URL
+    } else {
+        manifest_src
+    };
+    crate::auth::maybe_warn_env_proxy_for_target(args, update_target);
+    let privacy_proxy = privacy_proxy_read_for_endpoint(Some(update_target));
 
     let outcome = if is_local_manifest {
         let raw = read_verified_bytes(

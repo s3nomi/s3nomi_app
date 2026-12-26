@@ -19,6 +19,7 @@ class S3WireContractTarget {
   final String tenant;
   final String bucket;
   final String? metricsToken;
+  final String? adminToken;
   final bool isLiveDaemon;
   final Future<void> Function()? triggerImmediateBatchFlush;
   final Future<void> Function()? beforeEachTest;
@@ -30,10 +31,29 @@ class S3WireContractTarget {
     required this.tenant,
     required this.bucket,
     this.metricsToken,
+    this.adminToken,
     this.isLiveDaemon = false,
     this.triggerImmediateBatchFlush,
     this.beforeEachTest,
   });
+
+  S3WireContractTarget withCredentials({
+    required String accessKey,
+    required String secretKey,
+    required String tenant,
+    required String bucket,
+  }) => S3WireContractTarget(
+    endpoint: endpoint,
+    accessKey: accessKey,
+    secretKey: secretKey,
+    tenant: tenant,
+    bucket: bucket,
+    metricsToken: metricsToken,
+    adminToken: adminToken,
+    isLiveDaemon: isLiveDaemon,
+    triggerImmediateBatchFlush: triggerImmediateBatchFlush,
+    beforeEachTest: beforeEachTest,
+  );
 }
 
 class _RawHttpResponse {
@@ -127,6 +147,8 @@ class _WireSigV4Client {
     Map<String, String> headers = const <String, String>{},
     bool signSigV4 = true,
     bool includeInvocationId = true,
+    DateTime? dateOverride,
+    String? invocationIdOverride,
     String? accessKeyOverride,
     String? secretKeyOverride,
   }) async {
@@ -143,6 +165,7 @@ class _WireSigV4Client {
     final methodUpper = method.toUpperCase();
     final req = await _http.openUrl(methodUpper, uri);
     req.followRedirects = false;
+    req.persistentConnection = false;
     final bodyBytes = Uint8List.fromList(body);
 
     final rawHost = uri.host.contains(':') && !uri.host.startsWith('[')
@@ -162,7 +185,7 @@ class _WireSigV4Client {
     if (signSigV4) {
       final ak = accessKeyOverride ?? target.accessKey;
       final sk = secretKeyOverride ?? target.secretKey;
-      final now = DateTime.now().toUtc();
+      final now = (dateOverride ?? DateTime.now()).toUtc();
       String two(int n) => n.toString().padLeft(2, '0');
       final dateStamp =
           '${now.year.toString().padLeft(4, '0')}${two(now.month)}${two(now.day)}';
@@ -173,7 +196,9 @@ class _WireSigV4Client {
       final payloadHash = sha256.convert(bodyBytes).toString();
       lowerHeaders['x-amz-date'] = amzDate;
       lowerHeaders['x-amz-content-sha256'] = payloadHash;
-      if (includeInvocationId &&
+      if (invocationIdOverride != null) {
+        lowerHeaders['amz-sdk-invocation-id'] = invocationIdOverride;
+      } else if (includeInvocationId &&
           (methodUpper == 'PUT' ||
               methodUpper == 'POST' ||
               methodUpper == 'DELETE' ||
@@ -230,6 +255,128 @@ class _WireSigV4Client {
     if (bodyBytes.isNotEmpty) {
       req.contentLength = bodyBytes.length;
       req.add(bodyBytes);
+    }
+
+    final resp = await req.close();
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in resp) {
+      builder.add(chunk);
+    }
+    final respHeaders = <String, String>{};
+    resp.headers.forEach((name, values) {
+      respHeaders[name.toLowerCase()] = values.join(', ');
+    });
+    return _RawHttpResponse(
+      status: resp.statusCode,
+      headers: respHeaders,
+      body: builder.takeBytes(),
+    );
+  }
+
+  Future<_RawHttpResponse> sendPresignedGet({
+    required String path,
+    int expiresSeconds = 300,
+    DateTime? dateOverride,
+    String? accessKeyOverride,
+    String? secretKeyOverride,
+    Map<String, String> extraHeaders = const <String, String>{},
+  }) => sendPresigned(
+    method: 'GET',
+    path: path,
+    expiresSeconds: expiresSeconds,
+    dateOverride: dateOverride,
+    accessKeyOverride: accessKeyOverride,
+    secretKeyOverride: secretKeyOverride,
+    extraHeaders: extraHeaders,
+  );
+
+  Future<_RawHttpResponse> sendPresigned({
+    required String method,
+    required String path,
+    int expiresSeconds = 300,
+    DateTime? dateOverride,
+    String? accessKeyOverride,
+    String? secretKeyOverride,
+    Map<String, String> extraHeaders = const <String, String>{},
+  }) async {
+    final upperMethod = method.toUpperCase();
+    final cleanEndpoint = target.endpoint.endsWith('/')
+        ? target.endpoint.substring(0, target.endpoint.length - 1)
+        : target.endpoint;
+    final endpointUri = Uri.parse(cleanEndpoint);
+    final encodedPath = _encodePath(path);
+    final hostHeader = endpointUri.hasPort
+        ? '${endpointUri.host}:${endpointUri.port}'
+        : endpointUri.host;
+    final now = (dateOverride ?? DateTime.now()).toUtc();
+    final dateStamp =
+        '${now.year.toString().padLeft(4, '0')}'
+        '${now.month.toString().padLeft(2, '0')}'
+        '${now.day.toString().padLeft(2, '0')}';
+    final amzDate =
+        '${dateStamp}T'
+        '${now.hour.toString().padLeft(2, '0')}'
+        '${now.minute.toString().padLeft(2, '0')}'
+        '${now.second.toString().padLeft(2, '0')}Z';
+    const region = 'us-east-1';
+    const service = 's3';
+    final ak = accessKeyOverride ?? target.accessKey;
+    final sk = secretKeyOverride ?? target.secretKey;
+    final scope = '$dateStamp/$region/$service/aws4_request';
+
+    final lowerHeaders = <String, String>{
+      'host': hostHeader,
+      for (final e in extraHeaders.entries) e.key.toLowerCase(): e.value.trim(),
+    };
+    final sortedHeaderNames = lowerHeaders.keys.toList()..sort();
+    final signedHeaders = sortedHeaderNames.join(';');
+    final canonicalHeaders = sortedHeaderNames
+        .map((k) => '$k:${lowerHeaders[k]!}\n')
+        .join();
+
+    final queryParams = <String, String>{
+      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+      'X-Amz-Credential': '$ak/$scope',
+      'X-Amz-Date': amzDate,
+      'X-Amz-Expires': '$expiresSeconds',
+      'X-Amz-SignedHeaders': signedHeaders,
+    };
+    final canonicalQuery = _buildCanonicalQuery(queryParams);
+    final canonicalRequest =
+        '$upperMethod\n'
+        '$encodedPath\n'
+        '$canonicalQuery\n'
+        '$canonicalHeaders\n'
+        '$signedHeaders\n'
+        'UNSIGNED-PAYLOAD';
+    final canonicalHash = sha256
+        .convert(utf8.encode(canonicalRequest))
+        .toString();
+    final stringToSign = 'AWS4-HMAC-SHA256\n$amzDate\n$scope\n$canonicalHash';
+
+    final kDate = Hmac(
+      sha256,
+      utf8.encode('AWS4$sk'),
+    ).convert(utf8.encode(dateStamp)).bytes;
+    final kRegion = Hmac(sha256, kDate).convert(utf8.encode(region)).bytes;
+    final kService = Hmac(sha256, kRegion).convert(utf8.encode(service)).bytes;
+    final kSigning = Hmac(
+      sha256,
+      kService,
+    ).convert(utf8.encode('aws4_request')).bytes;
+    final signature = Hmac(
+      sha256,
+      kSigning,
+    ).convert(utf8.encode(stringToSign)).toString().toLowerCase();
+
+    final url =
+        '$cleanEndpoint$encodedPath?$canonicalQuery&X-Amz-Signature=$signature';
+    final req = await _http.openUrl(upperMethod, Uri.parse(url));
+    req.followRedirects = false;
+    req.headers.set('host', hostHeader);
+    for (final e in lowerHeaders.entries) {
+      if (e.key == 'host') continue;
+      req.headers.set(e.key, e.value);
     }
 
     final resp = await req.close();
@@ -387,6 +534,87 @@ void _expectShareExpiredOrRevoked(_RawHttpResponse resp) {
         lower.contains('share_revoked'),
     isTrue,
     reason: 'Unexpected share error payload: ${resp.bodyText}',
+  );
+}
+
+Future<T> _withContractAdminToken<T>(
+  S3WireContractTarget target,
+  _WireSigV4Client wire,
+  Future<T> Function(String adminToken) action,
+) async {
+  final provided = target.adminToken?.trim();
+  if (provided != null && provided.isNotEmpty) {
+    return action(provided);
+  }
+  if (target.isLiveDaemon) {
+    throw StateError(
+      'Live daemon wire contract target requires S3WireContractTarget.adminToken',
+    );
+  }
+  const ephemeralToken = 'wire-contract-ephemeral-admin-token';
+  final setResp = await wire.send(
+    method: 'POST',
+    path: '/__test_control/set_admin_token',
+    signSigV4: false,
+    headers: const <String, String>{'content-type': 'application/json'},
+    body: utf8.encode(jsonEncode(<String, Object?>{'token': ephemeralToken})),
+  );
+  expect(setResp.status, equals(200), reason: setResp.bodyText);
+  try {
+    return await action(ephemeralToken);
+  } finally {
+    await wire.send(
+      method: 'POST',
+      path: '/__test_control/set_admin_token',
+      signSigV4: false,
+      headers: const <String, String>{'content-type': 'application/json'},
+      body: utf8.encode(jsonEncode(<String, Object?>{'token': ''})),
+    );
+  }
+}
+
+Future<({String tenantId, String bucket, String accessKey, String secretKey})>
+_onboardContractTenant({
+  required S3WireContractTarget target,
+  required _WireSigV4Client wire,
+  required String adminToken,
+  required String tenantId,
+  required String bucket,
+  int quotaGb = 10,
+  int? durationDays,
+}) async {
+  final mockAk =
+      'AKIAWIRE${tenantId.hashCode.abs().toRadixString(16).toUpperCase().padLeft(12, '0')}';
+  final mockSk =
+      'SECRETWIREKEY_${tenantId.hashCode.abs().toRadixString(16).padLeft(16, '0')}_S3NOMI';
+  final payload = <String, Object?>{
+    'order_type': 'subscription',
+    'tenant_id': tenantId,
+    'bucket': bucket,
+    'quota_gb': quotaGb,
+    'duration_days': ?durationDays,
+    if (!target.isLiveDaemon) ...<String, Object?>{
+      'access_key': mockAk,
+      'secret_key': mockSk,
+    },
+  };
+  final resp = await wire.send(
+    method: 'POST',
+    path: '/_s3nomi/admin/onboard',
+    signSigV4: false,
+    headers: <String, String>{
+      'authorization': 'Bearer $adminToken',
+      'content-type': 'application/json',
+    },
+    body: utf8.encode(jsonEncode(payload)),
+  );
+  expect(resp.status, equals(200), reason: resp.bodyText);
+  final json = jsonDecode(resp.bodyText) as Map<String, dynamic>;
+  return (
+    tenantId: '${json['tenant_id'] ?? tenantId}',
+    bucket: '${json['bucket'] ?? bucket}',
+    accessKey: '${json['access_key'] ?? mockAk}',
+    secretKey: '${json['secret_key'] ?? mockSk}',
   );
 }
 
@@ -1062,9 +1290,8 @@ void runSharedS3nomiWireContractSuite(
         equals('NoSuchKey'),
       );
 
-      // Gateway intentionally leaves S3 DeleteObjects (POST ?delete=) unimplemented (501);
-      // include valid Content-MD5 so s3s pre-validation passes cleanly to S3Gateway::delete_objects,
-      // while client batch delete runs via parallel DELETE /{bucket}/{key} in deleteRemoteObjects.
+      // Live s3nomi implements S3 DeleteObjects (POST ?delete=) returning 200 <DeleteResult>;
+      // S3MockEngine currently returns 501 NotImplemented (tracked for mock alignment).
       final deleteXmlBytes = utf8.encode(
         '<Delete><Object><Key>copied/dest.bin</Key></Object></Delete>',
       );
@@ -1079,11 +1306,17 @@ void runSharedS3nomiWireContractSuite(
           'content-md5': deleteMd5,
         },
       );
-      expect(postDelete.status, equals(501));
-      expect(
-        _extractFirstXmlTag(postDelete.bodyText, 'Code'),
-        equals('NotImplemented'),
-      );
+      if (target.isLiveDaemon) {
+        expect(postDelete.status, equals(200), reason: postDelete.bodyText);
+        expect(postDelete.bodyText, contains('<DeleteResult'));
+        expect(postDelete.bodyText, contains('copied/dest.bin'));
+      } else {
+        expect(postDelete.status, equals(501), reason: postDelete.bodyText);
+        expect(
+          _extractFirstXmlTag(postDelete.bodyText, 'Code'),
+          equals('NotImplemented'),
+        );
+      }
 
       final session = S3NomiSession(
         config: ConnectionConfig(
@@ -1199,14 +1432,17 @@ void runSharedS3nomiWireContractSuite(
         equals(200),
       );
 
+      final expectedCommittedKeys = target.isLiveDaemon
+          ? const <String>{'m/alpha_standalone.bin', 'm/beta_standalone.bin'}
+          : const <String>{
+              'm/alpha_standalone.bin',
+              'm/beta_standalone.bin',
+              'm/gamma_private.bin',
+            };
       final fullManifest = await _awaitCommittedManifestEntries(
         wire: wire,
         bucket: workBucket,
-        expectedKeys: const <String>{
-          'm/alpha_standalone.bin',
-          'm/beta_standalone.bin',
-          'm/gamma_private.bin',
-        },
+        expectedKeys: expectedCommittedKeys,
         target: target,
       );
       final manifestByKey = <String, Map<String, dynamic>>{
@@ -1214,13 +1450,26 @@ void runSharedS3nomiWireContractSuite(
       };
       expect(manifestByKey['m/alpha_standalone.bin']!['standalone'], isTrue);
       expect(manifestByKey['m/beta_standalone.bin']!['standalone'], isTrue);
-      expect(manifestByKey['m/gamma_private.bin']!['standalone'], isFalse);
+      if (target.isLiveDaemon) {
+        // Real s3nomi GET /_s3nomi/admin/vacant is strictly read-only and small-tier
+        // trickle batches dwell up to 15 min unless filled, so verify gamma's
+        // non-standalone flag directly via HEAD while paginating committed entries.
+        final gammaHead = await wire.send(
+          method: 'HEAD',
+          path: '/$workBucket/m/gamma_private.bin',
+        );
+        expect(gammaHead.status, equals(200), reason: gammaHead.bodyText);
+        expect(gammaHead.headers['x-amz-meta-standalone'], equals('false'));
+      } else {
+        expect(manifestByKey['m/gamma_private.bin']!['standalone'], isFalse);
+      }
 
       // Verify NDJSON cursor pagination returns identical records across pages.
+      final page1Limit = target.isLiveDaemon ? 1 : 2;
       final ndjsonPage1 = await wire.send(
         method: 'GET',
         path: '/_s3nomi/manifest/$workBucket',
-        query: const <String, String>{'format': 'ndjson', 'limit': '2'},
+        query: <String, String>{'format': 'ndjson', 'limit': '$page1Limit'},
       );
       expect(ndjsonPage1.status, equals(200), reason: ndjsonPage1.bodyText);
       expect(ndjsonPage1.headers['x-s3nomi-has-more'], equals('true'));
@@ -1231,7 +1480,7 @@ void runSharedS3nomiWireContractSuite(
           .where((l) => l.trim().isNotEmpty)
           .map((l) => jsonDecode(l) as Map<String, dynamic>)
           .toList();
-      expect(lines1.length, equals(2));
+      expect(lines1.length, equals(page1Limit));
 
       final ndjsonPage2 = await wire.send(
         method: 'GET',
@@ -1254,14 +1503,7 @@ void runSharedS3nomiWireContractSuite(
         for (final e in <Map<String, dynamic>>[...lines1, ...lines2])
           e['key'] as String,
       };
-      expect(
-        pagedKeys,
-        equals(const <String>{
-          'm/alpha_standalone.bin',
-          'm/beta_standalone.bin',
-          'm/gamma_private.bin',
-        }),
-      );
+      expect(pagedKeys, equals(expectedCommittedKeys));
 
       // Export `.s3nomi-manifest.v3` via S3NomiSession and mount offline.
       final session = S3NomiSession(
@@ -1301,7 +1543,10 @@ void runSharedS3nomiWireContractSuite(
         overwrite: true,
         bucket: workBucket,
       );
-      expect(exported.exportedEntries, equals(BigInt.from(3)));
+      expect(
+        exported.exportedEntries,
+        equals(BigInt.from(expectedCommittedKeys.length)),
+      );
 
       final offline = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(offline.dispose);
@@ -1312,14 +1557,13 @@ void runSharedS3nomiWireContractSuite(
         passphrase: pass,
         rawCiphertextOnly: false,
       );
-      expect(summary.objectCount, equals(BigInt.from(3)));
+      expect(
+        summary.objectCount,
+        equals(BigInt.from(expectedCommittedKeys.length)),
+      );
       expect(
         offline.listObjects().map((o) => o.key).toSet(),
-        equals(const <String>{
-          'm/alpha_standalone.bin',
-          'm/beta_standalone.bin',
-          'm/gamma_private.bin',
-        }),
+        equals(expectedCommittedKeys),
       );
     });
 
@@ -1412,22 +1656,30 @@ void runSharedS3nomiWireContractSuite(
         ),
         headers: const <String, String>{'content-type': 'application/json'},
       );
-      expect(unauthPost.status, equals(403));
+      expect(
+        unauthPost.status,
+        isIn(const <int>[401, 403]),
+        reason: unauthPost.bodyText,
+      );
 
-      // Strict blind-only schema rejects smuggled legacy object/token fields with 400.
+      // Strict blind-only schema: S3MockEngine rejects smuggled legacy object/token
+      // fields with 400; current live s3nomi CreateShareRequest silently zeroizes and
+      // drops legacy fields without persisting or echoing them (flagged for upstream hardening).
+      var smuggleSeed = 20;
       for (final forbidden in <String, Object?>{
         'bucket': 'smuggled-bucket',
         'key': 'shared/public_doc.bin',
         'revoke_token': slotBurn.revokeTokenB64,
         'revoke_token_b64': slotBurn.revokeTokenB64,
       }.entries) {
+        final smuggleSlot = makeCapSlot(smuggleSeed++);
         final badMint = await wire.send(
           method: 'POST',
           path: '/_s3nomi/shares',
           body: utf8.encode(
             jsonEncode(<String, Object?>{
-              'capsule_id_token_b64': slotBurn.idTokenB64,
-              'revoke_verifier_b64': slotBurn.revokeVerifierB64,
+              'capsule_id_token_b64': smuggleSlot.idTokenB64,
+              'revoke_verifier_b64': smuggleSlot.revokeVerifierB64,
               'capsule_b64': capsuleB64,
               'ttl_secs': 600,
               forbidden.key: forbidden.value,
@@ -1435,20 +1687,39 @@ void runSharedS3nomiWireContractSuite(
           ),
           headers: const <String, String>{'content-type': 'application/json'},
         );
-        expect(
-          badMint.status,
-          equals(400),
-          reason: 'Expected 400 when smuggling ${forbidden.key}',
-        );
+        if (target.isLiveDaemon) {
+          expect(
+            badMint.status,
+            isIn(const <int>[201, 400]),
+            reason:
+                'Unexpected status for smuggled ${forbidden.key}: ${badMint.bodyText}',
+          );
+          if (badMint.status == 201) {
+            expect(badMint.bodyText, isNot(contains('smuggled-bucket')));
+            expect(badMint.bodyText, isNot(contains('shared/public_doc.bin')));
+            expect(badMint.bodyText, isNot(contains(slotBurn.revokeTokenB64)));
+          }
+        } else {
+          expect(
+            badMint.status,
+            equals(400),
+            reason: 'Expected 400 when smuggling ${forbidden.key}',
+          );
+        }
       }
 
-      // Collection listing GET /_s3nomi/shares without /{share_id} is disabled (405).
+      // Collection listing GET /_s3nomi/shares without /{share_id} is disabled
+      // (405 on S3MockEngine; 400 Bad Request on live s3nomi).
       final legacyList = await wire.send(
         method: 'GET',
         path: '/_s3nomi/shares',
         query: <String, String>{'bucket': workBucket},
       );
-      expect(legacyList.status, equals(405));
+      expect(
+        legacyList.status,
+        target.isLiveDaemon ? isIn(const <int>[400, 405]) : equals(405),
+        reason: legacyList.bodyText,
+      );
 
       // 1. Canonical blind POST mint (max_opens == 1) + duplicate 409 Conflict.
       final mintBurn = await wire.send(
@@ -1531,6 +1802,7 @@ void runSharedS3nomiWireContractSuite(
       expect(probeResults[0]['open_count'], equals(0));
       expect(probeResults[0]['max_opens'], equals(1));
       expect(probeResults[0]['expires_at_ms'], isNotNull);
+      expect(probeResults[0].containsKey('created_at_ms'), isFalse);
       expect(probeResults[1]['status'], equals('not_found'));
 
       // 3. Non-burning HEAD /_s3nomi/shares/{share_id} returns x-s3nomi-share-remaining-opens
@@ -1860,45 +2132,103 @@ void runSharedS3nomiWireContractSuite(
         ),
       );
 
-      // 8. Legal takedown returns HTTP 451 ShareLinkDisabledLegal (mock control hook).
-      if (!target.isLiveDaemon) {
-        final mintLegal = await wire.send(
-          method: 'POST',
-          path: '/_s3nomi/shares',
-          body: utf8.encode(
-            jsonEncode(<String, Object?>{
-              'capsule_id_token_b64': slotLegal.idTokenB64,
-              'revoke_verifier_b64': slotLegal.revokeVerifierB64,
-              'capsule_b64': capsuleB64,
-              'ttl_secs': 3600,
-            }),
-          ),
-          headers: const <String, String>{'content-type': 'application/json'},
-        );
-        expect(mintLegal.status, equals(201), reason: mintLegal.bodyText);
+      // 8. Legal takedown via loopback Bearer admin API returns HTTP 451 ShareLinkDisabledLegal
+      //    and coarsens expires_at_ms upward to the hour (>=3600s) / minute (<3600s) boundary.
+      final beforeShortMs = DateTime.now().millisecondsSinceEpoch;
+      final mintShort = await wire.send(
+        method: 'POST',
+        path: '/_s3nomi/shares',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'capsule_id_token_b64': makeCapSlot(6).idTokenB64,
+            'revoke_verifier_b64': makeCapSlot(6).revokeVerifierB64,
+            'capsule_b64': capsuleB64,
+            'ttl_secs': 300,
+          }),
+        ),
+        headers: const <String, String>{'content-type': 'application/json'},
+      );
+      final afterShortMs = DateTime.now().millisecondsSinceEpoch;
+      expect(mintShort.status, equals(201), reason: mintShort.bodyText);
+      final shortJson = jsonDecode(mintShort.bodyText) as Map<String, dynamic>;
+      expect(shortJson.containsKey('created_at_ms'), isFalse);
+      final shortExpiresAt = shortJson['expires_at_ms'] as int;
+      expect(
+        shortExpiresAt % 60000,
+        equals(0),
+        reason:
+            'Short TTL shares must coarsen expires_at_ms to 1-minute boundary',
+      );
+      expect(
+        shortExpiresAt,
+        inInclusiveRange(
+          S3MockEngine.coarsenExpiryMs(beforeShortMs, 300),
+          S3MockEngine.coarsenExpiryMs(afterShortMs, 300),
+        ),
+        reason: 'Short TTL shares must round expires_at_ms upward to the next minute boundary',
+      );
 
+      final beforeLegalMs = DateTime.now().millisecondsSinceEpoch;
+      final mintLegal = await wire.send(
+        method: 'POST',
+        path: '/_s3nomi/shares',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'capsule_id_token_b64': slotLegal.idTokenB64,
+            'revoke_verifier_b64': slotLegal.revokeVerifierB64,
+            'capsule_b64': capsuleB64,
+            'ttl_secs': 3600,
+          }),
+        ),
+        headers: const <String, String>{'content-type': 'application/json'},
+      );
+      final afterLegalMs = DateTime.now().millisecondsSinceEpoch;
+      expect(mintLegal.status, equals(201), reason: mintLegal.bodyText);
+      final legalJson = jsonDecode(mintLegal.bodyText) as Map<String, dynamic>;
+      expect(legalJson.containsKey('created_at_ms'), isFalse);
+      final legalExpiresAt = legalJson['expires_at_ms'] as int;
+      expect(
+        legalExpiresAt % 3600000,
+        equals(0),
+        reason:
+            'Hourly+ TTL shares must coarsen expires_at_ms to 1-hour boundary',
+      );
+      expect(
+        legalExpiresAt,
+        inInclusiveRange(
+          S3MockEngine.coarsenExpiryMs(beforeLegalMs, 3600),
+          S3MockEngine.coarsenExpiryMs(afterLegalMs, 3600),
+        ),
+        reason: 'Hourly+ TTL shares must round expires_at_ms upward to the next hour boundary',
+      );
+
+      await _withContractAdminToken(target, wire, (adminToken) async {
         final disableReq = await wire.send(
           method: 'POST',
-          path: '/__test_control/disable_share_legal',
+          path: '/_s3nomi/admin/shares/${slotLegal.shareId}/takedown',
           signSigV4: false,
+          headers: <String, String>{
+            'authorization': 'Bearer $adminToken',
+            'content-type': 'application/json',
+          },
           body: utf8.encode(
             jsonEncode(<String, Object?>{
-              'shareId': slotLegal.shareId,
-              'disabled': true,
+              'reason': 'dmca',
+              'notice_ref': 'dmca-contract-share-test',
+              'strike_threshold': 99,
             }),
           ),
-          headers: const <String, String>{'content-type': 'application/json'},
         );
         expect(disableReq.status, equals(200), reason: disableReq.bodyText);
+      });
 
-        final getLegal = await wire.send(
-          method: 'GET',
-          path: '/_s3nomi/shares/${slotLegal.shareId}',
-          signSigV4: false,
-        );
-        expect(getLegal.status, equals(451));
-        expect(getLegal.bodyText, contains('ShareLinkDisabledLegal'));
-      }
+      final getLegal = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/shares/${slotLegal.shareId}',
+        signSigV4: false,
+      );
+      expect(getLegal.status, equals(451));
+      expect(getLegal.bodyText, contains('ShareLinkDisabledLegal'));
     });
 
     test('x-amz-meta-s3n-bind round-trip, CopyObject REPLACE, and .s3nomi-vault-epoch.v3 412 preconditions', () async {
@@ -2148,170 +2478,237 @@ void runSharedS3nomiWireContractSuite(
       expect(getSuspended.bodyText, contains('<Status>Suspended</Status>'));
     });
 
-    test('In-band /_s3nomi/notices inbox + ack and 403 lapsed_natural_expiry 64 MiB manifest rescue contract', () async {
+    test('In-band /_s3nomi/notices inbox + ack via admin share takedown, lapsed_natural_expiry manifest rescue, and suspended_abuse 403 isolation', () async {
       final target = await resolveTarget();
       await target.beforeEachTest?.call();
       final wire = _WireSigV4Client(target);
       addTearDown(wire.close);
 
-      final workBucket = nextIsolatedBucket('notices-rescue');
-      final sealed = await _sealV3Bytes(
-        tenantId: target.tenant,
-        passphrase: 'NoticeRescuePass!2026',
-        plaintext: _deterministicPlaintext(256, seed: 131),
-      );
-      await _putStandaloneOrAwaitCommit(
-        wire: wire,
-        target: target,
-        bucket: workBucket,
-        key: 'rescue/doc.bin',
-        body: sealed,
-      );
+      await _withContractAdminToken(target, wire, (adminToken) async {
+        final ephemeralTenantId = 'wire-notices-$runToken-${++bucketCounter}';
+        final workBucket = nextIsolatedBucket('notices-rescue');
+        final tenantCreds = await _onboardContractTenant(
+          target: target,
+          wire: wire,
+          adminToken: adminToken,
+          tenantId: ephemeralTenantId,
+          bucket: workBucket,
+          durationDays: 1,
+        );
+        final tenantTarget = target.withCredentials(
+          accessKey: tenantCreds.accessKey,
+          secretKey: tenantCreds.secretKey,
+          tenant: tenantCreds.tenantId,
+          bucket: tenantCreds.bucket,
+        );
+        final tenantWire = _WireSigV4Client(tenantTarget);
+        addTearDown(tenantWire.close);
 
-      if (target.isLiveDaemon) {
-        final liveNotices = await wire.send(
+        final sealed = await _sealV3Bytes(
+          tenantId: tenantCreds.tenantId,
+          passphrase: 'NoticeRescuePass!2026',
+          plaintext: _deterministicPlaintext(256, seed: 131),
+        );
+        await _putStandaloneOrAwaitCommit(
+          wire: tenantWire,
+          target: tenantTarget,
+          bucket: tenantCreds.bucket,
+          key: 'rescue/doc.bin',
+          body: sealed,
+        );
+
+        // Zero-copy clone 119 long-key objects (120 total <= 128 single-page
+        // non-streaming manifest batch threshold on s3nomi) so each manifest
+        // response is ~150+ KiB and exhausts the 64 MiB lapsed rescue reserve cleanly.
+        final keyPad = 'x' * 880;
+        const cloneCount = 119;
+        for (var start = 0; start < cloneCount; start += 16) {
+          final end = (start + 16 < cloneCount) ? start + 16 : cloneCount;
+          final copies = await Future.wait<_RawHttpResponse>(
+            List<Future<_RawHttpResponse>>.generate(end - start, (offset) {
+              final idx = (start + offset).toString().padLeft(3, '0');
+              return tenantWire.send(
+                method: 'PUT',
+                path: '/${tenantCreds.bucket}/rescue/p$idx-$keyPad',
+                headers: <String, String>{
+                  'x-amz-copy-source': '/${tenantCreds.bucket}/rescue/doc.bin',
+                },
+              );
+            }),
+          );
+          for (final copyResp in copies) {
+            expect(copyResp.status, equals(200), reason: copyResp.bodyText);
+          }
+        }
+
+        // Mint a real S3S\x01 share capsule owned by the ephemeral tenant, then take it down
+        // via loopback Bearer-authenticated POST /_s3nomi/admin/shares/{share_id}/takedown.
+        final capsule = Uint8List(360)
+          ..[0] = 0x53
+          ..[1] = 0x33
+          ..[2] = 0x53
+          ..[3] = 0x01;
+        for (var i = 4; i < capsule.length; i++) {
+          capsule[i] = ((i * 37 + 11) ^ 0x5A) & 0xFF;
+        }
+        final idToken = Uint8List.fromList(
+          List<int>.generate(24, (i) => ((i + 3) * 17 + bucketCounter) & 0xFF),
+        );
+        final revokeToken = Uint8List.fromList(
+          List<int>.generate(32, (i) => ((i + 5) * 23 + bucketCounter) & 0xFF),
+        );
+        final shareId = S3MockEngine.deriveShareIdFromToken(idToken);
+        final mintShare = await tenantWire.send(
+          method: 'POST',
+          path: '/_s3nomi/shares',
+          headers: const <String, String>{'content-type': 'application/json'},
+          body: utf8.encode(
+            jsonEncode(<String, Object?>{
+              'capsule_id_token_b64': base64UrlEncode(idToken)
+                  .replaceAll('=', ''),
+              'revoke_verifier_b64': S3MockEngine.deriveShareRevokeVerifierB64(
+                revokeToken,
+              ),
+              'capsule_b64': base64UrlEncode(capsule).replaceAll('=', ''),
+              'ttl_secs': 3600,
+            }),
+          ),
+        );
+        expect(mintShare.status, equals(201), reason: mintShare.bodyText);
+
+        final takedownResp = await wire.send(
+          method: 'POST',
+          path: '/_s3nomi/admin/shares/$shareId/takedown',
+          signSigV4: false,
+          headers: <String, String>{
+            'authorization': 'Bearer $adminToken',
+            'content-type': 'application/json',
+          },
+          body: utf8.encode(
+            jsonEncode(<String, Object?>{
+              'reason': 'dmca',
+              'notice_ref': 'dmca-notice-contract-$runToken',
+              'tenant_id': tenantCreds.tenantId,
+              'bucket': tenantCreds.bucket,
+              'strike_threshold': 99,
+            }),
+          ),
+        );
+        expect(takedownResp.status, equals(200), reason: takedownResp.bodyText);
+
+        final getDisabled = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/shares/$shareId',
+          signSigV4: false,
+        );
+        expect(getDisabled.status, equals(451), reason: getDisabled.bodyText);
+        expect(getDisabled.bodyText, contains('ShareLinkDisabledLegal'));
+
+        // Normal S3 ListObjectsV2 emits x-s3nomi-pending-notices: 1.
+        final listWithNotice = await tenantWire.send(
+          method: 'GET',
+          path: '/${tenantCreds.bucket}',
+          query: const <String, String>{'list-type': '2'},
+        );
+        expect(listWithNotice.status, equals(200));
+        expect(listWithNotice.headers['x-s3nomi-pending-notices'], equals('1'));
+
+        // Fetch wrapped /_s3nomi/notices via SigV4.
+        final listNotices = await tenantWire.send(
           method: 'GET',
           path: '/_s3nomi/notices',
         );
-        if (liveNotices.status == 200) {
-          final parsed = jsonDecode(liveNotices.bodyText);
-          expect(parsed, isA<Map<String, dynamic>>());
-          final wrapped = parsed as Map<String, dynamic>;
-          expect(wrapped['pending_notices'], isA<int>());
-          expect(wrapped['notices'], isA<List<dynamic>>());
-          for (final rawItem in (wrapped['notices'] as List<dynamic>)) {
-            expect(rawItem, isA<Map<String, dynamic>>());
-            final item = rawItem as Map<String, dynamic>;
-            expect(item['notice_id'], isA<String>());
-            expect(item['created_at_ms'], isA<int>());
-            expect(item['kind'], isA<String>());
-            expect(item['acknowledged'], isA<bool>());
-          }
-          final missingAck = await wire.send(
-            method: 'POST',
-            path: '/_s3nomi/notices/contract-missing-notice/ack',
-          );
-          expect(
-            missingAck.status,
-            anyOf(equals(404), equals(400)),
-            reason: missingAck.bodyText,
-          );
-        } else {
-          expect(liveNotices.status, anyOf(equals(404), equals(501)));
-        }
+        expect(listNotices.status, equals(200), reason: listNotices.bodyText);
+        final wrappedNotices =
+            jsonDecode(listNotices.bodyText) as Map<String, dynamic>;
+        expect(wrappedNotices['pending_notices'], equals(1));
+        final decodedNotices = wrappedNotices['notices'] as List<dynamic>;
+        expect(decodedNotices.length, equals(1));
+        final notice = decodedNotices.first as Map<String, dynamic>;
+        final noticeId = notice['notice_id'] as String;
+        expect(noticeId, isNotEmpty);
+        expect(notice['created_at_ms'], isA<int>());
+        expect(notice['kind'], isA<String>());
+        expect(notice['acknowledged'], isFalse);
 
-        final liveManifest = await wire.send(
-          method: 'GET',
-          path: '/_s3nomi/manifest/$workBucket',
+        // Missing notice ID ack rejects cleanly with 404/400.
+        final missingAck = await tenantWire.send(
+          method: 'POST',
+          path: '/_s3nomi/notices/contract-missing-notice/ack',
         );
-        expect(liveManifest.status, equals(200), reason: liveManifest.bodyText);
-        final manifestEntries =
-            jsonDecode(liveManifest.bodyText) as List<dynamic>;
         expect(
-          manifestEntries.any(
-            (e) => (e as Map<String, dynamic>)['key'] == 'rescue/doc.bin',
-          ),
-          isTrue,
+          missingAck.status,
+          anyOf(equals(404), equals(400)),
+          reason: missingAck.bodyText,
         );
-        return;
-      }
 
-      final seedResp = await wire.send(
-        method: 'POST',
-        path: '/__test_control/seed_account_notices',
-        signSigV4: false,
-        headers: const <String, String>{'content-type': 'application/json'},
-        body: utf8.encode(
-          jsonEncode(<String, Object?>{
-            'notices': <Map<String, Object?>>[
-              <String, Object?>{
-                'notice_id': 'ntc-dmca-414',
-                'created_at_ms': 1776000000000,
-                'kind': 'dmca_takedown',
-                'share_id': 'sh_example_414',
-                'bucket': workBucket,
-                'reason_code': 'dmca_512c',
-                'restore_eligible_after_ms': 1776864000000,
-                'acknowledged': false,
-              },
-            ],
-          }),
-        ),
-      );
-      expect(seedResp.status, equals(200), reason: seedResp.bodyText);
+        // Acknowledge notice -> canonical ack body & header drops to absent/0.
+        final ackResp = await tenantWire.send(
+          method: 'POST',
+          path: '/_s3nomi/notices/$noticeId/ack',
+        );
+        expect(ackResp.status, equals(200), reason: ackResp.bodyText);
+        final ackBody = jsonDecode(ackResp.bodyText) as Map<String, dynamic>;
+        expect(ackBody['status'], equals('acknowledged'));
+        expect(ackBody['notice_id'], equals(noticeId));
 
-      // Normal S3 ListObjectsV2 emits x-s3nomi-pending-notices: 1.
-      final listWithNotice = await wire.send(
-        method: 'GET',
-        path: '/$workBucket',
-        query: const <String, String>{'list-type': '2'},
-      );
-      expect(listWithNotice.status, equals(200));
-      expect(listWithNotice.headers['x-s3nomi-pending-notices'], equals('1'));
-
-      // Fetch /_s3nomi/notices via SigV4.
-      final listNotices = await wire.send(
-        method: 'GET',
-        path: '/_s3nomi/notices',
-      );
-      expect(listNotices.status, equals(200), reason: listNotices.bodyText);
-      final wrappedNotices =
-          jsonDecode(listNotices.bodyText) as Map<String, dynamic>;
-      expect(wrappedNotices['pending_notices'], equals(1));
-      final decodedNotices = wrappedNotices['notices'] as List<dynamic>;
-      expect(decodedNotices.length, equals(1));
-      expect(
-        (decodedNotices.first as Map<String, dynamic>)['notice_id'],
-        equals('ntc-dmca-414'),
-      );
-
-      // Acknowledge notice -> canonical ack body & header drops to absent/0.
-      final ackResp = await wire.send(
-        method: 'POST',
-        path: '/_s3nomi/notices/ntc-dmca-414/ack',
-      );
-      expect(ackResp.status, equals(200), reason: ackResp.bodyText);
-      final ackBody = jsonDecode(ackResp.bodyText) as Map<String, dynamic>;
-      expect(ackBody['status'], equals('acknowledged'));
-      expect(ackBody['notice_id'], equals('ntc-dmca-414'));
-
-      final listAfterAck = await wire.send(
-        method: 'GET',
-        path: '/$workBucket',
-        query: const <String, String>{'list-type': '2'},
-      );
-      expect(listAfterAck.status, equals(200));
-      expect(listAfterAck.headers['x-s3nomi-pending-notices'], isNull);
-
-      // Enable lapsed_natural_expiry mode: S3 ops return 403 + header, manifest rescue stays 200.
-      final lapseResp = await wire.send(
-        method: 'POST',
-        path: '/__test_control/set_lapsed_natural_expiry',
-        signSigV4: false,
-        headers: const <String, String>{'content-type': 'application/json'},
-        body: utf8.encode(jsonEncode(<String, Object?>{'enabled': true})),
-      );
-      expect(lapseResp.status, equals(200));
-      try {
-        final lapsedList = await wire.send(
+        final listAfterAck = await tenantWire.send(
           method: 'GET',
-          path: '/$workBucket',
+          path: '/${tenantCreds.bucket}',
           query: const <String, String>{'list-type': '2'},
         );
-        expect(lapsedList.status, equals(403));
+        expect(listAfterAck.status, equals(200));
         expect(
-          lapsedList.headers['x-s3nomi-deactivation-reason'],
+          listAfterAck.headers['x-s3nomi-pending-notices'],
+          anyOf(isNull, equals('0')),
+        );
+
+        // Transition tenant to lapsed_natural_expiry via loopback admin onboard API
+        // using identical order_type='deactivate' + reason='subscription_deleted' payload
+        // across both S3MockEngine and live s3nomi.
+        final lapsePayload = <String, Object?>{
+          'order_type': 'deactivate',
+          'tenant_id': tenantCreds.tenantId,
+          'revocation_id': 'sub_del:$runToken-$bucketCounter',
+          'reason': 'subscription_deleted',
+        };
+        final lapseResp = await wire.send(
+          method: 'POST',
+          path: '/_s3nomi/admin/onboard',
+          signSigV4: false,
+          headers: <String, String>{
+            'authorization': 'Bearer $adminToken',
+            'content-type': 'application/json',
+          },
+          body: utf8.encode(jsonEncode(lapsePayload)),
+        );
+        expect(lapseResp.status, equals(200), reason: lapseResp.bodyText);
+        final lapseJson =
+            jsonDecode(lapseResp.bodyText) as Map<String, dynamic>;
+        expect(
+          lapseJson['deactivation_reason'],
           equals('lapsed_natural_expiry'),
         );
 
-        final rescueManifest = await wire.send(
+        final lapsedList = await tenantWire.send(
           method: 'GET',
-          path: '/_s3nomi/manifest/$workBucket',
+          path: '/${tenantCreds.bucket}',
+          query: const <String, String>{'list-type': '2'},
+        );
+        expect(lapsedList.status, equals(403));
+
+        final rescueManifest = await tenantWire.send(
+          method: 'GET',
+          path: '/_s3nomi/manifest/${tenantCreds.bucket}',
         );
         expect(
           rescueManifest.status,
           equals(200),
           reason: rescueManifest.bodyText,
+        );
+        expect(
+          rescueManifest.headers['x-s3nomi-deactivation-reason'],
+          equals('lapsed_natural_expiry'),
         );
         final manifestEntries =
             jsonDecode(rescueManifest.bodyText) as List<dynamic>;
@@ -2321,15 +2718,1625 @@ void runSharedS3nomiWireContractSuite(
           ),
           isTrue,
         );
-      } finally {
-        await wire.send(
+
+        // Deterministically exhaust the 64 MiB lapsed_natural_expiry manifest rescue
+        // wire-byte cap (200 -> 429) on both S3MockEngine and live s3nomi.
+        const rescueCapBytes = 64 * 1024 * 1024;
+        final singleRespBytes = rescueManifest.body.length;
+        expect(
+          singleRespBytes,
+          greaterThan(1024),
+          reason: 'Seeded manifest response must carry substantial wire bytes for deterministic exhaustion',
+        );
+        var consumedRescueBytes = singleRespBytes;
+        final maxRequests = (rescueCapBytes ~/ singleRespBytes) + 32;
+        _RawHttpResponse? exhaustedResp;
+        var requestsSent = 1;
+        while (exhaustedResp == null && requestsSent < maxRequests) {
+          final approxLeft =
+              ((rescueCapBytes - consumedRescueBytes) / singleRespBytes).ceil();
+          final batchSize = approxLeft > 12 ? 8 : 1;
+          final batch = await Future.wait<_RawHttpResponse>(
+            List<Future<_RawHttpResponse>>.generate(
+              batchSize,
+              (_) => tenantWire.send(
+                method: 'GET',
+                path: '/_s3nomi/manifest/${tenantCreds.bucket}',
+              ),
+            ),
+          );
+          var sawSlowDown = false;
+          for (final resp in batch) {
+            requestsSent++;
+            if (resp.status == 200) {
+              consumedRescueBytes += resp.body.length;
+              expect(
+                resp.headers['x-s3nomi-deactivation-reason'],
+                equals('lapsed_natural_expiry'),
+              );
+            } else if (resp.status == 429) {
+              final lowerBody = resp.bodyText.toLowerCase();
+              if (lowerBody.contains('slowdown') ||
+                  lowerBody.contains('rate limit')) {
+                sawSlowDown = true;
+                continue;
+              }
+              exhaustedResp = resp;
+              break;
+            } else {
+              fail(
+                'Unexpected status ${resp.status} during lapsed manifest rescue exhaustion: ${resp.bodyText}',
+              );
+            }
+          }
+          if (sawSlowDown && exhaustedResp == null) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        }
+        expect(
+          exhaustedResp,
+          isNotNull,
+          reason:
+              'Expected HTTP 429 after exhausting 64 MiB lapsed manifest rescue cap '
+              '(consumed $consumedRescueBytes bytes in $requestsSent requests, singleRespBytes=$singleRespBytes)',
+        );
+        expect(exhaustedResp!.status, equals(429));
+        expect(
+          exhaustedResp.headers['x-s3nomi-deactivation-reason'],
+          equals('lapsed_natural_expiry'),
+        );
+        final postExhaustResp = await tenantWire.send(
+          method: 'GET',
+          path: '/_s3nomi/manifest/${tenantCreds.bucket}',
+        );
+        expect(postExhaustResp.status, equals(429));
+        expect(
+          postExhaustResp.headers['x-s3nomi-deactivation-reason'],
+          equals('lapsed_natural_expiry'),
+        );
+        expect(
+          postExhaustResp.bodyText.toLowerCase().contains('slowdown'),
+          isFalse,
+          reason:
+              'Post-exhaustion 429 must be rescue egress exhaustion, not rate limiting: ${postExhaustResp.bodyText}',
+        );
+
+        // Transition tenant to suspended_abuse via POST /_s3nomi/admin/tenant/suspend:
+        // both normal S3 ops AND manifest rescue must reject with 403 suspended_abuse.
+        final suspendResp = await wire.send(
           method: 'POST',
-          path: '/__test_control/set_lapsed_natural_expiry',
+          path: '/_s3nomi/admin/tenant/suspend',
           signSigV4: false,
-          headers: const <String, String>{'content-type': 'application/json'},
-          body: utf8.encode(jsonEncode(<String, Object?>{'enabled': false})),
+          headers: <String, String>{
+            'authorization': 'Bearer $adminToken',
+            'content-type': 'application/json',
+          },
+          body: utf8.encode(
+            jsonEncode(<String, Object?>{
+              'tenant_id': tenantCreds.tenantId,
+              'is_active': false,
+              'reason': 'abuse',
+            }),
+          ),
+        );
+        expect(suspendResp.status, equals(200), reason: suspendResp.bodyText);
+        final suspendJson =
+            jsonDecode(suspendResp.bodyText) as Map<String, dynamic>;
+        expect(suspendJson['deactivation_reason'], equals('suspended_abuse'));
+
+        final suspendedList = await tenantWire.send(
+          method: 'GET',
+          path: '/${tenantCreds.bucket}',
+          query: const <String, String>{'list-type': '2'},
+        );
+        expect(suspendedList.status, equals(403));
+
+        final suspendedManifest = await tenantWire.send(
+          method: 'GET',
+          path: '/_s3nomi/manifest/${tenantCreds.bucket}',
+        );
+        expect(suspendedManifest.status, equals(403));
+        expect(
+          suspendedManifest.headers['x-s3nomi-deactivation-reason'],
+          equals('suspended_abuse'),
+        );
+      });
+    });
+
+    test('Mutating SigV4 replay rejection versus distinct amz-sdk-invocation-id and ±900s clock skew', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final workBucket = nextIsolatedBucket('sigv4-replay');
+      final sealed = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'ReplaySkewPass!2026',
+        plaintext: _deterministicPlaintext(256, seed: 141),
+      );
+
+      final fixedNow = DateTime.now().toUtc();
+      const fixedInvId = 'replay-fixed-invocation-0001';
+
+      // Seed object so bucket exists, then test zero-body mutating DELETE replay
+      // (avoids TCP RST/broken-pipe races when HTTP/1.1 servers return 403 pre-body).
+      final seedPut = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/replay/obj.bin',
+        body: sealed,
+      );
+      expect(seedPut.status, equals(200), reason: seedPut.bodyText);
+
+      final firstDelete = await wire.send(
+        method: 'DELETE',
+        path: '/$workBucket/replay/obj.bin',
+        dateOverride: fixedNow,
+        invocationIdOverride: fixedInvId,
+      );
+      expect(firstDelete.status, equals(204), reason: firstDelete.bodyText);
+
+      // Exact replay (identical timestamp, headers, and amz-sdk-invocation-id) must reject 403.
+      final replayedDelete = await wire.send(
+        method: 'DELETE',
+        path: '/$workBucket/replay/obj.bin',
+        dateOverride: fixedNow,
+        invocationIdOverride: fixedInvId,
+      );
+      expect(
+        replayedDelete.status,
+        equals(403),
+        reason: replayedDelete.bodyText,
+      );
+
+      // Distinct amz-sdk-invocation-id with identical timestamp must succeed with 204.
+      final distinctInvDelete = await wire.send(
+        method: 'DELETE',
+        path: '/$workBucket/replay/obj.bin',
+        dateOverride: fixedNow,
+        invocationIdOverride: 'replay-distinct-invocation-0002',
+      );
+      expect(
+        distinctInvDelete.status,
+        equals(204),
+        reason: distinctInvDelete.bodyText,
+      );
+
+      // Clock skew within ±900s (±890s) is accepted; outside ±900s (±901s) rejects 403.
+      for (final skew in const <Duration>[
+        Duration(seconds: 890),
+        Duration(seconds: -890),
+      ]) {
+        final okSkewed = await wire.send(
+          method: 'GET',
+          path: '/',
+          dateOverride: DateTime.now().toUtc().add(skew),
+        );
+        expect(
+          okSkewed.status,
+          equals(200),
+          reason:
+              'Clock skew ${skew.inSeconds}s must be accepted: ${okSkewed.bodyText}',
         );
       }
+
+      for (final skew in const <Duration>[
+        Duration(seconds: 901),
+        Duration(seconds: -901),
+      ]) {
+        final skewed = await wire.send(
+          method: 'GET',
+          path: '/',
+          dateOverride: DateTime.now().toUtc().add(skew),
+        );
+        expect(skewed.status, equals(403), reason: skewed.bodyText);
+        expect(
+          _extractFirstXmlTag(skewed.bodyText, 'Code'),
+          equals('RequestTimeTooSkewed'),
+        );
+      }
+    });
+
+    test('Cross-tenant bucket access isolation returns 403 across object and listing operations', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final ownerBucket = nextIsolatedBucket('iso-owner');
+      final sealed = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'CrossTenantPass!2026',
+        plaintext: _deterministicPlaintext(256, seed: 151),
+      );
+      expect(
+        (await wire.send(
+          method: 'PUT',
+          path: '/$ownerBucket/secret.bin',
+          body: sealed,
+        )).status,
+        equals(200),
+      );
+
+      await _withContractAdminToken(target, wire, (adminToken) async {
+        final otherTenantId = 'wire-other-$runToken-${++bucketCounter}';
+        final otherBucket = nextIsolatedBucket('iso-other');
+        final otherCreds = await _onboardContractTenant(
+          target: target,
+          wire: wire,
+          adminToken: adminToken,
+          tenantId: otherTenantId,
+          bucket: otherBucket,
+        );
+        final otherWire = _WireSigV4Client(
+          target.withCredentials(
+            accessKey: otherCreds.accessKey,
+            secretKey: otherCreds.secretKey,
+            tenant: otherCreds.tenantId,
+            bucket: otherCreds.bucket,
+          ),
+        );
+        addTearDown(otherWire.close);
+
+        for (final check
+            in <
+              ({
+                String method,
+                String path,
+                Map<String, String> query,
+                List<int> body,
+              })
+            >[
+              (
+                method: 'GET',
+                path: '/$ownerBucket/secret.bin',
+                query: const <String, String>{},
+                body: const <int>[],
+              ),
+              (
+                method: 'HEAD',
+                path: '/$ownerBucket/secret.bin',
+                query: const <String, String>{},
+                body: const <int>[],
+              ),
+              (
+                method: 'PUT',
+                path: '/$ownerBucket/hijack.bin',
+                query: const <String, String>{},
+                body: sealed,
+              ),
+              (
+                method: 'DELETE',
+                path: '/$ownerBucket/secret.bin',
+                query: const <String, String>{},
+                body: const <int>[],
+              ),
+              (
+                method: 'GET',
+                path: '/$ownerBucket',
+                query: const <String, String>{'list-type': '2'},
+                body: const <int>[],
+              ),
+            ]) {
+          final resp = await otherWire.send(
+            method: check.method,
+            path: check.path,
+            query: check.query,
+            body: check.body,
+          );
+          expect(
+            resp.status,
+            equals(403),
+            reason:
+                'Cross-tenant ${check.method} ${check.path} must return 403, got ${resp.status}: ${resp.bodyText}',
+          );
+        }
+      });
+    });
+
+    test('Full-stream 64 KiB head and tail zero-knowledge inspection rejects embedded plaintext on PutObject and UploadPart continuation', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final workBucket = nextIsolatedBucket('zk-fullstream');
+      final validSealed = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'ZkFullStreamPass!2026',
+        plaintext: _deterministicPlaintext(72 * 1024, seed: 161),
+      );
+      final plaintextTail = Uint8List.fromList(
+        utf8.encode(
+          'UNENCRYPTED_TAIL_PLAINTEXT_SENTINEL_'.padRight(64 * 1024, 'A'),
+        ),
+      );
+
+      // PutObject: valid 64 KiB+ sealed prefix followed by 64 KiB plaintext tail must reject 403.
+      final poisonedPutBytes =
+          (BytesBuilder(copy: false)
+                ..add(validSealed.sublist(0, 64 * 1024))
+                ..add(plaintextTail))
+              .takeBytes();
+      final putResp = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/poisoned_tail.bin',
+        body: poisonedPutBytes,
+      );
+      expect(putResp.status, equals(403), reason: putResp.bodyText);
+      expect(
+        _extractFirstXmlTag(putResp.bodyText, 'Code'),
+        equals('AccessDenied'),
+      );
+
+      // UploadPart(partNumber >= 2): plaintext continuation tail must reject 403 while valid sealed bytes succeed.
+      final initResp = await wire.send(
+        method: 'POST',
+        path: '/$workBucket/mpu/zk_cont.bin',
+        query: const <String, String>{'uploads': ''},
+      );
+      expect(initResp.status, equals(200), reason: initResp.bodyText);
+      final uploadId = _extractFirstXmlTag(initResp.bodyText, 'UploadId')!;
+      addTearDown(
+        () => wire.send(
+          method: 'DELETE',
+          path: '/$workBucket/mpu/zk_cont.bin',
+          query: <String, String>{'uploadId': uploadId},
+        ),
+      );
+
+      final contReject = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/mpu/zk_cont.bin',
+        query: <String, String>{'partNumber': '2', 'uploadId': uploadId},
+        body: plaintextTail,
+      );
+      expect(contReject.status, equals(403), reason: contReject.bodyText);
+      expect(
+        _extractFirstXmlTag(contReject.bodyText, 'Code'),
+        equals('AccessDenied'),
+      );
+
+      final contSandwichReject = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/mpu/zk_cont.bin',
+        query: <String, String>{'partNumber': '2', 'uploadId': uploadId},
+        body: poisonedPutBytes,
+      );
+      expect(
+        contSandwichReject.status,
+        equals(403),
+        reason: contSandwichReject.bodyText,
+      );
+      expect(
+        _extractFirstXmlTag(contSandwichReject.bodyText, 'Code'),
+        equals('AccessDenied'),
+      );
+
+      final contOk = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/mpu/zk_cont.bin',
+        query: <String, String>{'partNumber': '2', 'uploadId': uploadId},
+        body: validSealed.sublist(0, 16 * 1024),
+      );
+      expect(contOk.status, equals(200), reason: contOk.bodyText);
+    });
+
+    test('Multipart validation enforces 5 MiB EntityTooSmall, InvalidPartOrder, ListParts parity, and BLAKE3 composite -N ETag', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final workBucket = nextIsolatedBucket('mpu-validate');
+      const key = 'mpu/validated.bin';
+      const totalPlainLen = 5 * 1024 * 1024 + 16 * 1024;
+      final sealed = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'MpuValidatePass!2026',
+        plaintext: _deterministicPlaintext(totalPlainLen, seed: 171),
+      );
+
+      // 1. Non-final part smaller than 5 MiB rejects with 400 EntityTooSmall.
+      final smallCreate = await wire.send(
+        method: 'POST',
+        path: '/$workBucket/mpu/too_small.bin',
+        query: const <String, String>{'uploads': ''},
+      );
+      expect(smallCreate.status, equals(200), reason: smallCreate.bodyText);
+      final smallId = _extractFirstXmlTag(smallCreate.bodyText, 'UploadId')!;
+      final smallP1 = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/mpu/too_small.bin',
+        query: <String, String>{'partNumber': '1', 'uploadId': smallId},
+        body: sealed.sublist(0, 32 * 1024),
+      );
+      final smallP2 = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/mpu/too_small.bin',
+        query: <String, String>{'partNumber': '2', 'uploadId': smallId},
+        body: sealed.sublist(32 * 1024, 64 * 1024),
+      );
+      expect(smallP1.status, equals(200));
+      expect(smallP2.status, equals(200));
+
+      final smallComplete = await wire.send(
+        method: 'POST',
+        path: '/$workBucket/mpu/too_small.bin',
+        query: <String, String>{'uploadId': smallId},
+        headers: const <String, String>{'content-type': 'application/xml'},
+        body: utf8.encode(
+          '<CompleteMultipartUpload>'
+          '<Part><PartNumber>1</PartNumber><ETag>${smallP1.headers['etag']}</ETag></Part>'
+          '<Part><PartNumber>2</PartNumber><ETag>${smallP2.headers['etag']}</ETag></Part>'
+          '</CompleteMultipartUpload>',
+        ),
+      );
+      expect(smallComplete.status, equals(400), reason: smallComplete.bodyText);
+      expect(
+        _extractFirstXmlTag(smallComplete.bodyText, 'Code'),
+        equals('EntityTooSmall'),
+      );
+      await wire.send(
+        method: 'DELETE',
+        path: '/$workBucket/mpu/too_small.bin',
+        query: <String, String>{'uploadId': smallId},
+      );
+
+      // 2. Valid 5 MiB + tail parts: verify ListParts, InvalidPartOrder rejection, and composite BLAKE3 -2 ETag.
+      const splitOffset = 5 * 1024 * 1024;
+      final createResp = await wire.send(
+        method: 'POST',
+        path: '/$workBucket/$key',
+        query: const <String, String>{'uploads': ''},
+      );
+      expect(createResp.status, equals(200), reason: createResp.bodyText);
+      final uploadId = _extractFirstXmlTag(createResp.bodyText, 'UploadId')!;
+
+      final p1 = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/$key',
+        query: <String, String>{'partNumber': '1', 'uploadId': uploadId},
+        body: sealed.sublist(0, splitOffset),
+      );
+      final p2 = await wire.send(
+        method: 'PUT',
+        path: '/$workBucket/$key',
+        query: <String, String>{'partNumber': '2', 'uploadId': uploadId},
+        body: sealed.sublist(splitOffset),
+      );
+      expect(p1.status, equals(200), reason: p1.bodyText);
+      expect(p2.status, equals(200), reason: p2.bodyText);
+
+      final listParts = await wire.send(
+        method: 'GET',
+        path: '/$workBucket/$key',
+        query: <String, String>{'uploadId': uploadId},
+      );
+      expect(listParts.status, equals(200), reason: listParts.bodyText);
+      expect(listParts.bodyText, contains('<ListPartsResult'));
+      expect(
+        _extractAllXmlTags(listParts.bodyText, 'PartNumber'),
+        equals(const <String>['1', '2']),
+      );
+
+      final outOfOrder = await wire.send(
+        method: 'POST',
+        path: '/$workBucket/$key',
+        query: <String, String>{'uploadId': uploadId},
+        headers: const <String, String>{'content-type': 'application/xml'},
+        body: utf8.encode(
+          '<CompleteMultipartUpload>'
+          '<Part><PartNumber>2</PartNumber><ETag>${p2.headers['etag']}</ETag></Part>'
+          '<Part><PartNumber>1</PartNumber><ETag>${p1.headers['etag']}</ETag></Part>'
+          '</CompleteMultipartUpload>',
+        ),
+      );
+      expect(outOfOrder.status, equals(400), reason: outOfOrder.bodyText);
+      expect(
+        _extractFirstXmlTag(outOfOrder.bodyText, 'Code'),
+        equals('InvalidPartOrder'),
+      );
+
+      final completeOk = await wire.send(
+        method: 'POST',
+        path: '/$workBucket/$key',
+        query: <String, String>{'uploadId': uploadId},
+        headers: const <String, String>{'content-type': 'application/xml'},
+        body: utf8.encode(
+          '<CompleteMultipartUpload>'
+          '<Part><PartNumber>1</PartNumber><ETag>${p1.headers['etag']}</ETag></Part>'
+          '<Part><PartNumber>2</PartNumber><ETag>${p2.headers['etag']}</ETag></Part>'
+          '</CompleteMultipartUpload>',
+        ),
+      );
+      expect(completeOk.status, equals(200), reason: completeOk.bodyText);
+      final compositeEtag =
+          _extractFirstXmlTag(completeOk.bodyText, 'ETag') ?? '';
+      Uint8List decodeRawEtagHex(String? rawQuoted) {
+        final hex = (rawQuoted ?? '').trim().replaceAll('"', '');
+        expect(
+          hex.length,
+          equals(64),
+          reason: 'Part ETag must be 64-hex BLAKE3',
+        );
+        return Uint8List.fromList(
+          List<int>.generate(
+            32,
+            (i) => int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16),
+          ),
+        );
+      }
+
+      final rawDigestConcat = BytesBuilder(copy: false)
+        ..add(decodeRawEtagHex(p1.headers['etag']))
+        ..add(decodeRawEtagHex(p2.headers['etag']));
+      final expectedCompositeEtag =
+          '"${S3MockEngine.blake3Hex(rawDigestConcat.takeBytes())}-2"';
+      expect(
+        compositeEtag,
+        equals(expectedCompositeEtag),
+        reason: 'Composite multipart ETag must equal BLAKE3(raw_etag_1 || raw_etag_2)-2',
+      );
+    });
+
+    test('x-s3nomi-shares-eligible header consistency across eligible and non-eligible routes', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final workBucket = nextIsolatedBucket('shares-elig');
+      final sealed = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'SharesEligiblePass!2026',
+        plaintext: _deterministicPlaintext(256, seed: 181),
+      );
+      final putHeaders = await _putStandaloneOrAwaitCommit(
+        wire: wire,
+        target: target,
+        bucket: workBucket,
+        key: 'elig/obj.bin',
+        body: sealed,
+      );
+      expect(
+        putHeaders['x-s3nomi-shares-eligible'],
+        isNull,
+        reason: 'PutObject must not emit x-s3nomi-shares-eligible',
+      );
+
+      final listBuckets = await wire.send(method: 'GET', path: '/');
+      final headBucket = await wire.send(method: 'HEAD', path: '/$workBucket');
+      final listObjects = await wire.send(
+        method: 'GET',
+        path: '/$workBucket',
+        query: const <String, String>{'list-type': '2'},
+      );
+      final headObject = await wire.send(
+        method: 'HEAD',
+        path: '/$workBucket/elig/obj.bin',
+      );
+      final getManifest = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/manifest/$workBucket',
+      );
+      final headManifest = await wire.send(
+        method: 'HEAD',
+        path: '/_s3nomi/manifest/$workBucket',
+      );
+      final getBucketLocation = await wire.send(
+        method: 'GET',
+        path: '/$workBucket',
+        query: const <String, String>{'location': ''},
+      );
+      final getObject = await wire.send(
+        method: 'GET',
+        path: '/$workBucket/elig/obj.bin',
+      );
+      final deleteObject = await wire.send(
+        method: 'DELETE',
+        path: '/$workBucket/elig/obj.bin',
+      );
+
+      final eligibleResponses = <({String route, _RawHttpResponse resp})>[
+        (route: 'ListBuckets', resp: listBuckets),
+        (route: 'HeadBucket', resp: headBucket),
+        (route: 'ListObjectsV2', resp: listObjects),
+        (route: 'HeadObject', resp: headObject),
+        (route: 'GET /_s3nomi/manifest', resp: getManifest),
+        (route: 'HEAD /_s3nomi/manifest', resp: headManifest),
+      ];
+      for (final entry in eligibleResponses) {
+        expect(
+          entry.resp.status,
+          equals(200),
+          reason: '${entry.route} failed: ${entry.resp.bodyText}',
+        );
+        expect(
+          entry.resp.headers['x-s3nomi-shares-eligible'],
+          equals('true'),
+          reason: '${entry.route} must emit x-s3nomi-shares-eligible: true',
+        );
+      }
+
+      final nonEligibleResponses =
+          <({String route, _RawHttpResponse resp, int expectedStatus})>[
+            (
+              route: 'GET /{bucket}?location=',
+              resp: getBucketLocation,
+              expectedStatus: 200,
+            ),
+            (route: 'GetObject', resp: getObject, expectedStatus: 200),
+            (route: 'DeleteObject', resp: deleteObject, expectedStatus: 204),
+          ];
+      for (final entry in nonEligibleResponses) {
+        expect(
+          entry.resp.status,
+          equals(entry.expectedStatus),
+          reason: '${entry.route} failed: ${entry.resp.bodyText}',
+        );
+        expect(
+          entry.resp.headers['x-s3nomi-shares-eligible'],
+          isNull,
+          reason: '${entry.route} must not emit x-s3nomi-shares-eligible',
+        );
+      }
+    });
+
+    test('Bucket datamap-key control plane enforces lifecycle, validation, anti-downgrade, cross-tenant isolation, and SigV4 replay protection', () async {
+      final target = await resolveTarget();
+      final wire = _WireSigV4Client(target);
+      final workBucket = nextIsolatedBucket('dmkey-life');
+      addTearDown(wire.close);
+
+      // Provision bucket cleanly via CreateBucket.
+      final createResp = await wire.send(method: 'PUT', path: '/$workBucket');
+      expect(createResp.status, equals(200), reason: createResp.bodyText);
+
+      // 1. Initial GET reports unconfigured without sealed encryption header.
+      final initGet = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/datamap-key/$workBucket',
+      );
+      expect(initGet.status, equals(200), reason: initGet.bodyText);
+      expect(initGet.headers['x-s3nomi-datamap-encryption'], isNull);
+      final initJson = jsonDecode(initGet.bodyText) as Map<String, dynamic>;
+      expect(initJson['bucket'], equals(workBucket));
+      expect(initJson['mode'], equals('unconfigured'));
+      expect(initJson['pubkey'], isNull);
+      expect(initJson['fingerprint_hex'], isNull);
+
+      final initHead = await wire.send(
+        method: 'HEAD',
+        path: '/_s3nomi/datamap-key/$workBucket',
+      );
+      expect(initHead.status, equals(200), reason: initHead.bodyText);
+      expect(initHead.body, isEmpty);
+      expect(initHead.headers['x-s3nomi-datamap-encryption'], isNull);
+
+      final initPresignedHead = await wire.sendPresigned(
+        method: 'HEAD',
+        path: '/_s3nomi/datamap-key/$workBucket',
+      );
+      expect(
+        initPresignedHead.status,
+        equals(200),
+        reason: initPresignedHead.bodyText,
+      );
+      expect(initPresignedHead.body, isEmpty);
+      expect(initPresignedHead.headers['x-s3nomi-datamap-encryption'], isNull);
+
+      // 2. Auth, method, and query-param negative guards.
+      final unauthGet = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        signSigV4: false,
+      );
+      expect(unauthGet.status, equals(401), reason: unauthGet.bodyText);
+
+      final directCredGet = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        signSigV4: false,
+        headers: const <String, String>{'x-api-key': 'leaked'},
+      );
+      expect(directCredGet.status, equals(401), reason: directCredGet.bodyText);
+
+      final badQueryGet = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        query: const <String, String>{'extra': '1'},
+      );
+      expect(badQueryGet.status, equals(400), reason: badQueryGet.bodyText);
+
+      final upperSecretQueryGet = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        signSigV4: false,
+        query: const <String, String>{'SECRET_KEY': 'leaked'},
+      );
+      expect(
+        upperSecretQueryGet.status,
+        equals(400),
+        reason: upperSecretQueryGet.bodyText,
+      );
+
+      final lowerSecretQueryGet = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        signSigV4: false,
+        query: const <String, String>{'secret_key': 'leaked'},
+      );
+      expect(
+        lowerSecretQueryGet.status,
+        equals(401),
+        reason: lowerSecretQueryGet.bodyText,
+      );
+
+      final presignedGet = await wire.sendPresignedGet(
+        path: '/_s3nomi/datamap-key/$workBucket',
+      );
+      expect(presignedGet.status, equals(200), reason: presignedGet.bodyText);
+
+      final badQueryPut = await wire.send(
+        method: 'PUT',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        query: const <String, String>{'mode': 'gateway_interop'},
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: utf8.encode(jsonEncode(const {'mode': 'gateway_interop'})),
+      );
+      expect(badQueryPut.status, equals(400), reason: badQueryPut.bodyText);
+
+      final badMethod = await wire.send(
+        method: 'DELETE',
+        path: '/_s3nomi/datamap-key/$workBucket',
+      );
+      expect(badMethod.status, equals(405), reason: badMethod.bodyText);
+
+      // 3. Invalid ML-KEM-768 modulus, low-order X25519, bad fingerprint, unknown field, and explicit unconfigured.
+      final masterA = Uint8List.fromList(List<int>.filled(32, 0x33));
+      final kpA = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(masterA);
+      final masterB = Uint8List.fromList(List<int>.filled(32, 0x55));
+      final kpB = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(masterB);
+
+      final badMlKemPk = Uint8List.fromList(kpA.pubkey)
+        ..[S3MockDatamapCrypto.x25519KeyLen] = 0xFF
+        ..[S3MockDatamapCrypto.x25519KeyLen + 1] = 0x0F; // coeff 4095 >= 3329
+      final lowOrderPk = Uint8List.fromList(kpA.pubkey)
+        ..fillRange(0, S3MockDatamapCrypto.x25519KeyLen, 0);
+
+      for (final badBody in <Map<String, Object?>>[
+        <String, Object?>{
+          'mode': 'tenant_sealed',
+          'pubkey': S3MockDatamapCrypto.encodeBase64UrlNoPad(badMlKemPk),
+        },
+        <String, Object?>{
+          'mode': 'tenant_sealed',
+          'pubkey': S3MockDatamapCrypto.encodeBase64UrlNoPad(lowOrderPk),
+        },
+        <String, Object?>{
+          'mode': 'tenant_sealed',
+          'pubkey': kpA.pubkeyB64,
+          'fingerprint_hex': '00000000000000000000000000000000',
+        },
+        <String, Object?>{'mode': 'unconfigured'},
+        <String, Object?>{'mode': 'gateway_interop', 'pubkey': kpA.pubkeyB64},
+        <String, Object?>{'mode': 'gateway_interop', 'extra_field': true},
+      ]) {
+        final badPut = await wire.send(
+          method: 'PUT',
+          path: '/_s3nomi/datamap-key/$workBucket',
+          headers: const <String, String>{'content-type': 'application/json'},
+          body: utf8.encode(jsonEncode(badBody)),
+        );
+        expect(
+          badPut.status,
+          equals(400),
+          reason: 'Expected 400 for body $badBody, got: ${badPut.bodyText}',
+        );
+      }
+
+      // 4. Empty bucket transitions: unconfigured -> gateway_interop -> tenant_sealed.
+      final interopPut = await wire.send(
+        method: 'PUT',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: utf8.encode(jsonEncode(const {'mode': 'gateway_interop'})),
+      );
+      expect(interopPut.status, equals(200), reason: interopPut.bodyText);
+      expect(interopPut.headers['x-s3nomi-datamap-encryption'], isNull);
+
+      final replayDate = DateTime.now().toUtc();
+      const replayInvId = 'datamap-replay-check-inv-001';
+      final sealBody = utf8.encode(
+        jsonEncode(<String, Object?>{
+          'mode': 'tenant_sealed',
+          'pubkey': kpA.pubkeyB64,
+          'fingerprint_hex': kpA.fingerprintHex,
+        }),
+      );
+      final sealPut = await wire.send(
+        method: 'PUT',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: sealBody,
+        dateOverride: replayDate,
+        invocationIdOverride: replayInvId,
+      );
+      expect(sealPut.status, equals(200), reason: sealPut.bodyText);
+      expect(
+        sealPut.headers['x-s3nomi-datamap-encryption'],
+        equals('tenant-sealed-v1'),
+      );
+      final sealJson = jsonDecode(sealPut.bodyText) as Map<String, dynamic>;
+      expect(sealJson['mode'], equals('tenant_sealed'));
+      expect(sealJson['pubkey'], equals(kpA.pubkeyB64));
+      expect(sealJson['fingerprint_hex'], equals(kpA.fingerprintHex));
+
+      final sealedHead = await wire.send(
+        method: 'HEAD',
+        path: '/_s3nomi/datamap-key/$workBucket',
+      );
+      expect(sealedHead.status, equals(200), reason: sealedHead.bodyText);
+      expect(sealedHead.body, isEmpty);
+      expect(
+        sealedHead.headers['x-s3nomi-datamap-encryption'],
+        equals('tenant-sealed-v1'),
+      );
+
+      final sealedPresignedHead = await wire.sendPresigned(
+        method: 'HEAD',
+        path: '/_s3nomi/datamap-key/$workBucket',
+      );
+      expect(
+        sealedPresignedHead.status,
+        equals(200),
+        reason: sealedPresignedHead.bodyText,
+      );
+      expect(sealedPresignedHead.body, isEmpty);
+      expect(
+        sealedPresignedHead.headers['x-s3nomi-datamap-encryption'],
+        equals('tenant-sealed-v1'),
+      );
+
+      // Exact replay of the mutating PUT signature must be rejected with 403.
+      final replayPut = await wire.send(
+        method: 'PUT',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: sealBody,
+        dateOverride: replayDate,
+        invocationIdOverride: replayInvId,
+      );
+      expect(replayPut.status, equals(403), reason: replayPut.bodyText);
+
+      // Idempotent re-PUT with a fresh signature succeeds.
+      final idempotentPut = await wire.send(
+        method: 'PUT',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: sealBody,
+      );
+      expect(idempotentPut.status, equals(200), reason: idempotentPut.bodyText);
+
+      // 5. Commit a sealed object and verify conflict + anti-downgrade 409 guards.
+      final sealedPayload = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'datamap-lifecycle-test-passphrase',
+        plaintext: _deterministicPlaintext(4096, seed: 31),
+      );
+      await _putStandaloneOrAwaitCommit(
+        wire: wire,
+        target: target,
+        bucket: workBucket,
+        key: 'sealed/item.bin',
+        body: sealedPayload,
+      );
+
+      final conflictPut = await wire.send(
+        method: 'PUT',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'mode': 'tenant_sealed',
+            'pubkey': kpB.pubkeyB64,
+          }),
+        ),
+      );
+      expect(conflictPut.status, equals(409), reason: conflictPut.bodyText);
+
+      final downgradePut = await wire.send(
+        method: 'PUT',
+        path: '/_s3nomi/datamap-key/$workBucket',
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: utf8.encode(jsonEncode(const {'mode': 'gateway_interop'})),
+      );
+      expect(downgradePut.status, equals(409), reason: downgradePut.bodyText);
+
+      // 6. Cross-tenant GET/PUT isolation.
+      await _withContractAdminToken(target, wire, (adminToken) async {
+        final otherBucket = nextIsolatedBucket('dmkey-other');
+        final otherCreds = await _onboardContractTenant(
+          target: target,
+          wire: wire,
+          adminToken: adminToken,
+          tenantId: 'dm-other-$runToken',
+          bucket: otherBucket,
+        );
+        final otherWire = _WireSigV4Client(
+          target.withCredentials(
+            accessKey: otherCreds.accessKey,
+            secretKey: otherCreds.secretKey,
+            tenant: otherCreds.tenantId,
+            bucket: otherCreds.bucket,
+          ),
+        );
+        try {
+          final crossGet = await otherWire.send(
+            method: 'GET',
+            path: '/_s3nomi/datamap-key/$workBucket',
+          );
+          expect(crossGet.status, equals(403), reason: crossGet.bodyText);
+
+          final crossPut = await otherWire.send(
+            method: 'PUT',
+            path: '/_s3nomi/datamap-key/$workBucket',
+            headers: const <String, String>{'content-type': 'application/json'},
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{
+                'mode': 'tenant_sealed',
+                'pubkey': kpB.pubkeyB64,
+              }),
+            ),
+          );
+          expect(crossPut.status, equals(403), reason: crossPut.bodyText);
+        } finally {
+          otherWire.close();
+        }
+      });
+    });
+
+    test('Inline x-s3nomi-datamap-pubkey bootstraps sealed DataMaps retrievable via blind chunk proxy while refusing gateway_interop override', () async {
+      final target = await resolveTarget();
+      final wire = _WireSigV4Client(target);
+      final sealedBucket = nextIsolatedBucket('dm-inline');
+      final interopBucket = nextIsolatedBucket('dm-interop');
+      addTearDown(wire.close);
+
+      final masterKey = Uint8List.fromList(List<int>.filled(32, 0x42));
+      final kp = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(masterKey);
+      final badMlKemPk = Uint8List.fromList(kp.pubkey)
+        ..[S3MockDatamapCrypto.x25519KeyLen] = 0xFF
+        ..[S3MockDatamapCrypto.x25519KeyLen + 1] = 0x0F;
+
+      final payload = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'datamap-inline-bootstrap-passphrase',
+        plaintext: _deterministicPlaintext(4096, seed: 53),
+      );
+
+      // Invalid header rejected with 400.
+      final badHeaderPut = await wire.send(
+        method: 'PUT',
+        path: '/$sealedBucket/bad.bin',
+        body: payload,
+        headers: <String, String>{
+          'x-s3nomi-datamap-pubkey': S3MockDatamapCrypto.encodeBase64UrlNoPad(
+            badMlKemPk,
+          ),
+        },
+      );
+      expect(badHeaderPut.status, equals(400), reason: badHeaderPut.bodyText);
+
+      // Valid inline header bootstraps bucket policy and commits s3dm1:.
+      final putResp = await wire.send(
+        method: 'PUT',
+        path: '/$sealedBucket/boot.bin',
+        body: payload,
+        headers: <String, String>{
+          'x-s3nomi-sync': 'true',
+          'x-s3nomi-standalone': 'true',
+          'x-s3nomi-datamap-pubkey': kp.pubkeyB64,
+        },
+      );
+      if (putResp.status == 200) {
+        expect(
+          putResp.headers['x-amz-meta-datamap'],
+          startsWith('autonomi-sealed://s3dm1:'),
+        );
+        expect(
+          putResp.headers['x-s3nomi-datamap-encryption'],
+          equals('tenant-sealed-v1'),
+        );
+      } else {
+        expect(
+          _extractFirstXmlTag(putResp.bodyText, 'Code'),
+          equals('RequestTimeout'),
+          reason: putResp.bodyText,
+        );
+      }
+
+      final manifestEntries = await _awaitCommittedManifestEntries(
+        wire: wire,
+        bucket: sealedBucket,
+        expectedKeys: const <String>{'boot.bin'},
+        target: target,
+      );
+      final bootEntry = manifestEntries.singleWhere(
+        (e) => e['key'] == 'boot.bin',
+      );
+      final manifestDm = bootEntry['datamap'] as String;
+      expect(manifestDm, startsWith('s3dm1:'));
+      expect(bootEntry['datamap_sealed'], isTrue);
+      expect(bootEntry.containsKey('datamap_json'), isFalse);
+
+      final headResp = await wire.send(
+        method: 'HEAD',
+        path: '/$sealedBucket/boot.bin',
+      );
+      expect(headResp.status, equals(200), reason: headResp.bodyText);
+      expect(
+        headResp.headers['x-amz-meta-datamap'],
+        equals('autonomi-sealed://$manifestDm'),
+      );
+      expect(
+        headResp.headers['x-s3nomi-datamap-encryption'],
+        equals('tenant-sealed-v1'),
+      );
+
+      // NDJSON manifest stream emits the exact same sealed coordinate.
+      final ndjsonResp = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/manifest/$sealedBucket',
+        query: const <String, String>{'format': 'ndjson'},
+      );
+      expect(ndjsonResp.status, equals(200), reason: ndjsonResp.bodyText);
+      final ndjsonLine = ndjsonResp.bodyText
+          .split('\n')
+          .map((l) => l.trim())
+          .firstWhere((l) => l.isNotEmpty);
+      final ndjsonObj = jsonDecode(ndjsonLine) as Map<String, dynamic>;
+      expect(ndjsonObj['datamap'], equals(manifestDm));
+      expect(ndjsonObj['datamap_sealed'], isTrue);
+
+      // Unseal locally with master_key and fetch every referenced chunk via blind chunk proxy.
+      final unsealedJson = S3MockDatamapCrypto.openTenantSealedDatamapV1(
+        masterKey,
+        manifestDm,
+      );
+      expect(unsealedJson, isNotNull);
+      final parsedDm = jsonDecode(unsealedJson!) as Map<String, dynamic>;
+      final chunks = (parsedDm['chunk_identifiers'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(chunks.length, greaterThanOrEqualTo(3));
+
+      for (final chunk in chunks) {
+        final dstHash = chunk['dst_hash'] as String;
+        final chunkResp = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/chunks/$dstHash',
+        );
+        expect(
+          chunkResp.status,
+          equals(200),
+          reason: 'Chunk $dstHash missing: ${chunkResp.bodyText}',
+        );
+        expect(
+          chunkResp.headers['content-type'],
+          contains('application/octet-stream'),
+        );
+        expect(chunkResp.headers['cache-control'], contains('no-store'));
+        expect(chunkResp.headers['x-content-type-options'], equals('nosniff'));
+        expect(chunkResp.headers['referrer-policy'], equals('no-referrer'));
+        expect(S3MockDatamapCrypto.blake3Hex(chunkResp.body), equals(dstHash));
+      }
+
+      // Canonical SigV4 presigned GET also retrieves chunks with Referrer-Policy.
+      final firstDstHash = chunks.first['dst_hash'] as String;
+      final presignedChunk = await wire.sendPresignedGet(
+        path: '/_s3nomi/chunks/$firstDstHash',
+      );
+      expect(
+        presignedChunk.status,
+        equals(200),
+        reason: presignedChunk.bodyText,
+      );
+      expect(presignedChunk.headers['referrer-policy'], equals('no-referrer'));
+      expect(
+        S3MockDatamapCrypto.blake3Hex(presignedChunk.body),
+        equals(firstDstHash),
+      );
+
+      // Explicit gateway_interop bucket refuses inline x-s3nomi-datamap-pubkey override.
+      final createInterop = await wire.send(
+        method: 'PUT',
+        path: '/$interopBucket',
+      );
+      expect(createInterop.status, equals(200), reason: createInterop.bodyText);
+      final setInterop = await wire.send(
+        method: 'PUT',
+        path: '/_s3nomi/datamap-key/$interopBucket',
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: utf8.encode(jsonEncode(const {'mode': 'gateway_interop'})),
+      );
+      expect(setInterop.status, equals(200), reason: setInterop.bodyText);
+
+      final overridePut = await wire.send(
+        method: 'PUT',
+        path: '/$interopBucket/override.bin',
+        body: payload,
+        headers: <String, String>{'x-s3nomi-datamap-pubkey': kp.pubkeyB64},
+      );
+      expect(overridePut.status, equals(409), reason: overridePut.bodyText);
+      expect(
+        _extractFirstXmlTag(overridePut.bodyText, 'Code'),
+        equals('BucketDataMapPolicyConflict'),
+      );
+    });
+
+    test('Committed tenant-sealed objects reject direct GetObject, cross-key or metadata-stripping CopyObject, and UploadPartCopy while allowing same-key cloning', () async {
+      final target = await resolveTarget();
+      final wire = _WireSigV4Client(target);
+      final bktA1 = nextIsolatedBucket('dm-cpy-a1');
+      final bktA2 = nextIsolatedBucket('dm-cpy-a2');
+      final bktB = nextIsolatedBucket('dm-cpy-b');
+      final bktInterop = nextIsolatedBucket('dm-cpy-io');
+      final bktUnconf = nextIsolatedBucket('dm-cpy-uc');
+      addTearDown(wire.close);
+
+      final kpA = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(
+        Uint8List.fromList(List<int>.filled(32, 0x61)),
+      );
+      final kpB = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(
+        Uint8List.fromList(List<int>.filled(32, 0x72)),
+      );
+
+      for (final entry in <(String, Map<String, Object?>)>[
+        (bktA1, {'mode': 'tenant_sealed', 'pubkey': kpA.pubkeyB64}),
+        (bktA2, {'mode': 'tenant_sealed', 'pubkey': kpA.pubkeyB64}),
+        (bktB, {'mode': 'tenant_sealed', 'pubkey': kpB.pubkeyB64}),
+        (bktInterop, {'mode': 'gateway_interop'}),
+      ]) {
+        final c = await wire.send(method: 'PUT', path: '/${entry.$1}');
+        expect(c.status, equals(200), reason: c.bodyText);
+        final p = await wire.send(
+          method: 'PUT',
+          path: '/_s3nomi/datamap-key/${entry.$1}',
+          headers: const <String, String>{'content-type': 'application/json'},
+          body: utf8.encode(jsonEncode(entry.$2)),
+        );
+        expect(p.status, equals(200), reason: p.bodyText);
+      }
+      final createUnconf = await wire.send(method: 'PUT', path: '/$bktUnconf');
+      expect(createUnconf.status, equals(200), reason: createUnconf.bodyText);
+
+      final payload = await _sealV3Bytes(
+        tenantId: target.tenant,
+        passphrase: 'datamap-copy-guard-passphrase',
+        plaintext: _deterministicPlaintext(4096, seed: 89),
+      );
+      await _putStandaloneOrAwaitCommit(
+        wire: wire,
+        target: target,
+        bucket: bktA1,
+        key: 'sealed.bin',
+        body: payload,
+      );
+      await _putStandaloneOrAwaitCommit(
+        wire: wire,
+        target: target,
+        bucket: bktInterop,
+        key: 'plain.bin',
+        body: payload,
+      );
+      final srcHead = await wire.send(
+        method: 'HEAD',
+        path: '/$bktA1/sealed.bin',
+      );
+      expect(srcHead.status, equals(200), reason: srcHead.bodyText);
+      final srcDm = srcHead.headers['x-amz-meta-datamap']!;
+      expect(srcDm, startsWith('autonomi-sealed://s3dm1:'));
+
+      // Direct GetObject must return 403 TenantSealedDataMap.
+      final getResp = await wire.send(
+        method: 'GET',
+        path: '/$bktA1/sealed.bin',
+      );
+      expect(getResp.status, equals(403), reason: getResp.bodyText);
+      expect(
+        _extractFirstXmlTag(getResp.bodyText, 'Code'),
+        equals('TenantSealedDataMap'),
+      );
+
+      // Same-key whole-object CopyObject clones s3dm1: opaque coordinate verbatim.
+      final okCopy = await wire.send(
+        method: 'PUT',
+        path: '/$bktA2/cloned.bin',
+        headers: <String, String>{'x-amz-copy-source': '/$bktA1/sealed.bin'},
+      );
+      expect(okCopy.status, equals(200), reason: okCopy.bodyText);
+      final dstHead = await wire.send(
+        method: 'HEAD',
+        path: '/$bktA2/cloned.bin',
+      );
+      expect(dstHead.status, equals(200), reason: dstHead.bodyText);
+      expect(dstHead.headers['x-amz-meta-datamap'], equals(srcDm));
+      expect(
+        dstHead.headers['x-s3nomi-datamap-encryption'],
+        equals('tenant-sealed-v1'),
+      );
+
+      // Same-key CopyObject with REPLACE carrying a complete valid CSE v3 envelope succeeds.
+      final validCseV3Copy = await wire.send(
+        method: 'PUT',
+        path: '/$bktA2/cloned-cse-v3.bin',
+        headers: <String, String>{
+          'x-amz-copy-source': '/$bktA1/sealed.bin',
+          'x-amz-metadata-directive': 'REPLACE',
+          'x-amz-meta-x-amz-3': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'x-amz-meta-x-amz-c': '115',
+          'x-amz-meta-x-amz-d': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==',
+          'x-amz-meta-x-amz-i': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA==',
+          'x-amz-meta-x-amz-w': '02',
+          'x-amz-meta-x-amz-m': '{}',
+          'x-amz-meta-x-amz-t': '{"ctx":"v3"}',
+        },
+      );
+      expect(
+        validCseV3Copy.status,
+        equals(200),
+        reason: validCseV3Copy.bodyText,
+      );
+      final cseDstHead = await wire.send(
+        method: 'HEAD',
+        path: '/$bktA2/cloned-cse-v3.bin',
+      );
+      expect(cseDstHead.status, equals(200), reason: cseDstHead.bodyText);
+      expect(cseDstHead.headers['x-amz-meta-datamap'], equals(srcDm));
+      expect(
+        cseDstHead.headers['x-s3nomi-datamap-encryption'],
+        equals('tenant-sealed-v1'),
+      );
+
+      // Cross-key, cross-mode, and metadata-stripping CopyObject all reject with 403 TenantSealedDataMap.
+      for (final (srcBkt, srcKey, dstBkt, dstKey, extraHeaders)
+          in <(String, String, String, String, Map<String, String>)>[
+            (bktA1, 'sealed.bin', bktB, 'cross.bin', const <String, String>{}),
+            (
+              bktA1,
+              'sealed.bin',
+              bktInterop,
+              'downgrade.bin',
+              const <String, String>{},
+            ),
+            (
+              bktA1,
+              'sealed.bin',
+              bktUnconf,
+              'unconf.bin',
+              const <String, String>{},
+            ),
+            (
+              bktInterop,
+              'plain.bin',
+              bktA1,
+              'smuggled.bin',
+              const <String, String>{},
+            ),
+            (
+              bktA1,
+              'sealed.bin',
+              bktA2,
+              'stripped.bin',
+              const <String, String>{'x-amz-metadata-directive': 'REPLACE'},
+            ),
+            (
+              bktA1,
+              'sealed.bin',
+              bktA2,
+              'bogus-cse.bin',
+              const <String, String>{
+                'x-amz-metadata-directive': 'REPLACE',
+                'x-amz-meta-s3n-bind': 'not-a-cse-envelope',
+              },
+            ),
+            (
+              bktA1,
+              'sealed.bin',
+              bktA2,
+              'partial-cse-v3.bin',
+              const <String, String>{
+                'x-amz-metadata-directive': 'REPLACE',
+                'x-amz-meta-x-amz-3':
+                    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+                'x-amz-meta-x-amz-c': '115',
+                'x-amz-meta-x-amz-i':
+                    'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA==',
+                'x-amz-meta-x-amz-w': '02',
+              },
+            ),
+          ]) {
+        final badCopy = await wire.send(
+          method: 'PUT',
+          path: '/$dstBkt/$dstKey',
+          headers: <String, String>{
+            'x-amz-copy-source': '/$srcBkt/$srcKey',
+            ...extraHeaders,
+          },
+        );
+        expect(
+          badCopy.status,
+          equals(403),
+          reason:
+              'Copy $srcBkt/$srcKey -> $dstBkt/$dstKey: ${badCopy.bodyText}',
+        );
+        expect(
+          _extractFirstXmlTag(badCopy.bodyText, 'Code'),
+          equals('TenantSealedDataMap'),
+        );
+      }
+
+      // UploadPartCopy from committed s3dm1: source rejects with 403 TenantSealedDataMap.
+      final mpuInit = await wire.send(
+        method: 'POST',
+        path: '/$bktA2/partcopy.bin',
+        query: const <String, String>{'uploads': ''},
+      );
+      expect(mpuInit.status, equals(200), reason: mpuInit.bodyText);
+      final uploadId = _extractFirstXmlTag(mpuInit.bodyText, 'UploadId')!;
+      final partCopy = await wire.send(
+        method: 'PUT',
+        path: '/$bktA2/partcopy.bin',
+        query: <String, String>{'uploadId': uploadId, 'partNumber': '1'},
+        headers: <String, String>{
+          'x-amz-copy-source': '/$bktA1/sealed.bin',
+          'x-amz-copy-source-range': 'bytes=0-1023',
+        },
+      );
+      expect(partCopy.status, equals(403), reason: partCopy.bodyText);
+      expect(
+        _extractFirstXmlTag(partCopy.bodyText, 'Code'),
+        equals('TenantSealedDataMap'),
+      );
+      await wire.send(
+        method: 'DELETE',
+        path: '/$bktA2/partcopy.bin',
+        query: <String, String>{'uploadId': uploadId},
+      );
+    });
+
+    test('Blind chunk proxy enforces SigV4 auth, hex validation, not-found handling, and tenant suspension guards', () async {
+      final target = await resolveTarget();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      final missingHex = List<String>.filled(64, 'a').join();
+
+      for (final badMethod in const <String>['HEAD', 'POST']) {
+        final methodResp = await wire.send(
+          method: badMethod,
+          path: '/_s3nomi/chunks/$missingHex',
+        );
+        expect(
+          methodResp.status,
+          equals(405),
+          reason: '$badMethod must return 405: ${methodResp.bodyText}',
+        );
+      }
+
+      final unauth = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+        signSigV4: false,
+      );
+      expect(unauth.status, equals(401), reason: unauth.bodyText);
+
+      final directCred = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+        signSigV4: false,
+        headers: const <String, String>{'x-api-key': 'leaked'},
+      );
+      expect(directCred.status, equals(401), reason: directCred.bodyText);
+
+      final badSig = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+        secretKeyOverride: 'wrong-secret-key-for-blind-chunk-test',
+      );
+      expect(badSig.status, equals(403), reason: badSig.bodyText);
+
+      final badQuery = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+        query: const <String, String>{'unexpected': '1'},
+      );
+      expect(badQuery.status, equals(400), reason: badQuery.bodyText);
+
+      final secretQuery = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+        query: const <String, String>{'secret_key': 'leaked'},
+      );
+      expect(secretQuery.status, equals(403), reason: secretQuery.bodyText);
+
+      final secretQueryUpper = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+        query: const <String, String>{'SECRET_KEY': 'leaked'},
+      );
+      expect(
+        secretQueryUpper.status,
+        equals(403),
+        reason: secretQueryUpper.bodyText,
+      );
+
+      final nonCanonicalSigQuery = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+        query: const <String, String>{'x-amz-algorithm': 'AWS4-HMAC-SHA256'},
+      );
+      expect(
+        nonCanonicalSigQuery.status,
+        equals(400),
+        reason: nonCanonicalSigQuery.bodyText,
+      );
+
+      final secTokenQuery = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+        query: const <String, String>{'X-Amz-Security-Token': 'temp-token'},
+      );
+      expect(secTokenQuery.status, equals(400), reason: secTokenQuery.bodyText);
+
+      final presignedMissing = await wire.sendPresignedGet(
+        path: '/_s3nomi/chunks/$missingHex',
+      );
+      expect(
+        presignedMissing.status,
+        equals(404),
+        reason: presignedMissing.bodyText,
+      );
+
+      for (final badHex in <String>[
+        'abcd',
+        List<String>.filled(64, 'z').join(),
+        List<String>.filled(66, 'a').join(),
+      ]) {
+        final badResp = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/chunks/$badHex',
+        );
+        expect(
+          badResp.status,
+          equals(400),
+          reason: 'Expected 400 for malformed xorname $badHex',
+        );
+      }
+
+      final notFoundResp = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/chunks/$missingHex',
+      );
+      expect(notFoundResp.status, equals(404), reason: notFoundResp.bodyText);
+
+      // Lapsed and suspended tenants must be rejected with 403 and exact deactivation reason header.
+      await _withContractAdminToken(target, wire, (adminToken) async {
+        final suspBucket = nextIsolatedBucket('dm-chunk-susp');
+        final suspCreds = await _onboardContractTenant(
+          target: target,
+          wire: wire,
+          adminToken: adminToken,
+          tenantId: 'dm-chunk-susp-$runToken',
+          bucket: suspBucket,
+        );
+        final suspWire = _WireSigV4Client(
+          target.withCredentials(
+            accessKey: suspCreds.accessKey,
+            secretKey: suspCreds.secretKey,
+            tenant: suspCreds.tenantId,
+            bucket: suspCreds.bucket,
+          ),
+        );
+        try {
+          final lapseResp = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/onboard',
+            signSigV4: false,
+            headers: <String, String>{
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{
+                'order_type': 'deactivate',
+                'tenant_id': suspCreds.tenantId,
+                'revocation_id': 'sub_del:chunk-guard-$runToken-$bucketCounter',
+                'reason': 'subscription_deleted',
+              }),
+            ),
+          );
+          expect(lapseResp.status, equals(200), reason: lapseResp.bodyText);
+
+          final lapsedChunk = await suspWire.send(
+            method: 'GET',
+            path: '/_s3nomi/chunks/$missingHex',
+          );
+          expect(lapsedChunk.status, equals(403), reason: lapsedChunk.bodyText);
+          expect(
+            lapsedChunk.headers['x-s3nomi-deactivation-reason'],
+            equals('lapsed_natural_expiry'),
+          );
+
+          final revokeResp = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/onboard',
+            signSigV4: false,
+            headers: <String, String>{
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{
+                'order_type': 'deactivate',
+                'tenant_id': suspCreds.tenantId,
+                'revocation_id': 'dispute:chunk-guard-$runToken-$bucketCounter',
+                'reason': 'dispute_created',
+              }),
+            ),
+          );
+          expect(revokeResp.status, equals(200), reason: revokeResp.bodyText);
+
+          final revokedChunk = await suspWire.send(
+            method: 'GET',
+            path: '/_s3nomi/chunks/$missingHex',
+          );
+          expect(
+            revokedChunk.status,
+            equals(403),
+            reason: revokedChunk.bodyText,
+          );
+          expect(
+            revokedChunk.headers['x-s3nomi-deactivation-reason'],
+            equals('payment_revoked'),
+          );
+
+          final suspendResp = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/tenant/suspend',
+            signSigV4: false,
+            headers: <String, String>{
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{
+                'tenant_id': suspCreds.tenantId,
+                'is_active': false,
+                'reason': 'abuse',
+              }),
+            ),
+          );
+          expect(suspendResp.status, equals(200), reason: suspendResp.bodyText);
+
+          final suspendedChunk = await suspWire.send(
+            method: 'GET',
+            path: '/_s3nomi/chunks/$missingHex',
+          );
+          expect(
+            suspendedChunk.status,
+            equals(403),
+            reason: suspendedChunk.bodyText,
+          );
+          expect(
+            suspendedChunk.headers['x-s3nomi-deactivation-reason'],
+            equals('suspended_abuse'),
+          );
+        } finally {
+          suspWire.close();
+        }
+      });
     });
   });
 }

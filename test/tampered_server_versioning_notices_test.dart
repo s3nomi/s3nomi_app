@@ -188,10 +188,29 @@ void main() {
     return session;
   }
 
-  group('38.1.3 Privacy Proxy Read Toggle, Persistence, and WCAG AAA Badge', () {
-    test('AppPersistenceService persists and restores privacyProxyRead (default false -> true -> false)', () async {
+  group('Privacy Proxy Read Toggle, Persistence, and WCAG AAA Badge', () {
+    test('AppPersistenceService persists and restores privacyProxyRead across web and native defaults', () async {
+      final webPrefs = InMemoryPreferencesBackend();
+      final webService = AppPersistenceService(
+        prefs: webPrefs,
+        forceWebMode: true,
+      );
+      final webSession = S3NomiSession(config: mockServer.config());
+      addTearDown(() {
+        if (!webSession.isDisposed) {
+          webSession.setPrivacyProxyRead(enabled: false);
+        }
+        webSession.dispose();
+      });
+      final webDefaultSnap = await webService.restorePreferencesIntoSession(
+        webSession,
+      );
+      expect(webDefaultSnap.privacyProxyRead, isTrue);
+      expect(webSession.privacyProxyRead(), isTrue);
+      webSession.setPrivacyProxyRead(enabled: false);
+
       final prefs = InMemoryPreferencesBackend();
-      final service = AppPersistenceService(prefs: prefs, forceWebMode: true);
+      final service = AppPersistenceService(prefs: prefs, forceWebMode: false);
 
       final session1 = S3NomiSession(config: mockServer.config());
       addTearDown(() {

@@ -2035,6 +2035,229 @@ void main() {
       expect(tenantAUploadPart.status, equals(200));
     });
 
+    test('UploadPartCopy rejects unknown, aborted, cross-tenant uploads and invalid or out-of-bounds byte ranges', () async {
+      final baseMs = DateTime.utc(2026, 12, 26, 7, 0, 0).millisecondsSinceEpoch;
+      final baseTime = DateTime.fromMillisecondsSinceEpoch(baseMs, isUtc: true);
+      final server = await S3MockHttpServer.bind(
+        engine: S3MockEngine(
+          initialPersistentBuckets: const <String>{'src-bkt', 'other-bkt'},
+          verifySigV4: true,
+          enforceZeroKnowledgeInspection: false,
+        )..mockNowMsOverride = baseMs,
+      );
+      final host = '${server.address.address}:${server.port}';
+      final client = HttpClient();
+      var invCounter = 0;
+      String nextInv() => 'inv-upc-${++invCounter}';
+      try {
+        // Seed a 4-byte source object and an empty 0-byte source object for tenant-a (ak1).
+        Future<HttpClientResponse> putObj(String key, List<int> body) async {
+          final req = await client.openUrl(
+            'PUT',
+            Uri.parse('${server.endpoint}/src-bkt/$key'),
+          );
+          final hdrs = buildSignedHeaders(
+            method: 'PUT',
+            host: host,
+            rawPath: '/src-bkt/$key',
+            body: body,
+            accessKey: 'ak1',
+            secretKey: 'sk1',
+            timestampUtc: baseTime,
+            extraHeaders: <String, String>{'amz-sdk-invocation-id': nextInv()},
+          );
+          hdrs.forEach(req.headers.set);
+          req.add(body);
+          final resp = await req.close();
+          await resp.drain<void>();
+          return resp;
+        }
+
+        expect((await putObj('four.bin', [1, 2, 3, 4])).statusCode, 200);
+        expect((await putObj('empty.bin', const <int>[])).statusCode, 200);
+
+        // Seed Tenant B's bucket ownership via ak2.
+        final seedB = await sendHttp(
+          client,
+          endpoint: server.endpoint,
+          method: 'PUT',
+          pathAndQuery: '/other-bkt/seed.bin',
+          body: const <int>[9],
+          headers: buildSignedHeaders(
+            method: 'PUT',
+            host: host,
+            rawPath: '/other-bkt/seed.bin',
+            body: const <int>[9],
+            accessKey: 'ak2',
+            secretKey: 'sk2',
+            timestampUtc: baseTime,
+            extraHeaders: <String, String>{'amz-sdk-invocation-id': nextInv()},
+          ),
+        );
+        expect(seedB.status, equals(200));
+
+        // Helper to send SigV4-signed UploadPartCopy with optional tenant & range.
+        Future<(int, String)> sendPartCopy({
+          required String uploadId,
+          required String sourceKey,
+          String? range,
+          String tenant = 'tenant-a',
+          String bucket = 'src-bkt',
+          String key = 'dst.bin',
+        }) async {
+          final rawQuery = 'partNumber=1&uploadId=$uploadId';
+          final ak = tenant == 'tenant-b' ? 'ak2' : 'ak1';
+          final sk = tenant == 'tenant-b' ? 'sk2' : 'sk1';
+          final extra = <String, String>{
+            'x-amz-copy-source': '/src-bkt/$sourceKey',
+            'amz-sdk-invocation-id': nextInv(),
+            'x-amz-copy-source-range': ?range,
+          };
+          final resp = await sendHttp(
+            client,
+            endpoint: server.endpoint,
+            method: 'PUT',
+            pathAndQuery: '/$bucket/$key?$rawQuery',
+            headers: buildSignedHeaders(
+              method: 'PUT',
+              host: host,
+              rawPath: '/$bucket/$key',
+              rawQuery: rawQuery,
+              body: const <int>[],
+              accessKey: ak,
+              secretKey: sk,
+              timestampUtc: baseTime,
+              extraHeaders: extra,
+            ),
+          );
+          return (resp.status, resp.body);
+        }
+
+        // Initiate upload for tenant-a and another upload to abort.
+        Future<String> initUpload(String key) async {
+          final resp = await sendHttp(
+            client,
+            endpoint: server.endpoint,
+            method: 'POST',
+            pathAndQuery: '/src-bkt/$key?uploads=',
+            headers: buildSignedHeaders(
+              method: 'POST',
+              host: host,
+              rawPath: '/src-bkt/$key',
+              rawQuery: 'uploads=',
+              body: const <int>[],
+              accessKey: 'ak1',
+              secretKey: 'sk1',
+              timestampUtc: baseTime,
+              extraHeaders: <String, String>{
+                'amz-sdk-invocation-id': nextInv(),
+              },
+            ),
+          );
+          expect(resp.status, equals(200), reason: resp.body);
+          return RegExp(r'<UploadId>([^<]+)</UploadId>')
+              .firstMatch(resp.body)!
+              .group(1)!;
+        }
+
+        final activeUploadId = await initUpload('dst.bin');
+        final abortedUploadId = await initUpload('aborted.bin');
+        final abortResp = await sendHttp(
+          client,
+          endpoint: server.endpoint,
+          method: 'DELETE',
+          pathAndQuery: '/src-bkt/aborted.bin?uploadId=$abortedUploadId',
+          headers: buildSignedHeaders(
+            method: 'DELETE',
+            host: host,
+            rawPath: '/src-bkt/aborted.bin',
+            rawQuery: 'uploadId=$abortedUploadId',
+            body: const <int>[],
+            accessKey: 'ak1',
+            secretKey: 'sk1',
+            timestampUtc: baseTime,
+            extraHeaders: <String, String>{'amz-sdk-invocation-id': nextInv()},
+          ),
+        );
+        expect(abortResp.status, equals(204));
+
+        // Unknown and aborted uploadId return 404 NoSuchUpload.
+        final (unknownStatus, unknownBody) = await sendPartCopy(
+          uploadId: 'nonexistent-upload',
+          sourceKey: 'four.bin',
+        );
+        expect(unknownStatus, equals(404), reason: unknownBody);
+        expect(unknownBody, contains('<Code>NoSuchUpload</Code>'));
+
+        final (abortedStatus, abortedBody) = await sendPartCopy(
+          uploadId: abortedUploadId,
+          sourceKey: 'four.bin',
+          key: 'aborted.bin',
+        );
+        expect(abortedStatus, equals(404), reason: abortedBody);
+        expect(abortedBody, contains('<Code>NoSuchUpload</Code>'));
+
+        // Cross-tenant UploadPartCopy against Tenant A's bucket returns 403 AccessDenied.
+        final (crossStatus, crossBody) = await sendPartCopy(
+          uploadId: activeUploadId,
+          sourceKey: 'four.bin',
+          tenant: 'tenant-b',
+          bucket: 'src-bkt',
+        );
+        expect(crossStatus, equals(403), reason: crossBody);
+        expect(crossBody, contains('<Code>AccessDenied</Code>'));
+
+        // Cross-tenant probe against Tenant B's own bucket returns 404 NoSuchUpload (anti-oracle).
+        final (probeStatus, probeBody) = await sendPartCopy(
+          uploadId: activeUploadId,
+          sourceKey: 'four.bin',
+          tenant: 'tenant-b',
+          bucket: 'other-bkt',
+        );
+        expect(probeStatus, equals(404), reason: probeBody);
+        expect(probeBody, contains('<Code>NoSuchUpload</Code>'));
+
+        // Empty source and invalid/out-of-bounds ranges return 400 InvalidArgument without crashing.
+        for (final (srcKey, badRange) in <(String, String)>[
+          ('empty.bin', 'bytes=0-0'),
+          ('four.bin', 'bytes=3-1'),
+          ('four.bin', 'bytes=-1-2'),
+          ('four.bin', 'bytes=0-4'),
+          ('four.bin', 'bytes=10-12'),
+          ('four.bin', 'items=0-1'),
+          ('four.bin', 'bytes=abc-def'),
+          ('four.bin', 'bytes=0-1-2'),
+        ]) {
+          final (status, body) = await sendPartCopy(
+            uploadId: activeUploadId,
+            sourceKey: srcKey,
+            range: badRange,
+          );
+          expect(
+            status,
+            equals(400),
+            reason: 'Range $badRange on $srcKey: $body',
+          );
+          expect(body, contains('<Code>InvalidArgument</Code>'));
+        }
+
+        // Valid byte range succeeds and copies the exact slice.
+        final (okStatus, okBody) = await sendPartCopy(
+          uploadId: activeUploadId,
+          sourceKey: 'four.bin',
+          range: 'bytes=1-2',
+        );
+        expect(okStatus, equals(200), reason: okBody);
+        expect(
+          server.engine.multipartUploads[activeUploadId]![1],
+          equals(Uint8List.fromList(const <int>[2, 3])),
+        );
+      } finally {
+        client.close(force: true);
+        await server.close();
+      }
+    });
+
     test('rejects plaintext magic and ASCII prose injected in the trailing 60 KiB remainder beyond the last full 64 KiB window on PutObject and UploadPart', () async {
       final engine = S3MockEngine(
         initialPersistentBuckets: const <String>{'tail-scan-bkt'},
@@ -3277,6 +3500,291 @@ void main() {
         } finally {
           await s2.close();
         }
+      }
+    });
+
+    test('Pure-Dart hybrid-PQ tenant DataMap keypair derivation and s3dm1 codec match golden server KAT vector', () {
+      const katFp = 'a12fdd1e6443c4e0a712182f012227b2';
+      const katPkHead = 'ed2bdd6b286c847139b2ae737a5544c9';
+      const katPkTail = '7e2fa02906bfd531b58798286848f3ae';
+      const katPkBlake3 =
+          'a12fdd1e6443c4e0a712182f012227b2164783fc6c7e335e06a4ff42767033df';
+      const katS3dm1 =
+          's3dm1:Nj-PrFuj8eRNb6L2JowDgVxtgx99VUfaTV8D6zBfanYCJUA_6-PjAEp63ELgYdb-KDtgiQqEhdu6TNGdkZ_mcrYR1JJWRxmT9_5xcMkG5HPIKJxiDFwDUHHPMFRc5SQMIq-xh9WsfHR0GwOl9OdfJPwbHLEe3aSUSACeOVwELlp--smGzdxjvJQH96iAh2ko_jpnqYAMaDHXtKv4oewx2PB-1M4qpUQwuA7oBmjw8WRbVp9VzuQ8_LmbQsquu_SfWaa3h_eVENqS00W5lJA0rtnGi33K1elLGo4g5Ex1HIUwmKkAB9btVUQ1O3fOrxK6k1_szXxa3jbl0PadWAPBV8ZmIkYS_G7Azcsh3RgvAfF_hCWi59orzBm_QaHB4bm6uRc-hG8iFtUD5VqsQOhCwvIrBoXNbu3Mh6LXgwjus2nrJd_iHAgolzPH0RM82ufrs0cvDMF8kxrG0cKxSb73KjphLdyRXvyH5HvRh2ihNXQ8fk2RPlKH1WRl4D-kQdI6Qeq6Fs2NrokDyI5ZQgHXhQGdcyWw1HS9G4x5WPZDeFnMf96dcTm9SO2ObsWkUWjAjk6Hd5QM-0iEQoWy_RURNAUxpD4T1fVNxZsLWmjxhXwpixYlDbAhV-oh2V8_VpcS-xQWspE0cwb3PBOPpGClZZE-yM0VBqfxp4594U-f7UxBDWkT_WjtDJ-t5jA_C5StNGwdZtBm5zx3ZN5HFLR_rxbcWWBIL9s6ob2c1SzZvBg7A_dLYJoEz-e0qJ3eRHDVRadAMPXM7WqKXVRzD_6LgXfT56URgP554N0TRxN7iv58r22JbKdjxD3obMpRjuJlAmqD7aaML9RJOoXg6c1WHXgM2aEg_ZdCQdY-l1ui623pWtpulVIWHiqWHFSIc0aK8zilHO0y8zA8Uf31y3XLDkz6nbkRfYRXpE5gGZMrNP9DUYj9UcSs8fVqRWOD44DOZ202ZXmC5R_sE0mwLtFS-hO3xqn9zwWgGAg0VhRE5oYrADauNedw0uUw8eZy2-kqgZkSpiaUtubZQIKe2qvBwy6CpmlIF2Rb_RuPCF7xXvvP6bshJuzkcxtOWOgbddfK7mkQEibdd5WkTmg0bQV8lTcb9Q2pdou04UBVjzfdC_GdYU_DYdtu1LV_EFdHqM-GBV43lMyuDZSSw30ThI4o-TbBAThjCh9P8cd84OUClyXyyYAUkXvkXySsu7WsnIIyUp0rc8xecf6mLu83Mv0OK4_4zxPmtZTNu59kxuTgKhnuIP8Q8IRxqwefh_a7KsKJcDfoOUZOI-wo4PXLdXmv0gpSeiqKk5he93Q9yiko33yjkTwTTxT6qMywsV8EIYwiI0ZugSF4Q1G2ntu39lB1Ci5DFbgUWJXmCZ6TuBBuJlHMoEcFyCSScPu6L5CKCI8TjgDACcC4bAdJPpGi5oz1XEn3jqTC-EBHWZm2GbsNYiE1U-F7oOzqKTMhvPsJTrNRJziiNuCxCjlJj-kc10ni6fopuUCfQaXCH72N8woLMs_wscC05GNgHLVxhS73BqohtFed0k1NBzsxW8nxrp8g8DQHfwvZ2Nj_MhNGMrOfrx3wzrNgNQh9h-w0vdMlHIzj0hr5spzQzCsye9ZI5ovclyJTwTPiT2PvnXQyf-NAHRTgMprSY4w8d6EJTTPfMAPYoZJWELUNVfqj5CnAwf3AXivxXGVS5t2nkBt-OUamEoSBaokPGxOB3gK8eUln7wi6oh7O3Ugf0hAcwR4z_855y8dp58eRfuLTMU5qn1ZEyKOM1kidWSsmXfTFsCfRSC5vrEglfDcha58WdlgcQZlBqYnhq4hOR6fLiHq4zKqEu4AxsvKp36f4iwxMdK3e7zQ3OmVNSJNN0ffN1nwPNpmIRiMIpVosBqDcD9TZAxMkX7u9RtGQ1kiPaq9Qmq3hcM2mOsWw-gI7shAygnhs7PQY9VWEBOCGXa1QpCSsViXbqFDh612rwXGSA0PL-sseW9u2f9Kom3x0qDjWrWvAbyF5GLlrZJGNmDC1txv1vN4iRw-GP5WRhc-f3ixOii6zHxvNFt_2bdzxsNRwqnHR2u5qaueQPKi4iVKcfbez3d6ftG36bqYxja62_w0E75DEq-6S4oIzq2t17mTMDsSdPfAO0QT50uKqyu1OtwS3DxG4qofblc9lWgCEJZenxZCNwRfp_Km_l3E9fmIMB1wJA1xI5rHc57IfSSw72gXQ_rIbVgR0uhDf_BL94-rFV8x5YhrFgss87wxArdOcv5c-LbCAWmYkYQ7mMd3sXhMjqU7wYC0RlHK1hxdhWWodUlM';
+
+      final masterKey = Uint8List.fromList(List<int>.filled(32, 0x33));
+      final kp = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(masterKey);
+
+      expect(kp.fingerprintHex, equals(katFp));
+      expect(
+        S3MockDatamapCrypto.bytesToHex(kp.pubkey.sublist(0, 16)),
+        equals(katPkHead),
+      );
+      expect(
+        S3MockDatamapCrypto.bytesToHex(
+          kp.pubkey.sublist(kp.pubkey.length - 16),
+        ),
+        equals(katPkTail),
+      );
+      expect(S3MockDatamapCrypto.blake3Hex(kp.pubkey), equals(katPkBlake3));
+      expect(S3MockDatamapCrypto.isValidSealedDatamapRaw(katS3dm1), isTrue);
+
+      final openedKat = S3MockDatamapCrypto.openTenantSealedDatamapV1(
+        masterKey,
+        katS3dm1,
+      );
+      expect(openedKat, isNotNull);
+      final openedUri = S3MockDatamapCrypto.openTenantSealedDatamapV1(
+        masterKey,
+        'autonomi-sealed://$katS3dm1',
+      );
+      expect(openedUri, equals(openedKat));
+      final katJson = jsonDecode(openedKat!) as Map<String, dynamic>;
+      expect(
+        (katJson['chunk_identifiers'] as List).length,
+        greaterThanOrEqualTo(3),
+      );
+
+      // Round-trip freshly sealed payload.
+      final freshSealed = S3MockDatamapCrypto.sealTenantDatamapV1(
+        kp.pubkey,
+        openedKat,
+      );
+      expect(freshSealed, startsWith('s3dm1:'));
+      expect(
+        S3MockDatamapCrypto.openTenantSealedDatamapV1(masterKey, freshSealed),
+        equals(openedKat),
+      );
+
+      // Negative rejections: wrong key, tampered ciphertext, low-order X25519,
+      // ML-KEM-768 coeff >= 3329, padded base64url, and oversized JSON.
+      final wrongKey = Uint8List.fromList(List<int>.filled(32, 0x44));
+      expect(
+        S3MockDatamapCrypto.openTenantSealedDatamapV1(wrongKey, freshSealed),
+        isNull,
+      );
+      final tamperedBytes = S3MockDatamapCrypto.decodeBase64UrlNoPad(
+        freshSealed.substring('s3dm1:'.length),
+      )!;
+      tamperedBytes[tamperedBytes.length - 1] ^= 0x01;
+      expect(
+        S3MockDatamapCrypto.openTenantSealedDatamapV1(
+          masterKey,
+          's3dm1:${S3MockDatamapCrypto.encodeBase64UrlNoPad(tamperedBytes)}',
+        ),
+        isNull,
+      );
+      final lowOrderPk = Uint8List.fromList(kp.pubkey)..fillRange(0, 32, 0);
+      expect(
+        S3MockDatamapCrypto.validateTenantDatamapPubkey(lowOrderPk),
+        isFalse,
+      );
+      final badEkPk = Uint8List.fromList(kp.pubkey)
+        ..[32] = 0xFF
+        ..[33] = 0x0F;
+      expect(S3MockDatamapCrypto.validateTenantDatamapPubkey(badEkPk), isFalse);
+      expect(
+        S3MockDatamapCrypto.decodeAndValidatePubkeyB64('${kp.pubkeyB64}='),
+        isNull,
+      );
+      expect(
+        () => S3MockDatamapCrypto.sealTenantDatamapV1(
+          kp.pubkey,
+          '"${'x' * (S3MockDatamapCrypto.maxJsonBytes + 1)}"',
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('S3MockEngine meters 1x blind-chunk egress, charges zero on sealed GetObject and corrupt chunks, rejects duplicate pubkey headers, and clears state on reset', () async {
+      final server = await S3MockHttpServer.bind(
+        engine: S3MockEngine(
+          initialPersistentBuckets: const <String>{'seal-meter-bkt'},
+          verifySigV4: false,
+          enforceZeroKnowledgeInspection: false,
+        ),
+      );
+      final client = HttpClient();
+      try {
+        final kp = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(
+          Uint8List.fromList(List<int>.filled(32, 0x22)),
+        );
+
+        // Duplicate x-s3nomi-datamap-pubkey header rejected with 400 and leaves no policy.
+        final dupReq = await client.putUrl(
+          Uri.parse('${server.endpoint}/seal-meter-bkt/dup.bin'),
+        );
+        dupReq.headers.add('x-s3nomi-datamap-pubkey', kp.pubkeyB64);
+        dupReq.headers.add('x-s3nomi-datamap-pubkey', kp.pubkeyB64);
+        dupReq.add(const <int>[1, 2, 3, 4]);
+        final dupResp = await dupReq.close();
+        await dupResp.drain<void>();
+        expect(dupResp.statusCode, equals(400));
+        expect(server.engine.bucketDatamapPolicies['seal-meter-bkt'], isNull);
+
+        // PutObject with valid inline pubkey and sync=true commits sealed s3dm1: + real chunks.
+        final putReq = await client.putUrl(
+          Uri.parse('${server.endpoint}/seal-meter-bkt/obj.bin'),
+        );
+        putReq.headers.set('x-s3nomi-datamap-pubkey', kp.pubkeyB64);
+        putReq.headers.set('x-s3nomi-sync', 'true');
+        putReq.headers.set('x-s3nomi-standalone', 'true');
+        putReq.add(Uint8List(4096));
+        final putResp = await putReq.close();
+        await putResp.drain<void>();
+        expect(putResp.statusCode, equals(200));
+
+        // Direct GetObject returns 403 TenantSealedDataMap with 0 object egress bytes.
+        final getReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/seal-meter-bkt/obj.bin'),
+        );
+        final getResp = await getReq.close();
+        await getResp.drain<void>();
+        expect(getResp.statusCode, equals(403));
+        expect(
+          server.engine.objectEgressBytesByTenant['test-tenant'] ?? 0,
+          equals(0),
+        );
+
+        // Valid chunk fetch charges 1x egress (against the 10x annual allowance).
+        expect(
+          server.engine.chunksByXornameHex.length,
+          greaterThanOrEqualTo(3),
+        );
+        final firstEntry = server.engine.chunksByXornameHex.entries.first;
+        final chunkReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/chunks/${firstEntry.key}'),
+        );
+        final chunkResp = await chunkReq.close();
+        await chunkResp.drain<void>();
+        expect(chunkResp.statusCode, equals(200));
+        expect(
+          chunkResp.headers.value('referrer-policy'),
+          equals('no-referrer'),
+        );
+        expect(
+          server.engine.chunkRawBytesByTenant['test-tenant'],
+          equals(firstEntry.value.length),
+        );
+        expect(
+          server.engine.chunkEgressBytesByTenant['test-tenant'],
+          equals(firstEntry.value.length),
+        );
+
+        // Corrupt chunk returns 502 ChunkIntegrityError with 0 extra egress.
+        final corruptHex = List<String>.filled(64, 'c').join();
+        server.engine.chunksByXornameHex[corruptHex] = Uint8List.fromList(
+          const <int>[9, 8, 7, 6],
+        );
+        final corruptReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/chunks/$corruptHex'),
+        );
+        final corruptResp = await corruptReq.close();
+        await corruptResp.drain<void>();
+        expect(corruptResp.statusCode, equals(502));
+        expect(
+          server.engine.chunkEgressBytesByTenant['test-tenant'],
+          equals(firstEntry.value.length),
+        );
+
+        // reset() clears policies, stored chunks, and all egress counters.
+        server.engine.reset();
+        expect(server.engine.bucketDatamapPolicies, isEmpty);
+        expect(server.engine.chunksByXornameHex, isEmpty);
+        expect(server.engine.chunkRawBytesByTenant, isEmpty);
+        expect(server.engine.chunkEgressBytesByTenant, isEmpty);
+        expect(server.engine.objectEgressBytesByTenant, isEmpty);
+      } finally {
+        client.close(force: true);
+        await server.close();
+      }
+    });
+
+    test('CopyObject REPLACE deduplicates identical CSE headers and rejects conflicting duplicate CSE headers', () async {
+      final server = await S3MockHttpServer.bind(
+        engine: S3MockEngine(
+          initialPersistentBuckets: const <String>{'cse-dup-bkt'},
+          verifySigV4: false,
+          enforceZeroKnowledgeInspection: false,
+        ),
+      );
+      final client = HttpClient();
+      try {
+        final kp = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(
+          Uint8List.fromList(List<int>.filled(32, 0x24)),
+        );
+        final putReq = await client.openUrl(
+          'PUT',
+          Uri.parse('${server.endpoint}/cse-dup-bkt/src.bin'),
+        );
+        putReq.headers.set('x-s3nomi-datamap-pubkey', kp.pubkeyB64);
+        putReq.headers.set('x-s3nomi-sync', 'true');
+        putReq.headers.set('x-s3nomi-standalone', 'true');
+        putReq.add(List<int>.filled(64, 0x5A));
+        final putResp = await putReq.close();
+        await putResp.drain<void>();
+        expect(putResp.statusCode, equals(200));
+
+        // Identical trimmed duplicate CSE v3 headers succeed and store deduplicated values.
+        final okReq = await client.openUrl(
+          'PUT',
+          Uri.parse('${server.endpoint}/cse-dup-bkt/dup-ok.bin'),
+        );
+        okReq.headers.set('x-amz-copy-source', '/cse-dup-bkt/src.bin');
+        okReq.headers.set('x-amz-metadata-directive', 'REPLACE');
+        okReq.headers.add(
+          'x-amz-meta-x-amz-3',
+          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        );
+        okReq.headers.add('x-amz-meta-x-amz-c', '115');
+        okReq.headers.add('x-amz-meta-x-amz-c', ' 115 ');
+        okReq.headers.add(
+          'x-amz-meta-x-amz-d',
+          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==',
+        );
+        okReq.headers.add(
+          'x-amz-meta-x-amz-i',
+          'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA==',
+        );
+        okReq.headers.add('x-amz-meta-x-amz-w', '02');
+        okReq.headers.add('x-amz-meta-x-amz-w', '02');
+        final okResp = await okReq.close();
+        final okBody = await utf8.decodeStream(okResp);
+        expect(okResp.statusCode, equals(200), reason: okBody);
+        final storedMeta =
+            server.engine.buckets['cse-dup-bkt']!['dup-ok.bin']!.customMeta;
+        expect(storedMeta['x-amz-meta-x-amz-c'], equals('115'));
+        expect(storedMeta['x-amz-meta-x-amz-w'], equals('02'));
+
+        // Conflicting duplicate CSE wrap-alg values must be rejected with 403 TenantSealedDataMap.
+        final badReq = await client.openUrl(
+          'PUT',
+          Uri.parse('${server.endpoint}/cse-dup-bkt/dup-conflict.bin'),
+        );
+        badReq.headers.set('x-amz-copy-source', '/cse-dup-bkt/src.bin');
+        badReq.headers.set('x-amz-metadata-directive', 'REPLACE');
+        badReq.headers.add(
+          'x-amz-meta-x-amz-3',
+          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        );
+        badReq.headers.add('x-amz-meta-x-amz-c', '115');
+        badReq.headers.add(
+          'x-amz-meta-x-amz-d',
+          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==',
+        );
+        badReq.headers.add(
+          'x-amz-meta-x-amz-i',
+          'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA==',
+        );
+        badReq.headers.add('x-amz-meta-x-amz-w', '02');
+        badReq.headers.add('x-amz-meta-x-amz-w', '03');
+        final badResp = await badReq.close();
+        final badBody = await utf8.decodeStream(badResp);
+        expect(badResp.statusCode, equals(403), reason: badBody);
+        expect(badBody, contains('<Code>TenantSealedDataMap</Code>'));
+      } finally {
+        client.close(force: true);
+        await server.close();
       }
     });
   });

@@ -11,7 +11,7 @@ use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     is_reserved_vault_sentinel_key, normalize_bucket_name, normalize_object_key,
-    privacy_proxy_read_global, VAULT_EPOCH_OBJECT_KEY,
+    privacy_proxy_read_for_endpoint, VAULT_EPOCH_OBJECT_KEY,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -1119,7 +1119,7 @@ pub fn verify_copy_source_s3n_bind_header(
 ///
 /// Behavior:
 /// - Uncommitted / `"spooled"` datamap -> `Ok(SpooledPendingCommit)` (`0` network I/O).
-/// - `privacy_proxy_read_global() == true` -> `Ok(SkippedPrivacyProxyActive)` (`0` UDP probes!).
+/// - `privacy_proxy_read_for_endpoint(Some(endpoint)) == true` -> `Ok(SkippedPrivacyProxyActive)` (`0` UDP probes!).
 /// - No P2P bootstrap peers / `OutOfBandUdpBlocked` (hermetic loopback mocks without `--devnet`
 ///   or `TestOobFetcherGuard`) -> `Ok(CommittedUnverifiedNoUdp)` cleanly without failing upload.
 /// - Active P2P (`TestOobFetcherGuard` or live QUIC peers) + valid 1-chunk `XorName` +
@@ -1141,7 +1141,7 @@ pub fn verify_committed_datamap_spot_check(
     if trimmed_dm.is_empty() || trimmed_dm.eq_ignore_ascii_case("spooled") {
         return Ok(VaultCommitDisposition::SpooledPendingCommit);
     }
-    if privacy_proxy_read_global() {
+    if privacy_proxy_read_for_endpoint(Some(endpoint)) {
         return Ok(VaultCommitDisposition::SkippedPrivacyProxyActive);
     }
 

@@ -60,6 +60,10 @@ use web_sys::{
 const REQUEST_TIMEOUT_MS: u32 = 10_000;
 /// Lane failure reported when the browser declares the peer connection dead.
 const PEER_CONNECTION_FAILED: &str = "WebRTC peer connection failed";
+/// Lane failure reported when ICE gathering finishes with zero local candidates (e.g.
+/// `disable_non_proxied_udp` browser policy or extension blocking non-proxied UDP).
+const ZERO_LOCAL_ICE_CANDIDATES_ERROR: &str =
+    "zero local ICE candidates gathered (disable_non_proxied_udp or non-proxied UDP blocked)";
 /// Lane failure recorded when the node closes a DataChannel.
 const DATA_CHANNEL_CLOSED: &str = "WebRTC DataChannel closed";
 /// Advertised by a node whose `chunk_protocol` admits pointer reads and paid
@@ -927,6 +931,7 @@ impl Connection {
         };
 
         let mut checks_started = None;
+        let mut zero_local_candidates = None;
         if fresh {
             let offer = JsFuture::from(connection.peer_connection.create_offer())
                 .await
@@ -947,12 +952,24 @@ impl Connection {
             JsFuture::from(connection.peer_connection.set_local_description(&local))
                 .await
                 .map_err(js_error_message)?;
-            pass_ice_gathering_turn(RtcPeerConnection::clone(&connection.peer_connection), turn);
             let local_sdp = connection
                 .peer_connection
                 .local_description()
                 .ok_or_else(|| "browser did not retain its local WebRTC offer".to_string())?
                 .sdp();
+            if connection.peer_connection.ice_gathering_state() == RtcIceGatheringState::Complete
+                && !local_sdp_has_ice_candidates(&local_sdp)
+            {
+                drop(turn);
+                return Err(ZERO_LOCAL_ICE_CANDIDATES_ERROR.to_string());
+            }
+            let (zero_tx, zero_rx) = oneshot::channel::<String>();
+            zero_local_candidates = Some(zero_rx);
+            pass_ice_gathering_turn(
+                RtcPeerConnection::clone(&connection.peer_connection),
+                turn,
+                zero_tx,
+            );
             let client_pwd =
                 ice_password_from_sdp(&local_sdp).map_err(|error| error.to_string())?;
             let server_credential =
@@ -976,10 +993,26 @@ impl Connection {
             connection.peer_connection.ended().await;
             Err(PEER_CONNECTION_FAILED.to_string())
         };
+        let zero_candidates = async move {
+            match zero_local_candidates {
+                Some(rx) => match rx.await {
+                    Ok(error) => Err(error),
+                    Err(_) => futures::future::pending::<Result<(), String>>().await,
+                },
+                None => futures::future::pending::<Result<(), String>>().await,
+            }
+        };
         let open = timeout(
             async move {
-                match select(Box::pin(opened), Box::pin(ended)).await {
-                    Either::Left((result, _)) | Either::Right((result, _)) => result,
+                match select(
+                    Box::pin(opened),
+                    Box::pin(select(Box::pin(ended), Box::pin(zero_candidates))),
+                )
+                .await
+                {
+                    Either::Left((result, _)) => result,
+                    Either::Right((Either::Left((result, _)), _))
+                    | Either::Right((Either::Right((result, _)), _)) => result,
                 }
             },
             "WebRTC DataChannel opening timed out",
@@ -3574,15 +3607,37 @@ async fn ice_gathering_turn() -> Option<OwnedSemaphorePermit> {
         .ok()
 }
 
+fn local_sdp_has_ice_candidates(sdp: &str) -> bool {
+    sdp.lines().any(|line| line.starts_with("a=candidate:"))
+}
+
 /// Pass the turn on once `connection` finishes gathering, or after
-/// [`ICE_GATHERING_TURN_TIMEOUT`]. The connection itself carries on at once.
-fn pass_ice_gathering_turn(connection: RtcPeerConnection, turn: Option<OwnedSemaphorePermit>) {
+/// [`ICE_GATHERING_TURN_TIMEOUT`]. If gathering finishes with zero local
+/// `a=candidate:` lines (for example under `disable_non_proxied_udp`), notify
+/// `zero_candidates_tx` so the caller fails fast instead of waiting out the
+/// full DataChannel setup timeout.
+fn pass_ice_gathering_turn(
+    connection: RtcPeerConnection,
+    turn: Option<OwnedSemaphorePermit>,
+    zero_candidates_tx: oneshot::Sender<String>,
+) {
     wasm_bindgen_futures::spawn_local(async move {
         let deadline = web_time::Instant::now() + ICE_GATHERING_TURN_TIMEOUT;
         while connection.ice_gathering_state() != RtcIceGatheringState::Complete
+            && connection.connection_state() != RtcPeerConnectionState::Closed
             && web_time::Instant::now() < deadline
         {
             crate::runtime::sleep(ICE_GATHERING_POLL_INTERVAL).await;
+        }
+        if connection.connection_state() != RtcPeerConnectionState::Closed
+            && connection.ice_gathering_state() == RtcIceGatheringState::Complete
+        {
+            let has_candidate = connection
+                .local_description()
+                .is_some_and(|desc| local_sdp_has_ice_candidates(&desc.sdp()));
+            if !has_candidate {
+                let _ = zero_candidates_tx.send(ZERO_LOCAL_ICE_CANDIDATES_ERROR.to_string());
+            }
         }
         drop(turn);
     });

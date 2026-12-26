@@ -23,9 +23,9 @@ use rust_lib_s3nomi_app::s3_client::{
     delete_object_with_version, ManifestEntry, ManifestQueryOptions, S3HttpClient,
 };
 use rust_lib_s3nomi_app::s3_utils::{
-    is_committed_datamap, is_reserved_vault_sentinel_key, normalize_bucket_name,
-    normalize_object_key, sanitize_bridge_download_filename, set_privacy_proxy_read_global,
-    validate_object_key,
+    explicit_privacy_proxy_read_global, is_committed_datamap, is_reserved_vault_sentinel_key,
+    normalize_bucket_name, normalize_object_key, sanitize_bridge_download_filename,
+    set_privacy_proxy_read_global, validate_object_key,
 };
 use rust_lib_s3nomi_app::transfer_engine::vault_epoch::{
     persisted_bucket_vault_epoch_clock, verify_object_s3n_bind_header, ObjectBindCheckContext,
@@ -392,10 +392,23 @@ pub fn cmd_get(
     let http_client = cfg.build_http_client()?;
     let session = cfg.build_session(Some(&bucket))?;
 
-    if force_gateway_https {
+    struct ForceGatewayHttpsGuard {
+        prev_global: bool,
+    }
+    impl Drop for ForceGatewayHttpsGuard {
+        fn drop(&mut self) {
+            set_privacy_proxy_read_global(self.prev_global);
+        }
+    }
+
+    let _force_https_guard = if force_gateway_https {
+        let prev_global = explicit_privacy_proxy_read_global();
         set_privacy_proxy_read_global(true);
         session.set_privacy_proxy_read(true);
-    }
+        Some(ForceGatewayHttpsGuard { prev_global })
+    } else {
+        None
+    };
 
     if raw_ciphertext && !session.has_vault_key() {
         let _ = http_client.list_buckets_with_quota()?;

@@ -698,11 +698,28 @@ pub fn redact_oob_diagnostic(input: &str) -> String {
     }
 }
 
+fn is_webrtc_udp_policy_blocked_message(lower: &str) -> bool {
+    lower.contains("disable_non_proxied_udp")
+        || lower.contains("zero local ice candidates")
+        || lower.contains("no local ice candidates")
+        || lower.contains("ice candidate gathering blocked")
+        || lower.contains("non-proxied udp blocked")
+        || lower.contains("non-proxied udp is blocked")
+}
+
 /// Classifies an initial WebRTC Direct bootstrap/handshake failure into
-/// [`OobWasmErrorCode::OutOfBandUdpBlocked`] when 100% of WebRTC peers fail ICE/DTLS/SDP setup, or
-/// [`OobWasmErrorCode::OutOfBandP2pFailed`] for post-handshake protocol rejections (`34.3`).
+/// [`OobWasmErrorCode::OutOfBandUdpBlocked`] when 100% of WebRTC peers fail ICE/DTLS/SDP setup
+/// or browser policy blocks non-proxied UDP (`disable_non_proxied_udp` / zero local ICE
+/// candidates), or [`OobWasmErrorCode::OutOfBandP2pFailed`] for post-handshake protocol
+/// rejections.
 pub fn classify_webrtc_connect_error(raw: &str) -> OobWasmError {
     let lower = raw.to_ascii_lowercase();
+    if is_webrtc_udp_policy_blocked_message(&lower) {
+        return OobWasmError::udp_blocked(format!(
+            "WebRTC Direct UDP/ICE blocked by browser policy or extension (zero local ICE candidates / disable_non_proxied_udp): {}",
+            redact_oob_diagnostic(raw)
+        ));
+    }
     if lower.contains("network_mismatch")
         || lower.contains("does not support the shared storage protocol")
     {
@@ -719,7 +736,7 @@ pub fn classify_webrtc_connect_error(raw: &str) -> OobWasmError {
 
 /// Classifies a chunk retrieval error from `ant_core::data::Client`, taking into account both
 /// initial bootstrap status and the live `connected_peers` count so post-bootstrap 100% WebRTC/UDP
-/// peer loss is reliably classified as [`OobWasmErrorCode::OutOfBandUdpBlocked`] (`34.3`).
+/// peer loss is reliably classified as [`OobWasmErrorCode::OutOfBandUdpBlocked`].
 pub fn classify_webrtc_fetch_error(
     err: &ant_core::data::Error,
     was_bootstrapped: bool,
@@ -741,7 +758,8 @@ pub fn classify_webrtc_fetch_error(
         || lower.contains("failed-connection cache")
         || lower.contains("client pool is closed");
 
-    let looks_all_seeds_unreachable = lower.contains("could not connect to any webrtcdirect seed")
+    let looks_all_seeds_unreachable = is_webrtc_udp_policy_blocked_message(&lower)
+        || lower.contains("could not connect to any webrtcdirect seed")
         || lower.contains("bootstrap lookup timed out")
         || lower.contains("no bootstrap peers")
         || ((connected_peers == 0 || !was_bootstrapped) && transport_or_quorum_failure);

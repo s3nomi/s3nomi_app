@@ -274,6 +274,18 @@ pub fn connect_native_oob_fetcher(
     endpoint: Option<&str>,
     custom_seeds: &[String],
 ) -> Result<Arc<dyn crate::oob_read::ChunkFetcher>, S3nomiError> {
+    let has_custom_seeds = custom_seeds.iter().any(|s| !s.trim().is_empty());
+    let endpoint_for_proxy = if has_custom_seeds {
+        None
+    } else {
+        endpoint.map(str::trim).filter(|s| !s.is_empty())
+    };
+    if crate::s3_utils::privacy_proxy_read_for_endpoint(endpoint_for_proxy) {
+        return Err(S3nomiError::new(
+            S3nomiErrorCode::OutOfBandUdpBlocked,
+            "Direct Autonomi QUIC UDP P2P access is blocked while Privacy Proxy Read or proxy mode is active",
+        ));
+    }
     if let Some(test_fetcher) = current_test_oob_fetcher_override() {
         return Ok(test_fetcher);
     }
@@ -281,6 +293,17 @@ pub fn connect_native_oob_fetcher(
         endpoint,
         custom_seeds,
     )?;
+    let resolved_endpoint_for_proxy = match &source {
+        crate::oob_read::OobBootstrapSource::LocalDevnet { .. } => Some("http://127.0.0.1"),
+        crate::oob_read::OobBootstrapSource::Mainnet
+        | crate::oob_read::OobBootstrapSource::CustomSeeds(_) => None,
+    };
+    if crate::s3_utils::privacy_proxy_read_for_endpoint(resolved_endpoint_for_proxy) {
+        return Err(S3nomiError::new(
+            S3nomiErrorCode::OutOfBandUdpBlocked,
+            "Direct Autonomi QUIC UDP P2P access is blocked while Privacy Proxy Read or proxy mode is active",
+        ));
+    }
     let fetcher = crate::oob_read::client_pool::run_on_oob_runtime(
         crate::oob_read::AntCoreChunkFetcher::connect_from_global_pool(source),
     )?;
@@ -317,6 +340,7 @@ fn resolve_read_route_for_session_inner(
 ) -> Result<(ObjectReadRoutePlan, WebObjectReadRouteKind), S3nomiError> {
     let clean_key = validate_single_file_download_key(key)?;
     let _prewarmed_siv_key = session_master_key_if_siv_needed(session)?;
+    let session_ui_privacy_proxy = session.explicit_ui_privacy_proxy_read();
 
     // Snapshot session state under a brief read lock — zero locks held across network I/O.
     let (
@@ -431,6 +455,12 @@ fn resolve_read_route_for_session_inner(
     };
 
     if is_recovery {
+        if session_ui_privacy_proxy || crate::s3_utils::privacy_proxy_read_for_endpoint(None) {
+            return Err(S3nomiError::new(
+                S3nomiErrorCode::OutOfBandUdpBlocked,
+                "Gateway-offline sovereign manifest recovery has no gateway HTTPS path and is blocked while Privacy Proxy Read or proxy mode is active",
+            ));
+        }
         if !raw_ciphertext && is_recovery_raw_only {
             return Err(S3nomiError::missing_vault_key(
                 "This offline recovery session was mounted in passphrase-free Raw Ciphertext mode; use Download Raw Ciphertext or remount with your Tenant ID and Vault Passphrase",
@@ -479,10 +509,12 @@ fn resolve_read_route_for_session_inner(
         .map(|c| normalize_etag(&c.etag))
         .filter(|e| !e.is_empty());
 
-    // Opt-in Privacy Proxy Read (`38.1`): on authenticated vault sessions (never offline
-    // recovery or public share links), route reads directly via Gateway HTTPS without direct
-    // Autonomi P2P UDP/WebRTC probes that would expose client IP to swarm nodes.
-    if crate::s3_utils::privacy_proxy_read_global() {
+    // Opt-in Privacy Proxy Read (`38.1`): on authenticated vault sessions (never public share
+    // links), route reads directly via Gateway HTTPS without direct Autonomi P2P UDP/WebRTC probes
+    // that would expose client IP to swarm nodes.
+    if session_ui_privacy_proxy
+        || crate::s3_utils::privacy_proxy_read_for_endpoint(Some(&target.http_client.endpoint))
+    {
         return Ok((
             ObjectReadRoutePlan::HttpGatewayFallback {
                 target,
@@ -1295,10 +1327,26 @@ impl WebOobStreamProcessorCore {
         expected_etag: Option<String>,
     ) -> Result<Self, S3nomiError> {
         let clean_key = validate_single_file_download_key(key)?;
+        let session_ui_privacy_proxy = session.explicit_ui_privacy_proxy_read();
         let derived_for_strict = if raw_ciphertext {
             None
         } else {
-            let is_rec_raw_only = session.read_inner().oob_state.is_recovery_raw_only();
+            let (is_rec_pre, is_rec_raw_only) = {
+                let inner = session.read_inner();
+                (
+                    inner.oob_state.is_recovery_only(),
+                    inner.oob_state.is_recovery_raw_only(),
+                )
+            };
+            if is_rec_pre
+                && (session_ui_privacy_proxy
+                    || crate::s3_utils::privacy_proxy_read_for_endpoint(None))
+            {
+                return Err(S3nomiError::new(
+                    S3nomiErrorCode::OutOfBandUdpBlocked,
+                    "Gateway-offline sovereign manifest recovery has no gateway HTTPS path and is blocked while Privacy Proxy Read or proxy mode is active",
+                ));
+            }
             if is_rec_raw_only {
                 return Err(S3nomiError::missing_vault_key(
                     "This offline recovery session was mounted in passphrase-free Raw Ciphertext mode; use Download Raw Ciphertext or remount with your Tenant ID and Vault Passphrase",
@@ -1319,13 +1367,13 @@ impl WebOobStreamProcessorCore {
             telemetry,
         ) = {
             let inner = session.read_inner();
+            let is_rec = inner.oob_state.is_recovery_only();
             let tb = inner.catalog.resolve_target_bucket(bucket);
             let client = inner.vault_auth.clone_http_client_for_bucket(&tb);
             let cancel = client.cancel_flag.clone();
             let diag_client = client.is_configured().then(|| Box::new(client));
             let ep = inner.vault_auth.config().endpoint.clone();
             let ten = inner.vault_auth.config().tenant.clone();
-            let is_rec = inner.oob_state.is_recovery_only();
             let wkey = if raw_ciphertext {
                 clean_key.clone()
             } else {
@@ -1364,6 +1412,14 @@ impl WebOobStreamProcessorCore {
                 Arc::clone(inner.oob_state.telemetry()),
             )
         };
+        if is_recovery_only
+            && (session_ui_privacy_proxy || crate::s3_utils::privacy_proxy_read_for_endpoint(None))
+        {
+            return Err(S3nomiError::new(
+                S3nomiErrorCode::OutOfBandUdpBlocked,
+                "Gateway-offline sovereign manifest recovery has no gateway HTTPS path and is blocked while Privacy Proxy Read or proxy mode is active",
+            ));
+        }
 
         let mode = if raw_ciphertext {
             let cleaned_etag = expected_etag
@@ -2010,6 +2066,7 @@ mod tests {
         });
 
         let tmp = TempTestDir::new("routing");
+        let _pp_read = crate::s3_utils::privacy_proxy_test_read_lock();
         let _guard = TestOobFetcherGuard::install(Arc::new(mesh.clone()));
 
         // 1. Unhydrated committed object resolves coordinates via HEAD (0 HTTP GETs) and downloads OOB.
@@ -2154,6 +2211,7 @@ mod tests {
 
         let session = build_connected_session(&server.endpoint(), tenant, bucket, pass);
         let tmp = TempTestDir::new("bespoke");
+        let _pp_read = crate::s3_utils::privacy_proxy_test_read_lock();
         let _guard = TestOobFetcherGuard::install(Arc::new(mesh));
 
         // Upfront prefix coordinate hydration (`?prefix=external/`).
@@ -2389,6 +2447,7 @@ mod tests {
         drop(server);
 
         let offline_session = S3nomiSession::new(ConnectionConfig::default_config());
+        let _pp_read = crate::s3_utils::privacy_proxy_test_read_lock();
         let _guard = TestOobFetcherGuard::install(Arc::new(mesh));
 
         // Trimmed passphrase MUST fail decryption on sealed `.s3nomi-manifest.v3`!
@@ -2488,6 +2547,7 @@ mod tests {
         container.resize(container.len().max(4096), 0x42);
         let mesh = MockAutonomiMesh::default();
         let dm_uri = mesh.store_container(&container);
+        let _pp_read = crate::s3_utils::privacy_proxy_test_read_lock();
         let _guard = TestOobFetcherGuard::install(Arc::new(mesh));
         let etag_a = blake3::hash(&wire_a).to_hex().to_string();
         let etag_b = blake3::hash(&wire_b).to_hex().to_string();
@@ -2843,6 +2903,7 @@ mod tests {
         use crate::transfer_engine::streaming_download::StreamingDownloadCore;
 
         let server = TestS3Server::start();
+        let _pp_read = crate::s3_utils::privacy_proxy_test_read_lock();
         let _guard = TestOobFetcherGuard::install(Arc::new(MockAutonomiMesh::default()));
         let bucket = "range-safety-bucket";
         let tenant = "range-safety-tenant";

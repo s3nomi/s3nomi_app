@@ -143,6 +143,7 @@ derivative = { path = "patches/derivative" }
 paste = { path = "patches/paste" }
 pin-utils = { path = "patches/pin-utils" }
 rustls-pemfile = { path = "patches/rustls-pemfile" }
+saorsa-core = { path = "patches/saorsa-core" }
 
 
 

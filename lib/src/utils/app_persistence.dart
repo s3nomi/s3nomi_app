@@ -361,13 +361,17 @@ class AppPersistenceService {
     _defaultInstance = AppPersistenceService();
   }
 
+  @visibleForTesting
+  static bool? debugIsWebOverride;
+
   final PreferencesBackend _prefs;
-  final bool _forceWebMode;
+  final bool? _explicitForceWebMode;
   Future<void>? _pendingVaultEpochWrite;
   Future<void>? _pendingUpdaterSeqWrite;
   Future<void>? _pendingSecurityEpochWrite;
 
-  bool get isWebEnvironment => _forceWebMode || kIsWeb;
+  bool get isWebEnvironment =>
+      _explicitForceWebMode ?? debugIsWebOverride ?? kIsWeb;
 
   Future<void> _enqueueVaultEpochWrite(Future<void> Function() writeFn) {
     final prior = _pendingVaultEpochWrite;
@@ -440,7 +444,7 @@ class AppPersistenceService {
 
   AppPersistenceService({PreferencesBackend? prefs, bool? forceWebMode})
     : _prefs = prefs ?? SharedPreferencesBackend(),
-      _forceWebMode = forceWebMode ?? kIsWeb;
+      _explicitForceWebMode = forceWebMode;
 
   /// OS Keychain secret storage is permanently disabled in `33.1`.
   bool isOsKeychainSupported() => false;
@@ -575,8 +579,12 @@ class AppPersistenceService {
     final fastMode = await _prefs.getBool(prefKeyFastMode) ?? true;
     final allowEnterpriseOsRoots =
         await _prefs.getBool(prefKeyAllowEnterpriseOsRoots) ?? false;
+    // On Web Vault sessions, browser-extension VPNs/proxies do not tunnel
+    // WebRTC UDP, so default unset `privacyProxyRead` to true to avoid
+    // unsolicited non-proxied UDP IP exposure until the user explicitly opts out.
+    // On native desktop/mobile (L3 OS TUN VPNs), preserve default false.
     final privacyProxyRead =
-        await _prefs.getBool(prefKeyPrivacyProxyRead) ?? false;
+        await _prefs.getBool(prefKeyPrivacyProxyRead) ?? isWebEnvironment;
     final rawPosture = await _prefs.getString(prefKeyVaultUnlockPosture);
     final hasExplicitVaultUnlockPosture =
         rawPosture != null && rawPosture.trim().isNotEmpty;

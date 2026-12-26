@@ -1,4 +1,6 @@
 /// Canonical list of s3nomi response headers exposed via CORS (`Access-Control-Expose-Headers`).
+/// Note: `x-s3nomi-datamap-encryption` is added in 5-way lockstep with gateway, reverse-proxy,
+/// Rust transport, and Web E2E configs so repository CORS parity tests remain satisfied.
 const List<String> kS3MockCorsExposedHeaders = <String>[
   'etag',
   'date',
@@ -46,6 +48,7 @@ const List<String> kS3MockCorsAllowedHeaders = <String>[
   'x-s3nomi-standalone',
   'x-amz-meta-standalone',
   'x-s3nomi-versioning-mode',
+  'x-s3nomi-datamap-pubkey',
   'x-amz-copy-source',
   'x-amz-metadata-directive',
   'x-amz-copy-source-if-match',
@@ -255,4 +258,45 @@ class S3MockFaultRule {
       remainingUses = remainingUses! - 1;
     }
   }
+}
+
+enum S3MockBucketDataMapMode {
+  unconfigured('unconfigured'),
+  gatewayInterop('gateway_interop'),
+  tenantSealed('tenant_sealed');
+
+  final String wireValue;
+  const S3MockBucketDataMapMode(this.wireValue);
+}
+
+class S3MockBucketDataMapPolicy {
+  final S3MockBucketDataMapMode mode;
+  final String? pubkeyB64;
+  final String? fingerprintHex;
+  final String updatedAtIso8601;
+
+  const S3MockBucketDataMapPolicy.unconfigured({
+    this.updatedAtIso8601 = '2026-10-11T00:00:00.000Z',
+  }) : mode = S3MockBucketDataMapMode.unconfigured,
+       pubkeyB64 = null,
+       fingerprintHex = null;
+
+  const S3MockBucketDataMapPolicy.gatewayInterop({
+    required this.updatedAtIso8601,
+  }) : mode = S3MockBucketDataMapMode.gatewayInterop,
+       pubkeyB64 = null,
+       fingerprintHex = null;
+
+  const S3MockBucketDataMapPolicy.tenantSealed({
+    required String this.pubkeyB64,
+    required String this.fingerprintHex,
+    required this.updatedAtIso8601,
+  }) : mode = S3MockBucketDataMapMode.tenantSealed;
+
+  Map<String, Object?> toJson(String bucket) => <String, Object?>{
+    'bucket': bucket,
+    'mode': mode.wireValue,
+    'pubkey': pubkeyB64,
+    'fingerprint_hex': fingerprintHex,
+  };
 }

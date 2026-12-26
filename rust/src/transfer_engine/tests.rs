@@ -2216,7 +2216,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
     use crate::oob_read::ChunkFetcher;
     use crate::s3_client::{ManifestEntry, S3HttpClient};
     use crate::s3_utils::{
-        privacy_proxy_read_global, set_privacy_proxy_read_global, VAULT_CANARY_OBJECT_KEY,
+        explicit_privacy_proxy_read_global, set_privacy_proxy_read_global, VAULT_CANARY_OBJECT_KEY,
         VAULT_EPOCH_OBJECT_KEY,
     };
     use crate::session_core::QuotaTracker;
@@ -2250,7 +2250,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
     use std::path::{Path, PathBuf};
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::sync::{Arc, Mutex};
     use zeroize::Zeroizing;
 
     struct ScopedTempDir(PathBuf);
@@ -2288,15 +2288,14 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
     }
 
     struct PrivacyProxyTestGuard {
-        _lock: MutexGuard<'static, ()>,
+        _lock: std::sync::RwLockWriteGuard<'static, ()>,
         prev: bool,
     }
 
     impl PrivacyProxyTestGuard {
         fn enable() -> Self {
-            static LOCK: Mutex<()> = Mutex::new(());
-            let lock = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            let prev = privacy_proxy_read_global();
+            let lock = crate::s3_utils::privacy_proxy_test_write_lock();
+            let prev = explicit_privacy_proxy_read_global();
             set_privacy_proxy_read_global(true);
             Self { _lock: lock, prev }
         }
@@ -2840,6 +2839,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
 
         // 3. With `TestOobFetcherGuard` active: spot-check fetches 1 chunk and detects fakes/corruption.
         {
+            let _pp_read = crate::s3_utils::privacy_proxy_test_read_lock();
             let _oob_guard = TestOobFetcherGuard::install(fetcher.clone());
 
             fetcher.calls.store(0, Ordering::SeqCst);
@@ -2958,7 +2958,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
         // 4. `privacy_proxy_read_global() == true` (microseconds-short critical section):
         //    - skips P2P UDP probes (`SkippedPrivacyProxyActive`, 0 fetcher calls),
         //    - routes authenticated vault reads via Gateway HTTPS (`HttpGatewayFallback`),
-        //    - leaves Offline Recovery (`is_oob_recovery_only == true`) on `CommittedOob`!
+        //    - fails closed with `OutOfBandUdpBlocked` on Offline Recovery (`is_recovery_only == true`).
         let route_with_proxy_on;
         let rec_route_with_proxy_on;
         let disp_with_proxy_on;
@@ -2977,8 +2977,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
             route_with_proxy_on =
                 resolve_read_route_for_session(&session, "synced.bin", None, false, true).unwrap();
             rec_route_with_proxy_on =
-                resolve_read_route_for_session(&recovery_session, "offline.bin", None, false, true)
-                    .unwrap();
+                resolve_read_route_for_session(&recovery_session, "offline.bin", None, false, true);
         }
         assert_eq!(
             disp_with_proxy_on,
@@ -2989,10 +2988,14 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
             route_with_proxy_on,
             ObjectReadRoutePlan::HttpGatewayFallback { .. }
         ));
-        assert!(matches!(
-            rec_route_with_proxy_on,
-            ObjectReadRoutePlan::CommittedOob { .. }
-        ));
+        assert_eq!(
+            match rec_route_with_proxy_on {
+                Err(e) => e.code,
+                Ok(_) =>
+                    panic!("expected OutOfBandUdpBlocked for offline recovery under privacy proxy"),
+            },
+            S3nomiErrorCode::OutOfBandUdpBlocked
+        );
 
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, bucket);
     }
@@ -4620,5 +4623,280 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
             captured_put_tool_meta.lock().unwrap().as_deref(),
             Some("age-cli")
         );
+    }
+
+    #[test]
+    fn offline_manifest_recovery_routes_downloads_and_previews_fail_closed_under_privacy_proxy() {
+        use crate::transfer_engine::oob_router::resolve_web_object_read_plan_for_session;
+        use crate::transfer_engine::single_transfer::{
+            session_download_first_chunk_preview, session_download_object_to_payload,
+        };
+
+        let tenant = "tenant-offline-proxy";
+        let bucket = "rec-proxy-b";
+        let passphrase = "OfflineProxyPass!2026";
+        let plaintext = b"sovereign offline recovery payload protected from UDP leaks";
+        let key = crate::crypto_v3::derive_key_from_passphrase_sync(passphrase, tenant)
+            .expect("derive key");
+        let wire =
+            seal_raw_object_bytes(Zeroizing::new(plaintext.to_vec()), key).expect("encrypt v3");
+
+        let fetcher = Arc::new(SpotTestChunkFetcher::new());
+        let (dm_uri, batch_offset) = fetcher.store_padded_wire(&wire);
+
+        let recovery_session = S3nomiSession::new(ConnectionConfig::default_config());
+        let offline_ndjson = format!(
+            "{{\"key\":\"secret.txt\",\"size\":{},\"etag\":\"e-rec\",\"datamap\":{},\"batch_offset\":{},\"file_length\":{}}}\n",
+            wire.len(),
+            serde_json::to_string(&dm_uri).unwrap(),
+            batch_offset,
+            wire.len()
+        );
+        recovery_session
+            .mount_offline_manifest_recovery_from_bytes(
+                offline_ndjson.into_bytes(),
+                bucket.to_string(),
+                tenant.to_string(),
+                passphrase.to_string(),
+                false,
+            )
+            .expect("mount offline recovery");
+
+        let _oob_guard = TestOobFetcherGuard::install(fetcher.clone());
+        fetcher.calls.store(0, Ordering::SeqCst);
+
+        // 1. Global explicit privacy_proxy_read blocks native route, web route, download, preview, and WebOobStreamProcessorCore.
+        {
+            let _proxy_guard = PrivacyProxyTestGuard::enable();
+            assert_eq!(
+                match resolve_read_route_for_session(
+                    &recovery_session,
+                    "secret.txt",
+                    None,
+                    false,
+                    true,
+                ) {
+                    Err(e) => e.code,
+                    Ok(_) => panic!("expected OutOfBandUdpBlocked for native route"),
+                },
+                S3nomiErrorCode::OutOfBandUdpBlocked
+            );
+            assert_eq!(
+                resolve_web_object_read_plan_for_session(
+                    &recovery_session,
+                    "secret.txt",
+                    None,
+                    false
+                )
+                .unwrap_err()
+                .code,
+                S3nomiErrorCode::OutOfBandUdpBlocked
+            );
+            assert_eq!(
+                session_download_object_to_payload(&recovery_session, "secret.txt", None)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::OutOfBandUdpBlocked
+            );
+            assert_eq!(
+                session_download_first_chunk_preview(&recovery_session, "secret.txt", None)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::OutOfBandUdpBlocked
+            );
+            assert_eq!(
+                WebOobStreamProcessorCore::begin_for_session(
+                    &recovery_session,
+                    "secret.txt",
+                    None,
+                    wire.len() as u64,
+                    false,
+                    None,
+                )
+                .err()
+                .map(|e| e.code),
+                Some(S3nomiErrorCode::OutOfBandUdpBlocked)
+            );
+            assert_eq!(fetcher.calls.load(Ordering::SeqCst), 0);
+        }
+
+        // 2. Per-session ui_prefs privacy_proxy_read also fails closed even when global explicit flag is false.
+        {
+            recovery_session.set_ui_privacy_proxy_read_only_for_tests(true);
+            assert_eq!(
+                match resolve_read_route_for_session(
+                    &recovery_session,
+                    "secret.txt",
+                    None,
+                    false,
+                    true,
+                ) {
+                    Err(e) => e.code,
+                    Ok(_) => panic!("expected OutOfBandUdpBlocked for per-session privacy proxy"),
+                },
+                S3nomiErrorCode::OutOfBandUdpBlocked
+            );
+            assert_eq!(
+                resolve_web_object_read_plan_for_session(
+                    &recovery_session,
+                    "secret.txt",
+                    None,
+                    false
+                )
+                .unwrap_err()
+                .code,
+                S3nomiErrorCode::OutOfBandUdpBlocked
+            );
+            assert_eq!(
+                session_download_object_to_payload(&recovery_session, "secret.txt", None)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::OutOfBandUdpBlocked
+            );
+            assert_eq!(
+                session_download_first_chunk_preview(&recovery_session, "secret.txt", None)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::OutOfBandUdpBlocked
+            );
+            assert_eq!(
+                WebOobStreamProcessorCore::begin_for_session(
+                    &recovery_session,
+                    "secret.txt",
+                    None,
+                    wire.len() as u64,
+                    false,
+                    None,
+                )
+                .err()
+                .map(|e| e.code),
+                Some(S3nomiErrorCode::OutOfBandUdpBlocked)
+            );
+            assert_eq!(fetcher.calls.load(Ordering::SeqCst), 0);
+            recovery_session.set_ui_privacy_proxy_read_only_for_tests(false);
+        }
+
+        // 3. Disabling privacy_proxy_read restores normal offline manifest recovery reads.
+        let _pp_read = crate::s3_utils::privacy_proxy_test_read_lock();
+        assert!(matches!(
+            resolve_read_route_for_session(&recovery_session, "secret.txt", None, false, true)
+                .expect("route allowed when privacy proxy disabled"),
+            ObjectReadRoutePlan::CommittedOob { .. }
+        ));
+        let web_plan =
+            resolve_web_object_read_plan_for_session(&recovery_session, "secret.txt", None, false)
+                .expect("web plan allowed when privacy proxy disabled");
+        assert_eq!(
+            web_plan.route,
+            crate::transfer_engine::oob_router::WebObjectReadRouteKind::CommittedOob
+        );
+        let payload = session_download_object_to_payload(&recovery_session, "secret.txt", None)
+            .expect("download succeeds when privacy proxy disabled");
+        assert_eq!(payload.into_bytes(), plaintext);
+        assert!(fetcher.calls.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn connect_native_oob_fetcher_rejects_with_udp_blocked_under_privacy_proxy() {
+        use crate::oob_read::global_oob_client_pool;
+        use crate::s3_client::{
+            explicit_proxy_allows_loopback_global, explicit_proxy_url_global,
+            set_explicit_proxy_url_global, set_explicit_proxy_url_global_with_loopback,
+        };
+        use crate::transfer_engine::oob_router::connect_native_oob_fetcher;
+
+        let fetcher = Arc::new(SpotTestChunkFetcher::new());
+        let _oob_guard = TestOobFetcherGuard::install(fetcher.clone());
+
+        let count_before = global_oob_client_pool().pooled_client_count();
+
+        // 1. Explicit global privacy_proxy_read blocks all endpoints.
+        {
+            let _proxy_guard = PrivacyProxyTestGuard::enable();
+            for endpoint in [
+                Some("https://s3.s3nomi.net"),
+                Some("http://127.0.0.1:9120"),
+                Some(""),
+                None,
+            ] {
+                let err = match connect_native_oob_fetcher(endpoint, &[]) {
+                    Ok(_) => panic!("expected OutOfBandUdpBlocked for endpoint {endpoint:?}"),
+                    Err(e) => e,
+                };
+                assert_eq!(err.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+            }
+            assert_eq!(fetcher.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(global_oob_client_pool().pooled_client_count(), count_before);
+        }
+
+        // 2. Loopback endpoint paired with remote custom seeds must fail closed under an active
+        //    proxy (HTTPS_PROXY or explicit proxy) even when explicit_privacy_proxy_read_global()
+        //    is false.
+        {
+            struct ActiveProxyRestoreGuard {
+                _pp_lock: std::sync::RwLockWriteGuard<'static, ()>,
+                saved_explicit_pp: bool,
+                saved_https_proxy: Option<std::ffi::OsString>,
+                saved_explicit_proxy: Option<(String, bool)>,
+            }
+            impl Drop for ActiveProxyRestoreGuard {
+                fn drop(&mut self) {
+                    match self.saved_https_proxy.take() {
+                        Some(v) => std::env::set_var("HTTPS_PROXY", v),
+                        None => std::env::remove_var("HTTPS_PROXY"),
+                    }
+                    match self.saved_explicit_proxy.take() {
+                        Some((url, allow_loopback)) => {
+                            let _ = set_explicit_proxy_url_global_with_loopback(
+                                Some(&url),
+                                allow_loopback,
+                            );
+                        }
+                        None => {
+                            let _ = set_explicit_proxy_url_global(None);
+                        }
+                    }
+                    set_privacy_proxy_read_global(self.saved_explicit_pp);
+                }
+            }
+
+            let pp_lock = crate::s3_utils::privacy_proxy_test_write_lock();
+            let _restore = ActiveProxyRestoreGuard {
+                _pp_lock: pp_lock,
+                saved_explicit_pp: explicit_privacy_proxy_read_global(),
+                saved_https_proxy: std::env::var_os("HTTPS_PROXY"),
+                saved_explicit_proxy: explicit_proxy_url_global()
+                    .map(|u| (u, explicit_proxy_allows_loopback_global())),
+            };
+            set_privacy_proxy_read_global(false);
+            let _ = set_explicit_proxy_url_global(None);
+            std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+
+            assert!(!explicit_privacy_proxy_read_global());
+            let remote_seed = vec!["/ip4/198.51.100.10/udp/12000/quic-v1".to_string()];
+            let err_env =
+                match connect_native_oob_fetcher(Some("http://127.0.0.1:9120"), &remote_seed) {
+                    Ok(_) => panic!(
+                        "expected OutOfBandUdpBlocked for loopback endpoint + remote custom_seeds under HTTPS_PROXY"
+                    ),
+                    Err(e) => e,
+                };
+            assert_eq!(err_env.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+
+            std::env::remove_var("HTTPS_PROXY");
+            set_explicit_proxy_url_global(Some("socks5h://127.0.0.1:9050"))
+                .expect("set explicit proxy");
+            assert!(!explicit_privacy_proxy_read_global());
+            let err_explicit =
+                match connect_native_oob_fetcher(Some("http://127.0.0.1:9120"), &remote_seed) {
+                    Ok(_) => panic!(
+                        "expected OutOfBandUdpBlocked for loopback endpoint + remote custom_seeds under explicit proxy"
+                    ),
+                    Err(e) => e,
+                };
+            assert_eq!(err_explicit.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+            assert_eq!(fetcher.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(global_oob_client_pool().pooled_client_count(), count_before);
+        }
     }
 }

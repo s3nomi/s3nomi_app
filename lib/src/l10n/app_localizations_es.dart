@@ -2362,7 +2362,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get privacyProxyReadToggleSubtitle =>
-      'Desactivado por defecto (0 egreso P2P directo Autonomi). Actívalo para ocultar tu IP frente a nodos P2P; las descargas HTTPS cuentan hacia tu límite anual de 10x y nunca aplican a enlaces públicos /s/.';
+      'Activado por defecto en Web Vault y desactivado en escritorio y móvil (0 egreso P2P directo Autonomi). Enruta descargas por HTTPS de la pasarela para ocultar tu IP a nodos P2P; cuenta hacia tu límite anual de 10x y nunca aplica a enlaces públicos /s/.';
 
   @override
   String get privacyProxyReadActiveBadge =>

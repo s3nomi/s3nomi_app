@@ -578,7 +578,7 @@
   "errorSubscriptionLapsedNaturalExpiry": "Suscripción vencida ({details}). Las escrituras y lecturas por pasarela están en pausa, pero tu reserva de rescate de manifiesto de 64 MiB sigue disponible para recuperación P2P gratuita.",
   "privacyProxyReadSectionTitle": "Enrutamiento de descargas y privacidad IP",
   "privacyProxyReadToggleTitle": "Lectura por proxy de privacidad (enrutar mis descargas por HTTPS de la pasarela en lugar de P2P directo)",
-  "privacyProxyReadToggleSubtitle": "Desactivado por defecto (0 egreso P2P directo Autonomi). Actívalo para ocultar tu IP frente a nodos P2P; las descargas HTTPS cuentan hacia tu límite anual de 10x y nunca aplican a enlaces públicos /s/.",
+  "privacyProxyReadToggleSubtitle": "Activado por defecto en Web Vault y desactivado en escritorio y móvil (0 egreso P2P directo Autonomi). Enruta descargas por HTTPS de la pasarela para ocultar tu IP a nodos P2P; cuenta hacia tu límite anual de 10x y nunca aplica a enlaces públicos /s/.",
   "privacyProxyReadActiveBadge": "Confirmado (verificación P2P omitida — proxy de privacidad activo)",
   "privacyProxyReadEnabledAnnouncement": "Lectura por proxy de privacidad activada. Las descargas usan HTTPS de la pasarela.",
   "privacyProxyReadDisabledAnnouncement": "Lecturas directas Autonomi P2P restauradas.",

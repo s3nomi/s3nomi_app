@@ -277,6 +277,15 @@ fn explicit_proxy_config_global() -> Option<ExplicitProxyConfig> {
         .clone()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn explicit_proxy_config_global_nonblocking() -> Option<ExplicitProxyConfig> {
+    match explicit_proxy_store().try_read() {
+        Ok(guard) => guard.clone(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().clone(),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Sets or clears the runtime explicit proxy override (`socks5`, `socks5h`, `http`, `https`),
 /// preserving loopback target bypass unless `allow_loopback_target` is true (`39.1`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -317,11 +326,674 @@ pub fn explicit_proxy_allows_loopback_global() -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn resolve_proxy_for_url_with<F>(url: &url::Url, get_env: F) -> Option<String>
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OsSystemProxyConfig {
+    pub(crate) http: Option<String>,
+    pub(crate) https: Option<String>,
+    pub(crate) socks: Option<String>,
+    pub(crate) bypass_list: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn matches_simple_wildcard(pattern: &str, value: &str) -> bool {
+    let p_bytes = pattern.as_bytes();
+    let v_bytes = value.as_bytes();
+    let (mut pi, mut vi) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+    while vi < v_bytes.len() {
+        if pi < p_bytes.len() && p_bytes[pi].eq_ignore_ascii_case(&v_bytes[vi]) {
+            pi += 1;
+            vi += 1;
+        } else if pi < p_bytes.len() && p_bytes[pi] == b'*' {
+            star_idx = Some(pi);
+            match_idx = vi;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            vi = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p_bytes.len() && p_bytes[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p_bytes.len()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn expand_short_ipv4_cidr(cidr: &str) -> Option<String> {
+    let (net_raw, prefix_raw) = cidr.split_once('/')?;
+    let net_trim = net_raw.trim();
+    if net_trim.contains(':') || net_trim.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Some(cidr.trim().to_string());
+    }
+    let prefix = prefix_raw.trim().parse::<u8>().ok()?;
+    if prefix > 32 {
+        return None;
+    }
+    let octets: Vec<&str> = net_trim.split('.').collect();
+    if octets.is_empty() || octets.len() > 4 || octets.iter().any(|o| o.parse::<u8>().is_err()) {
+        return None;
+    }
+    let mut full = octets;
+    while full.len() < 4 {
+        full.push("0");
+    }
+    Some(format!("{}/{prefix}", full.join(".")))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn matches_os_proxy_bypass(url: &url::Url, bypass_list: &[String]) -> bool {
+    let Some(host_str) = url.host_str() else {
+        return false;
+    };
+    let target_ip = url_ip_addr(url);
+    let target_port = url.port_or_known_default();
+    let clean_host = host_str
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    for raw_entry in bypass_list {
+        let entry = raw_entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        if entry.eq_ignore_ascii_case("<local>") {
+            if target_ip.is_none() && !clean_host.contains('.') {
+                return true;
+            }
+            continue;
+        }
+        if entry.contains('/') {
+            if let Some(ip) = target_ip {
+                if let Some(expanded) = expand_short_ipv4_cidr(entry) {
+                    if matches_ip_cidr(ip, &expanded) {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+
+        let (entry_host, entry_port) = if let Some(rest) = entry.strip_prefix('[') {
+            if let Some((ip_part, port_part)) = rest.split_once("]:") {
+                match port_part.parse::<u16>() {
+                    Ok(p) => (ip_part, Some(p)),
+                    Err(_) => continue,
+                }
+            } else {
+                (rest.trim_end_matches(']'), None)
+            }
+        } else if let Some((h, p_str)) = entry.rsplit_once(':') {
+            if !h.contains(':') {
+                match p_str.parse::<u16>() {
+                    Ok(p) => (h, Some(p)),
+                    Err(_) => (entry, None),
+                }
+            } else {
+                (entry, None)
+            }
+        } else {
+            (entry, None)
+        };
+
+        if let Some(ep) = entry_port {
+            if target_port != Some(ep) {
+                continue;
+            }
+        }
+
+        let clean_entry = entry_host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if clean_entry.is_empty() {
+            continue;
+        }
+        if clean_entry.contains('*') {
+            if matches_simple_wildcard(&clean_entry, &clean_host) {
+                return true;
+            }
+            continue;
+        }
+        if let Ok(ip_entry) = clean_entry.parse::<std::net::IpAddr>() {
+            if target_ip == Some(ip_entry) {
+                return true;
+            }
+            continue;
+        }
+        if target_ip.is_none() {
+            let pat = clean_entry.trim_start_matches('.');
+            if !pat.is_empty() && (clean_host == pat || clean_host.ends_with(&format!(".{pat}"))) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, windows)))]
+fn normalize_os_proxy_value(raw: &str, default_scheme: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        if trimmed
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("socks://"))
+        {
+            format!("socks5h://{}", &trimmed[8..])
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        format!("{default_scheme}://{trimmed}")
+    };
+    validate_explicit_proxy_url(&candidate).ok()
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, target_os = "macos")))]
+fn format_host_port_proxy(scheme: &str, host: &str, port: Option<u16>) -> Option<String> {
+    let trimmed_host = host.trim();
+    if trimmed_host.is_empty() {
+        return None;
+    }
+    let formatted_host = if trimmed_host.contains(':') && !trimmed_host.starts_with('[') {
+        format!("[{trimmed_host}]")
+    } else {
+        trimmed_host.to_string()
+    };
+    let raw = match port {
+        Some(p) => format!("{scheme}://{formatted_host}:{p}"),
+        None => format!("{scheme}://{formatted_host}"),
+    };
+    validate_explicit_proxy_url(&raw).ok()
+}
+
+/// Parses Windows WinINET `ProxyServer` and optional `ProxyOverride` registry values into an
+/// [`OsSystemProxyConfig`].
+#[cfg(all(not(target_arch = "wasm32"), any(test, windows)))]
+pub(crate) fn parse_windows_wininet_proxy_config(
+    proxy_server: &str,
+    proxy_override: Option<&str>,
+) -> Option<OsSystemProxyConfig> {
+    let trimmed = proxy_server.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut cfg = OsSystemProxyConfig {
+        bypass_list: proxy_override
+            .map(|raw| {
+                raw.split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+
+    let is_per_scheme_list = trimmed.split(';').any(|part| {
+        let entry = part.trim();
+        let Some((scheme_raw, _addr_raw)) = entry.split_once('=') else {
+            return false;
+        };
+        let key = scheme_raw.trim();
+        !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+
+    if is_per_scheme_list {
+        for part in trimmed.split(';') {
+            let entry = part.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let Some((scheme_raw, addr_raw)) = entry.split_once('=') else {
+                continue;
+            };
+            match scheme_raw.trim().to_ascii_lowercase().as_str() {
+                "http" => cfg.http = normalize_os_proxy_value(addr_raw, "http"),
+                "https" => cfg.https = normalize_os_proxy_value(addr_raw, "http"),
+                "socks" | "socks5" | "socks5h" => {
+                    cfg.socks = normalize_os_proxy_value(addr_raw, "socks5h");
+                }
+                _ => {}
+            }
+        }
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("socks://")
+            || lower.starts_with("socks5://")
+            || lower.starts_with("socks5h://")
+        {
+            cfg.socks = normalize_os_proxy_value(trimmed, "socks5h");
+        } else {
+            let url = normalize_os_proxy_value(trimmed, "http");
+            cfg.http = url.clone();
+            cfg.https = url;
+        }
+    }
+
+    (cfg.http.is_some() || cfg.https.is_some() || cfg.socks.is_some()).then_some(cfg)
+}
+
+/// Parses macOS `scutil --proxy` output into an [`OsSystemProxyConfig`].
+#[cfg(all(not(target_arch = "wasm32"), any(test, target_os = "macos")))]
+pub(crate) fn parse_macos_scutil_proxy_output(output: &str) -> Option<OsSystemProxyConfig> {
+    let mut http_enabled = false;
+    let mut http_host: Option<&str> = None;
+    let mut http_port: Option<u16> = None;
+    let mut https_enabled = false;
+    let mut https_host: Option<&str> = None;
+    let mut https_port: Option<u16> = None;
+    let mut socks_enabled = false;
+    let mut socks_host: Option<&str> = None;
+    let mut socks_port: Option<u16> = None;
+    let mut bypass_list = Vec::new();
+    let mut in_exceptions_array = false;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if in_exceptions_array {
+            if trimmed == "}" {
+                in_exceptions_array = false;
+            } else if let Some((_, val)) = trimmed.split_once(':') {
+                let entry = val.trim();
+                if !entry.is_empty() {
+                    bypass_list.push(entry.to_string());
+                }
+            }
+            continue;
+        }
+        let Some((key_raw, val_raw)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = key_raw.trim();
+        let val = val_raw.trim();
+        match key {
+            "ExceptionsList" if val.starts_with("<array>") && val.contains('{') => {
+                in_exceptions_array = !val.contains('}');
+            }
+            "HTTPEnable" => http_enabled = val == "1",
+            "HTTPProxy" if !val.is_empty() => http_host = Some(val),
+            "HTTPPort" => http_port = val.parse::<u16>().ok(),
+            "HTTPSEnable" => https_enabled = val == "1",
+            "HTTPSProxy" if !val.is_empty() => https_host = Some(val),
+            "HTTPSPort" => https_port = val.parse::<u16>().ok(),
+            "SOCKSEnable" => socks_enabled = val == "1",
+            "SOCKSProxy" if !val.is_empty() => socks_host = Some(val),
+            "SOCKSPort" => socks_port = val.parse::<u16>().ok(),
+            _ => {}
+        }
+    }
+
+    let cfg = OsSystemProxyConfig {
+        http: if http_enabled {
+            http_host.and_then(|h| format_host_port_proxy("http", h, http_port))
+        } else {
+            None
+        },
+        https: if https_enabled {
+            https_host.and_then(|h| format_host_port_proxy("http", h, https_port))
+        } else {
+            None
+        },
+        socks: if socks_enabled {
+            socks_host.and_then(|h| format_host_port_proxy("socks5h", h, socks_port))
+        } else {
+            None
+        },
+        bypass_list,
+    };
+
+    (cfg.http.is_some() || cfg.https.is_some() || cfg.socks.is_some()).then_some(cfg)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OsSystemProxyConfig {
+    pub(crate) fn proxy_for_url(&self, url: &url::Url) -> Option<String> {
+        if matches_os_proxy_bypass(url, &self.bypass_list) {
+            return None;
+        }
+        match url.scheme() {
+            "http" => self.http.clone().or_else(|| self.socks.clone()),
+            "https" => self.https.clone().or_else(|| self.socks.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn any_proxy(&self) -> Option<String> {
+        if self.bypass_list.iter().any(|e| e.trim() == "*") {
+            return None;
+        }
+        self.socks
+            .clone()
+            .or_else(|| self.https.clone())
+            .or_else(|| self.http.clone())
+    }
+}
+
+/// Sign-extended `HKEY_CURRENT_USER` (`0x8000_0001` as signed 32-bit `LONG`, then widened to
+/// `isize` so 64-bit Windows sees `0xFFFF_FFFF_8000_0001`, matching `winreg.h`).
+#[cfg(all(not(target_arch = "wasm32"), any(test, windows)))]
+pub(crate) const WIN32_HKEY_CURRENT_USER_BITS: isize = 0x8000_0001u32 as i32 as isize;
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, windows, target_os = "macos")))]
+type OsProxyCacheEntry = (std::time::Instant, Option<OsSystemProxyConfig>);
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, windows, target_os = "macos")))]
+fn os_proxy_cache() -> &'static std::sync::RwLock<Option<OsProxyCacheEntry>> {
+    static CACHE: OnceLock<std::sync::RwLock<Option<OsProxyCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, windows, target_os = "macos")))]
+fn cached_os_system_proxy_nonblocking() -> Option<OsSystemProxyConfig> {
+    let guard = match os_proxy_cache().try_read() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    guard
+        .as_ref()
+        .and_then(|(_captured_at, cached)| cached.clone())
+}
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(any(test, windows, target_os = "macos"))
+))]
+fn cached_os_system_proxy_nonblocking() -> Option<OsSystemProxyConfig> {
+    None
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix, any(test, target_os = "macos")))]
+#[allow(dead_code)]
+const OS_PROXY_CMD_TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[cfg(all(not(target_arch = "wasm32"), unix, any(test, target_os = "macos")))]
+const MAX_OS_PROXY_CMD_STDOUT_BYTES: u64 = 64 * 1024;
+
+#[cfg(all(not(target_arch = "wasm32"), unix, any(test, target_os = "macos")))]
+pub(crate) fn run_command_stdout_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: Duration,
+) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    let deadline = Instant::now() + timeout;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    if std::thread::Builder::new()
+        .name("s3nomi-os-proxy-read".to_string())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout
+                .take(MAX_OS_PROXY_CMD_STDOUT_BYTES)
+                .read_to_end(&mut buf);
+            let _ = tx.send(buf);
+        })
+        .is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(15).min(deadline - now));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+
+    if !status.success() {
+        return None;
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let bytes = rx.recv_timeout(remaining).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(all(any(windows, target_os = "macos"), not(test)))]
+const OS_PROXY_CACHE_TTL: Duration = Duration::from_secs(5);
+
+#[cfg(all(windows, not(test)))]
+fn run_os_system_proxy_probe() -> Option<OsSystemProxyConfig> {
+    use std::ffi::c_void;
+
+    type Hkey = *mut c_void;
+    const HKEY_CURRENT_USER: Hkey = WIN32_HKEY_CURRENT_USER_BITS as Hkey;
+    const KEY_READ: u32 = 0x0002_0019;
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
+    const REG_DWORD: u32 = 4;
+    const ERROR_SUCCESS: i32 = 0;
+    const MAX_REG_STR_BYTES: u32 = 8192;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: Hkey,
+            sub_key: *const u16,
+            options: u32,
+            sam_desired: u32,
+            phk_result: *mut Hkey,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: Hkey,
+            value_name: *const u16,
+            reserved: *const u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: Hkey) -> i32;
+    }
+
+    struct RegKeyGuard(Hkey);
+    impl Drop for RegKeyGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = RegCloseKey(self.0);
+                }
+            }
+        }
+    }
+
+    fn to_wide_nul(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn query_dword(hkey: Hkey, name: &str) -> Option<u32> {
+        let name_w = to_wide_nul(name);
+        let mut reg_type = 0u32;
+        let mut data = [0u8; 4];
+        let mut data_len = data.len() as u32;
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name_w.as_ptr(),
+                std::ptr::null(),
+                &mut reg_type,
+                data.as_mut_ptr(),
+                &mut data_len,
+            )
+        };
+        if status == ERROR_SUCCESS && reg_type == REG_DWORD && data_len == 4 {
+            Some(u32::from_le_bytes(data))
+        } else {
+            None
+        }
+    }
+
+    fn query_string(hkey: Hkey, name: &str) -> Option<String> {
+        let name_w = to_wide_nul(name);
+        let mut reg_type = 0u32;
+        let mut data_len = 0u32;
+        let size_status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name_w.as_ptr(),
+                std::ptr::null(),
+                &mut reg_type,
+                std::ptr::null_mut(),
+                &mut data_len,
+            )
+        };
+        if size_status != ERROR_SUCCESS
+            || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ)
+            || data_len == 0
+            || data_len > MAX_REG_STR_BYTES
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; data_len as usize];
+        let mut actual_len = data_len;
+        let read_status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name_w.as_ptr(),
+                std::ptr::null(),
+                &mut reg_type,
+                buf.as_mut_ptr(),
+                &mut actual_len,
+            )
+        };
+        if read_status != ERROR_SUCCESS
+            || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ)
+            || actual_len == 0
+        {
+            return None;
+        }
+        let used = (actual_len as usize).min(buf.len()) & !1;
+        let wide: Vec<u16> = buf[..used]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let trimmed_len = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+        Some(String::from_utf16_lossy(&wide[..trimmed_len]))
+    }
+
+    let subkey = to_wide_nul("Software\\Microsoft\\CurrentVersion\\Internet Settings");
+    let mut hkey: Hkey = std::ptr::null_mut();
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if status != ERROR_SUCCESS || hkey.is_null() {
+        return None;
+    }
+    let _key_guard = RegKeyGuard(hkey);
+    if query_dword(hkey, "ProxyEnable").unwrap_or(0) == 0 {
+        return None;
+    }
+    let server = query_string(hkey, "ProxyServer")?;
+    let override_list = query_string(hkey, "ProxyOverride");
+    parse_windows_wininet_proxy_config(&server, override_list.as_deref())
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn run_os_system_proxy_probe() -> Option<OsSystemProxyConfig> {
+    let mut cmd = std::process::Command::new("/usr/sbin/scutil");
+    cmd.arg("--proxy");
+    let stdout = run_command_stdout_with_timeout(&mut cmd, OS_PROXY_CMD_TIMEOUT)?;
+    parse_macos_scutil_proxy_output(&stdout)
+}
+
+#[cfg(all(any(windows, target_os = "macos"), not(test)))]
+fn probe_os_system_proxy() -> Option<OsSystemProxyConfig> {
+    use std::time::Instant;
+
+    let cache = os_proxy_cache();
+    {
+        let guard = cache.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((captured_at, ref cached)) = *guard {
+            if captured_at.elapsed() < OS_PROXY_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+
+    // Run OS subprocess/registry probe strictly outside the cache lock so concurrent callers
+    // and non-blocking UI-thread `try_read()` readers never stall on OS I/O.
+    let started_at = Instant::now();
+    let parsed = run_os_system_proxy_probe();
+
+    {
+        let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_none_or(|(prev, _)| *prev <= started_at) {
+            *guard = Some((started_at, parsed.clone()));
+        }
+    }
+    parsed
+}
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(test, not(any(windows, target_os = "macos")))
+))]
+fn probe_os_system_proxy() -> Option<OsSystemProxyConfig> {
+    None
+}
+
+/// Warms the cached OS system proxy snapshot on worker/async threads so synchronous
+/// UI-thread callers can read it without blocking on subprocess or registry I/O.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn warm_os_system_proxy_cache() {
+    let _ = probe_os_system_proxy();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_proxy_for_url_with_inputs<F>(
+    url: &url::Url,
+    explicit: Option<ExplicitProxyConfig>,
+    get_env: F,
+    os_proxy: Option<&OsSystemProxyConfig>,
+) -> Option<String>
 where
     F: Fn(&str) -> Option<String>,
 {
-    let explicit = explicit_proxy_config_global();
     let allow_loopback = explicit
         .as_ref()
         .is_some_and(|cfg| cfg.allow_loopback_target);
@@ -336,22 +1008,219 @@ where
             return None;
         }
     }
-    match url.scheme() {
-        "http" => first_non_empty_env(
-            &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
-            &get_env,
-        ),
-        "https" => first_non_empty_env(
-            &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
-            &get_env,
-        ),
-        _ => None,
+    let any_env_proxy_set = first_non_empty_env(
+        &[
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ],
+        &get_env,
+    )
+    .is_some();
+    if any_env_proxy_set {
+        return match url.scheme() {
+            "http" => first_non_empty_env(
+                &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+                &get_env,
+            ),
+            "https" => first_non_empty_env(
+                &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+                &get_env,
+            ),
+            _ => None,
+        };
     }
+    os_proxy.and_then(|cfg| cfg.proxy_for_url(url))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resolve_proxy_for_url_with_os<F>(
+    url: &url::Url,
+    get_env: F,
+    os_proxy: Option<&OsSystemProxyConfig>,
+) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    resolve_proxy_for_url_with_inputs(url, explicit_proxy_config_global(), get_env, os_proxy)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn resolve_proxy_for_url_with<F>(url: &url::Url, get_env: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    resolve_proxy_for_url_with_os(url, get_env, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn active_endpoint_store() -> &'static std::sync::RwLock<Option<String>> {
+    static STORE: OnceLock<std::sync::RwLock<Option<String>>> = OnceLock::new();
+    STORE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Records or clears the active endpoint used when evaluating environment proxy suppression
+/// (`privacy_proxy_read_global()`) with loopback and `NO_PROXY` bypass parity.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_active_endpoint_global(endpoint: Option<&str>) {
+    let next = endpoint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut guard = active_endpoint_store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = next;
+}
+
+/// Returns the active endpoint recorded for environment proxy suppression checks, if any.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn active_endpoint_global() -> Option<String> {
+    active_endpoint_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn active_env_or_explicit_proxy_for_endpoint_with_inputs<F>(
+    endpoint: Option<&str>,
+    explicit: Option<ExplicitProxyConfig>,
+    get_env: F,
+    os_proxy: Option<&OsSystemProxyConfig>,
+) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(raw_ep) = endpoint.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(parsed) = url::Url::parse(raw_ep) {
+            return resolve_proxy_for_url_with_inputs(&parsed, explicit, get_env, os_proxy);
+        }
+    }
+    if let Some(cfg) = explicit {
+        return Some(cfg.url);
+    }
+    if let Some(no_proxy) = first_non_empty_env(&["NO_PROXY", "no_proxy"], &get_env) {
+        if no_proxy.split(',').any(|entry| entry.trim() == "*") {
+            return None;
+        }
+    }
+    if let Some(env_proxy) = first_non_empty_env(
+        &[
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ],
+        &get_env,
+    ) {
+        return Some(env_proxy);
+    }
+    os_proxy.and_then(|cfg| cfg.any_proxy())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn active_env_or_explicit_proxy_for_endpoint_with_os<F>(
+    endpoint: Option<&str>,
+    get_env: F,
+    os_proxy: Option<&OsSystemProxyConfig>,
+) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    active_env_or_explicit_proxy_for_endpoint_with_inputs(
+        endpoint,
+        explicit_proxy_config_global(),
+        get_env,
+        os_proxy,
+    )
+}
+
+/// Resolves an active explicit or environment proxy URL (`ALL_PROXY`, `HTTPS_PROXY`,
+/// `HTTP_PROXY` and lowercase variants) for `endpoint`, matching `resolve_proxy_for_url_with`
+/// loopback and `NO_PROXY` bypass rules when `endpoint` is a parseable URL.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn active_env_or_explicit_proxy_for_endpoint_with<F>(
+    endpoint: Option<&str>,
+    get_env: F,
+) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    active_env_or_explicit_proxy_for_endpoint_with_os(endpoint, get_env, None)
+}
+
+/// Process-environment wrapper around [`active_env_or_explicit_proxy_for_endpoint_with`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn active_env_or_explicit_proxy_for_endpoint(endpoint: Option<&str>) -> Option<String> {
+    let os_proxy = probe_os_system_proxy();
+    active_env_or_explicit_proxy_for_endpoint_with_os(
+        endpoint,
+        |name| std::env::var(name).ok(),
+        os_proxy.as_ref(),
+    )
+}
+
+/// Non-blocking variant of [`active_env_or_explicit_proxy_for_endpoint`] safe for
+/// `#[frb(sync)]` UI threads: uses `try_read()` for explicit proxy and cached OS proxy state
+/// without spawning subprocesses or querying the Windows registry on cache miss or expiry.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn active_env_or_explicit_proxy_for_endpoint_nonblocking(
+    endpoint: Option<&str>,
+) -> Option<String> {
+    let explicit = explicit_proxy_config_global_nonblocking();
+    let os_proxy = cached_os_system_proxy_nonblocking();
+    active_env_or_explicit_proxy_for_endpoint_with_inputs(
+        endpoint,
+        explicit,
+        |name| std::env::var(name).ok(),
+        os_proxy.as_ref(),
+    )
+}
+
+/// Returns `true` when an explicit or applicable environment proxy suppresses direct Autonomi
+/// QUIC UDP traffic for `endpoint` (unless `allow_direct_udp_with_proxy_global()` is `true`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn effective_proxy_suppresses_direct_udp_for_endpoint(endpoint: Option<&str>) -> bool {
+    if crate::s3_utils::allow_direct_udp_with_proxy_global() {
+        return false;
+    }
+    active_env_or_explicit_proxy_for_endpoint(endpoint).is_some()
+}
+
+/// Non-blocking variant of [`effective_proxy_suppresses_direct_udp_for_endpoint`] safe for
+/// `#[frb(sync)]` UI threads.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn effective_proxy_suppresses_direct_udp_for_endpoint_nonblocking(
+    endpoint: Option<&str>,
+) -> bool {
+    if crate::s3_utils::allow_direct_udp_with_proxy_global() {
+        return false;
+    }
+    active_env_or_explicit_proxy_for_endpoint_nonblocking(endpoint).is_some()
+}
+
+/// Returns `true` when an explicit or applicable environment proxy suppresses direct Autonomi
+/// QUIC UDP traffic for the currently recorded active endpoint (or unconditionally for env
+/// proxies when no active endpoint is recorded and `NO_PROXY` is not `*`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn effective_proxy_suppresses_direct_udp() -> bool {
+    if crate::s3_utils::allow_direct_udp_with_proxy_global() {
+        return false;
+    }
+    let active_ep = active_endpoint_global();
+    active_env_or_explicit_proxy_for_endpoint(active_ep.as_deref()).is_some()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn resolve_proxy_for_url(url: &url::Url) -> Option<String> {
-    resolve_proxy_for_url_with(url, |name| std::env::var(name).ok())
+    let os_proxy = probe_os_system_proxy();
+    resolve_proxy_for_url_with_os(url, |name| std::env::var(name).ok(), os_proxy.as_ref())
 }
 
 /// `true` when a transport error proves the request bytes were already handed to the network

@@ -1787,29 +1787,33 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
 
     // 3. Get decrypted (force gateway https) + raw ciphertext
     let out_plain = tmp.path().join("downloaded.txt");
-    crate::vault_cmds::cmd_get(
-        &args,
-        "s3://vault-cli/archive/copied.txt",
-        &out_plain,
-        false,
-        true,
-        false,
-        &state,
-    )
-    .expect("cmd_get decrypted");
-    assert_eq!(std::fs::read(&out_plain).expect("read plain"), plaintext);
-
     let out_raw = tmp.path().join("downloaded.raw");
-    crate::vault_cmds::cmd_get(
-        &args,
-        "s3://vault-cli/archive/copied.txt",
-        &out_raw,
-        true,
-        true,
-        false,
-        &state,
-    )
-    .expect("cmd_get raw");
+    {
+        let _proxy_lock = CLI_PROXY_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::vault_cmds::cmd_get(
+            &args,
+            "s3://vault-cli/archive/copied.txt",
+            &out_plain,
+            false,
+            true,
+            false,
+            &state,
+        )
+        .expect("cmd_get decrypted");
+        crate::vault_cmds::cmd_get(
+            &args,
+            "s3://vault-cli/archive/copied.txt",
+            &out_raw,
+            true,
+            true,
+            false,
+            &state,
+        )
+        .expect("cmd_get raw");
+    }
+    assert_eq!(std::fs::read(&out_plain).expect("read plain"), plaintext);
     assert!(std::fs::read(&out_raw)
         .expect("read raw")
         .starts_with(b"S3N\x03"));
@@ -2093,6 +2097,7 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
 
 #[test]
 fn test_proxy_override_opsec_warning_and_parsers() {
+    let _guard = CliProxyEnvGuard::acquire_cleared();
     // URI, TTL, and newline stripping helpers
     assert_eq!(
         parse_s3_target("s3://my-bucket/dir/file.bin", None).expect("uri"),
@@ -2162,6 +2167,431 @@ fn test_proxy_override_opsec_warning_and_parsers() {
         .expect("loopback flag");
     set_explicit_proxy_url_global(None).expect("clear proxy");
     assert_eq!(explicit_proxy_url_global(), None);
+}
+
+static CLI_PROXY_ENV_MUTEX: Mutex<()> = Mutex::new(());
+
+struct CliProxyEnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    saved_explicit_proxy: Option<(String, bool)>,
+    saved_active_endpoint: Option<String>,
+    saved_allow_direct_udp: bool,
+    saved_explicit_privacy_proxy: bool,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl CliProxyEnvGuard {
+    const KEYS: [&'static str; 10] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "S3NOMI_PROXY",
+        "S3NOMI_ENDPOINT",
+    ];
+
+    fn acquire_cleared() -> Self {
+        let lock = CLI_PROXY_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let saved = Self::KEYS
+            .iter()
+            .map(|&k| (k, std::env::var_os(k)))
+            .collect::<Vec<_>>();
+        for k in Self::KEYS {
+            std::env::remove_var(k);
+        }
+        let saved_explicit_proxy = explicit_proxy_url_global().map(|u| {
+            (
+                u,
+                rust_lib_s3nomi_app::s3_client::explicit_proxy_allows_loopback_global(),
+            )
+        });
+        let saved_active_endpoint = rust_lib_s3nomi_app::s3_client::active_endpoint_global();
+        let saved_allow_direct_udp =
+            rust_lib_s3nomi_app::s3_utils::allow_direct_udp_with_proxy_global();
+        let saved_explicit_privacy_proxy =
+            rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global();
+        let _ = set_explicit_proxy_url_global(None);
+        rust_lib_s3nomi_app::s3_client::set_active_endpoint_global(None);
+        rust_lib_s3nomi_app::s3_utils::set_allow_direct_udp_with_proxy_global(false);
+        rust_lib_s3nomi_app::s3_utils::set_privacy_proxy_read_global(false);
+        Self {
+            saved,
+            saved_explicit_proxy,
+            saved_active_endpoint,
+            saved_allow_direct_udp,
+            saved_explicit_privacy_proxy,
+            _lock: lock,
+        }
+    }
+}
+
+impl Drop for CliProxyEnvGuard {
+    fn drop(&mut self) {
+        for (k, v) in self.saved.drain(..) {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        match self.saved_explicit_proxy.take() {
+            Some((url, allow_loopback)) => {
+                let _ = set_explicit_proxy_url_global_with_loopback(Some(&url), allow_loopback);
+            }
+            None => {
+                let _ = set_explicit_proxy_url_global(None);
+            }
+        }
+        rust_lib_s3nomi_app::s3_client::set_active_endpoint_global(
+            self.saved_active_endpoint.as_deref(),
+        );
+        rust_lib_s3nomi_app::s3_utils::set_allow_direct_udp_with_proxy_global(
+            self.saved_allow_direct_udp,
+        );
+        rust_lib_s3nomi_app::s3_utils::set_privacy_proxy_read_global(
+            self.saved_explicit_privacy_proxy,
+        );
+    }
+}
+
+#[test]
+fn env_all_and_https_proxy_force_privacy_proxy_read_and_block_open_share_udp() {
+    let _guard = CliProxyEnvGuard::acquire_cleared();
+    let tmp = TempDirGuard::new("cli_env_proxy");
+
+    // 1. ALL_PROXY suppresses direct UDP without --proxy or S3NOMI_PROXY
+    std::env::set_var("ALL_PROXY", "socks5h://user:topsecret@127.0.0.1:9050");
+    let mut args = test_global_args("https://s3.s3nomi.net", tmp.path());
+    args.endpoint = None;
+    configure_global_transport(&args).expect("configure with ALL_PROXY");
+    assert!(
+        privacy_proxy_read_global(),
+        "ALL_PROXY must automatically enable privacy_proxy_read_global"
+    );
+    assert!(
+        !rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global(),
+        "env-only ALL_PROXY must not latch explicit privacy_proxy_read_global"
+    );
+    assert!(
+        !rust_lib_s3nomi_app::s3_utils::allow_direct_udp_with_proxy_global(),
+        "allow_direct_udp_with_proxy_global must stay false by default"
+    );
+
+    let mut resolved =
+        crate::auth::ResolvedCliConfig::resolve(&args, false, false).expect("resolve config");
+    assert!(resolved.proxy_active);
+    assert!(!resolved.force_privacy_proxy_read);
+    let session = resolved.build_session(None).expect("build session");
+    assert!(session.privacy_proxy_read());
+    assert!(
+        !rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global(),
+        "build_session must not latch explicit privacy_proxy_read_global for env-only proxy"
+    );
+
+    let err = crate::share_cmds::cmd_open_share(
+        &args,
+        "https://app.s3nomi.net/s/sh_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        &tmp.path().join("blocked_all_proxy.bin"),
+        None,
+        false,
+    )
+    .expect_err("open-share must refuse UDP leak under ALL_PROXY");
+    assert_eq!(
+        err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::OutOfBandUdpBlocked
+    );
+
+    // 2. HTTPS_PROXY suppresses direct UDP for remote HTTPS endpoints without latching global opt-in
+    std::env::remove_var("ALL_PROXY");
+    std::env::set_var("HTTPS_PROXY", "http://user:topsecret@proxy.example:8080");
+    let https_args = test_global_args("https://s3.s3nomi.net", tmp.path());
+    configure_global_transport(&https_args).expect("configure with HTTPS_PROXY");
+    assert!(privacy_proxy_read_global());
+    assert!(!rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global());
+    let resolved_https =
+        crate::auth::ResolvedCliConfig::resolve(&https_args, false, false).expect("resolve https");
+    assert!(resolved_https.proxy_active);
+    assert!(!resolved_https.force_privacy_proxy_read);
+
+    // 3. HTTP_PROXY suppresses direct UDP for non-loopback HTTP endpoints without latching global opt-in
+    std::env::remove_var("HTTPS_PROXY");
+    std::env::set_var("HTTP_PROXY", "http://user:topsecret@proxy.example:8080");
+    let http_args = test_global_args("http://remote.example:8080", tmp.path());
+    configure_global_transport(&http_args).expect("configure with HTTP_PROXY");
+    assert!(privacy_proxy_read_global());
+    assert!(!rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global());
+    let resolved_http =
+        crate::auth::ResolvedCliConfig::resolve(&http_args, false, false).expect("resolve http");
+    assert!(resolved_http.proxy_active);
+    assert!(!resolved_http.force_privacy_proxy_read);
+}
+
+#[test]
+fn loopback_and_no_proxy_endpoints_do_not_trigger_cli_env_proxy_suppression() {
+    let _guard = CliProxyEnvGuard::acquire_cleared();
+    let tmp = TempDirGuard::new("cli_env_bypass");
+
+    std::env::set_var("ALL_PROXY", "socks5h://127.0.0.1:9050");
+    std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+
+    let loopback_args = test_global_args("http://127.0.0.1:9120", tmp.path());
+    configure_global_transport(&loopback_args).expect("configure loopback");
+    assert!(!privacy_proxy_read_global());
+    let resolved_loopback =
+        crate::auth::ResolvedCliConfig::resolve(&loopback_args, false, false).expect("resolve");
+    assert!(!resolved_loopback.proxy_active);
+    assert!(!resolved_loopback.force_privacy_proxy_read);
+
+    std::env::set_var("NO_PROXY", "s3.s3nomi.net");
+    let no_proxy_args = test_global_args("https://s3.s3nomi.net", tmp.path());
+    configure_global_transport(&no_proxy_args).expect("configure NO_PROXY");
+    assert!(!privacy_proxy_read_global());
+    let resolved_no_proxy =
+        crate::auth::ResolvedCliConfig::resolve(&no_proxy_args, false, false).expect("resolve");
+    assert!(!resolved_no_proxy.proxy_active);
+    assert!(!resolved_no_proxy.force_privacy_proxy_read);
+}
+
+#[test]
+fn allow_direct_udp_flag_overrides_env_proxy_and_opsec_warning_redacts_userinfo() {
+    let _guard = CliProxyEnvGuard::acquire_cleared();
+    let tmp = TempDirGuard::new("cli_env_allow_udp");
+
+    let socks_proxy = "socks5h://user:topsecret@127.0.0.1:9050";
+    let http_proxy = "http://alice:hunter2secret@proxy.example:8080";
+    let schemeless_proxy = "user:topsecret@proxy.example:8080";
+    let schemeless_scheme_like_password = "user:p://word@proxy.example:8080";
+    std::env::set_var("ALL_PROXY", socks_proxy);
+
+    let mut args = test_global_args("https://s3.s3nomi.net", tmp.path());
+    args.allow_direct_udp_with_proxy = true;
+    configure_global_transport(&args).expect("configure with allow-direct-udp-with-proxy");
+    assert!(rust_lib_s3nomi_app::s3_utils::allow_direct_udp_with_proxy_global());
+    assert!(!privacy_proxy_read_global());
+
+    let resolved = crate::auth::ResolvedCliConfig::resolve(&args, false, false).expect("resolve");
+    assert!(resolved.proxy_active);
+    assert!(!resolved.force_privacy_proxy_read);
+
+    for (proxy, secret) in [
+        (socks_proxy, "topsecret"),
+        (http_proxy, "hunter2secret"),
+        (schemeless_proxy, "topsecret"),
+    ] {
+        for allow_udp in [false, true] {
+            let msg = crate::auth::format_proxy_opsec_warning(
+                "environment proxy (ALL_PROXY/HTTPS_PROXY/HTTP_PROXY)",
+                proxy,
+                allow_udp,
+            );
+            assert!(msg.starts_with("WARNING [OpSec]:"), "unexpected msg: {msg}");
+            assert!(
+                msg.contains("[REDACTED]"),
+                "expected redacted userinfo in warning: {msg}"
+            );
+            assert!(
+                !msg.contains(secret),
+                "proxy password leaked in OpSec warning: {msg}"
+            );
+        }
+    }
+
+    for allow_udp in [false, true] {
+        let msg = crate::auth::format_proxy_opsec_warning(
+            "environment proxy (ALL_PROXY/HTTPS_PROXY/HTTP_PROXY)",
+            schemeless_scheme_like_password,
+            allow_udp,
+        );
+        assert!(msg.starts_with("WARNING [OpSec]:"), "unexpected msg: {msg}");
+        assert!(
+            msg.contains("[REDACTED]@proxy.example:8080"),
+            "expected redacted userinfo in warning: {msg}"
+        );
+        for leaked in ["user", "p://", "word"] {
+            assert!(
+                !msg.contains(leaked),
+                "schemeless proxy credential fragment '{leaked}' leaked in OpSec warning: {msg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn open_share_blocks_raw_udp_for_remote_share_url_even_with_loopback_env_endpoint() {
+    let _guard = CliProxyEnvGuard::acquire_cleared();
+    let tmp = TempDirGuard::new("cli_open_share_remote_env_proxy");
+
+    std::env::set_var("S3NOMI_ENDPOINT", "http://127.0.0.1:9120");
+    std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+
+    let mut args = test_global_args("", tmp.path());
+    args.endpoint = None;
+    configure_global_transport(&args).expect("configure loopback S3NOMI_ENDPOINT");
+    assert!(
+        !privacy_proxy_read_global(),
+        "loopback S3NOMI_ENDPOINT must not suppress direct UDP globally"
+    );
+
+    let dest = tmp.path().join("share.bin");
+    let err = crate::share_cmds::cmd_open_share(
+        &args,
+        "https://app.s3nomi.net/s/0123456789abcdef#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        &dest,
+        None,
+        false,
+    )
+    .expect_err("open-share to remote HTTPS origin must fail closed under HTTPS_PROXY");
+    assert_eq!(
+        err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::OutOfBandUdpBlocked
+    );
+}
+
+#[test]
+fn open_share_allows_no_proxy_target_when_endpoint_is_unset_under_https_proxy() {
+    let _guard = CliProxyEnvGuard::acquire_cleared();
+    let tmp = TempDirGuard::new("cli_open_share_no_proxy_unset_ep");
+
+    std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+    std::env::set_var("NO_PROXY", "app.s3nomi.net");
+
+    let mut args = test_global_args("", tmp.path());
+    args.endpoint = None;
+    configure_global_transport(&args).expect("configure without endpoint hint");
+    assert!(
+        !rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global(),
+        "env-only HTTPS_PROXY with unset endpoint must not latch explicit privacy_proxy_read_global"
+    );
+
+    let dest = tmp.path().join("share.bin");
+    let err = crate::share_cmds::cmd_open_share(
+        &args,
+        "https://app.s3nomi.net/s/invalid#short",
+        &dest,
+        None,
+        false,
+    )
+    .expect_err("malformed share link should fail locally after passing proxy gate");
+    assert_ne!(
+        err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::OutOfBandUdpBlocked,
+        "NO_PROXY-matched share target must not be blocked with OutOfBandUdpBlocked"
+    );
+}
+
+#[test]
+fn open_share_allows_https_target_when_only_http_proxy_is_set_and_endpoint_is_unset() {
+    let _guard = CliProxyEnvGuard::acquire_cleared();
+    let tmp = TempDirGuard::new("cli_open_share_http_proxy_https_target");
+
+    std::env::set_var("HTTP_PROXY", "http://proxy.example:8080");
+
+    let mut args = test_global_args("", tmp.path());
+    args.endpoint = None;
+    configure_global_transport(&args).expect("configure without endpoint hint");
+    assert!(
+        !rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global(),
+        "env-only HTTP_PROXY with unset endpoint must not latch explicit privacy_proxy_read_global"
+    );
+
+    let dest = tmp.path().join("share.bin");
+    let err = crate::share_cmds::cmd_open_share(
+        &args,
+        "https://app.s3nomi.net/s/invalid#short",
+        &dest,
+        None,
+        false,
+    )
+    .expect_err("malformed share link should fail locally after passing proxy gate");
+    assert_ne!(
+        err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::OutOfBandUdpBlocked,
+        "HTTP_PROXY without HTTPS_PROXY/ALL_PROXY must not block HTTPS share targets"
+    );
+}
+
+#[test]
+fn loopback_profile_does_not_latch_privacy_proxy_read_or_suppress_quic_under_https_proxy() {
+    use rust_lib_s3nomi_app::local_profile::{KitMode, ParsedRecoveryKitV1, ProfilePathMode};
+
+    let _guard = CliProxyEnvGuard::acquire_cleared();
+    let tmp = TempDirGuard::new("cli_loopback_profile_https_proxy");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("state store");
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["vault-cli".to_string()],
+        ..Default::default()
+    });
+
+    let claim_kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Claim,
+        endpoint: srv.url(),
+        tenant: "cli-test-tenant".to_string(),
+        bucket: "vault-cli".to_string(),
+        access_key: "LOOPBACK_AK".to_string(),
+        secret_key: "LOOPBACK_SK".to_string(),
+        vault_key: Some([0x42u8; 32]),
+        path_mode: ProfilePathMode::Siv,
+    };
+    let claim_path = tmp.path().join("loopback.s3nomi-kit");
+    write_test_secret_file(
+        &claim_path,
+        claim_kit.to_canonical_json_bytes().expect("claim bytes"),
+    );
+    let lp_file = tmp.path().join("local_pin.txt");
+    write_test_secret_file(&lp_file, "correct-local-unlock-phrase-99\n");
+    let prof_path = tmp.path().join("loopback.s3nomi-profile.v3");
+
+    let mut claim_args = test_global_args(&srv.url(), &state_dir);
+    claim_args.endpoint = None;
+    claim_args.tenant = None;
+    claim_args.bucket = None;
+    claim_args.access_key = None;
+    claim_args.local_passphrase_file = Some(lp_file.clone());
+    crate::onboarding_cmds::cmd_claim(
+        &claim_args,
+        Some(&claim_path.display().to_string()),
+        false,
+        Some(&prof_path),
+        None,
+        false,
+        false,
+        false,
+        &state,
+    )
+    .expect("seal loopback profile");
+
+    // Re-open with unset endpoint and HTTPS_PROXY active.
+    std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+    let mut args = test_global_args("", &state_dir);
+    args.endpoint = None;
+    args.tenant = Some("cli-test-tenant".to_string());
+    args.bucket = None;
+    args.access_key = None;
+    args.profile = Some(prof_path);
+    args.local_passphrase_file = Some(lp_file);
+
+    configure_global_transport(&args).expect("configure without endpoint hint");
+    assert!(!rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global());
+
+    let mut resolved =
+        crate::auth::ResolvedCliConfig::resolve(&args, false, false).expect("resolve profile");
+    assert!(resolved.endpoint.starts_with("http://127.0.0.1:"));
+    assert!(!resolved.proxy_active);
+    assert!(!resolved.force_privacy_proxy_read);
+    assert!(!rust_lib_s3nomi_app::s3_utils::explicit_privacy_proxy_read_global());
+    assert!(!privacy_proxy_read_global());
+
+    let session = resolved
+        .build_session(None)
+        .expect("build loopback session");
+    assert!(!session.privacy_proxy_read());
+    assert!(!privacy_proxy_read_global());
 }
 
 #[test]
@@ -3409,16 +3839,21 @@ fn test_cli_siv_path_mode_interop_put_ls_cp_sync_manifest_share_rm_get() {
         .expect("SIV cmd_ls versions");
 
     let cli_get = tmp.path().join("tax_out.pdf");
-    crate::vault_cmds::cmd_get(
-        &args,
-        "s3://siv-cli/docs/2026/tax_return.pdf",
-        &cli_get,
-        false,
-        true,
-        false,
-        &state,
-    )
-    .expect("SIV cmd_get");
+    {
+        let _proxy_lock = CLI_PROXY_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::vault_cmds::cmd_get(
+            &args,
+            "s3://siv-cli/docs/2026/tax_return.pdf",
+            &cli_get,
+            false,
+            true,
+            false,
+            &state,
+        )
+        .expect("SIV cmd_get");
+    }
     assert_eq!(
         std::fs::read(&cli_get).expect("read"),
         b"SIV Tax Return Confidential Payload 2026"
@@ -4186,16 +4621,21 @@ fn share_create_raw_ciphertext_reupload_standalone_preserves_verified_s3n_bind_a
 
     // Strict vault read must succeed after raw-ciphertext reupload.
     let dl_out = tmp.path().join("doc_out.txt");
-    crate::vault_cmds::cmd_get(
-        &args,
-        "s3://vault-raw-bind/docs/doc.txt",
-        &dl_out,
-        false,
-        true,
-        true,
-        &state,
-    )
-    .expect("strict vault read must succeed with preserved s3n_bind");
+    {
+        let _proxy_lock = CLI_PROXY_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::vault_cmds::cmd_get(
+            &args,
+            "s3://vault-raw-bind/docs/doc.txt",
+            &dl_out,
+            false,
+            true,
+            true,
+            &state,
+        )
+        .expect("strict vault read must succeed with preserved s3n_bind");
+    }
     assert_eq!(
         std::fs::read(&dl_out).expect("read dl_out"),
         b"secret-v3-doc-for-raw-reupload"

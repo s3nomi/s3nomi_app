@@ -2330,7 +2330,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get privacyProxyReadToggleSubtitle =>
-      'डिफ़ॉल्ट बंद (0-ईग्रेस सीधा Autonomi P2P)। P2P स्टोरेज नोड्स से अपना IP छिपाने के लिए सक्षम करें; गेटवे HTTPS डाउनलोड आपकी 10x वार्षिक ईग्रेस सीमा में गिने जाते हैं और सार्वजनिक /s/ लिंक पर लागू नहीं होते।';
+      'Web Vault में डिफ़ॉल्ट रूप से चालू और डेस्कटॉप व मोबाइल पर बंद (0-ईग्रेस सीधा Autonomi P2P)। P2P नोड्स से अपना IP छिपाने के लिए गेटवे HTTPS से डाउनलोड रूट करता है; यह आपकी 10x वार्षिक ईग्रेस सीमा में गिना जाता है और सार्वजनिक /s/ लिंक पर लागू नहीं होता।';
 
   @override
   String get privacyProxyReadActiveBadge =>

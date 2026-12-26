@@ -3639,7 +3639,7 @@ abstract class AppLocalizations {
   /// Explanatory subtitle for the opt-in Privacy Proxy Read toggle.
   ///
   /// In en, this message translates to:
-  /// **'Default OFF (0-egress direct Autonomi P2P). Enable to hide your client IP from P2P storage peers; gateway HTTPS downloads count toward your 10x annual egress allowance and never apply to public /s/ links.'**
+  /// **'Default ON in Web Vault, OFF on Desktop & Mobile (0-egress direct Autonomi P2P). Routes downloads via gateway HTTPS to hide your client IP from P2P peers; counts toward your 10x annual egress allowance and never applies to public /s/ links.'**
   String get privacyProxyReadToggleSubtitle;
 
   /// Badge text displayed when Privacy Proxy Read is active and direct P2P Verify-on-Commit spot-checks are skipped.

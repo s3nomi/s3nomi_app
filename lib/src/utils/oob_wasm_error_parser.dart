@@ -9,6 +9,23 @@ abstract final class OobWasmInteropCodec {
   static final RegExp _embeddedWireTagPattern = RegExp(
     r'\[s3nomi:([A-Za-z0-9_]+)\]\s*',
   );
+  static final RegExp _udpBlockedPolicyPattern = RegExp(
+    r'disable_non_proxied_udp|(?:zero|no)\s+local\s+ice\s+candidates|ice\s+candidate\s+gathering\s+blocked|non-proxied\s+udp\s+(?:is\s+)?blocked',
+    caseSensitive: false,
+  );
+
+  /// Returns a structured [S3nomiErrorCode.outOfBandUdpBlocked] error when [privacyProxyActive]
+  /// is enabled so Web OOB WebRTC callers fail closed before loading `web/pkg-oob/` or opening
+  /// direct UDP sockets.
+  static S3nomiError? privacyProxyWebrtcGuardError({
+    required bool privacyProxyActive,
+  }) {
+    if (!privacyProxyActive) return null;
+    return const S3nomiError(
+      code: S3nomiErrorCode.outOfBandUdpBlocked,
+      message: 'Privacy Proxy Read is active; direct WebRTC UDP suppressed',
+    );
+  }
 
   /// Splits a comma-, semicolon-, or newline-delimited custom WebRTC Direct bootstrap seed input
   /// into trimmed non-empty multiaddress strings.
@@ -85,6 +102,13 @@ abstract final class OobWasmInteropCodec {
       }
       return S3nomiError(
         code: wireCode,
+        message: cleanedMessage.isEmpty ? trimmed : cleanedMessage,
+      );
+    }
+
+    if (_udpBlockedPolicyPattern.hasMatch(trimmed)) {
+      return S3nomiError(
+        code: S3nomiErrorCode.outOfBandUdpBlocked,
         message: cleanedMessage.isEmpty ? trimmed : cleanedMessage,
       );
     }

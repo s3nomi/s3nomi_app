@@ -2307,6 +2307,67 @@ fn pool_get_or_connect_rejects_ipv6_only_custom_seeds_before_dialing() {
 }
 
 #[test]
+fn pool_refuses_cached_and_newly_connected_clients_under_explicit_privacy_proxy() {
+    use crate::s3_utils::{explicit_privacy_proxy_read_global, set_privacy_proxy_read_global};
+
+    struct PrivacyProxyGuard(bool);
+    impl Drop for PrivacyProxyGuard {
+        fn drop(&mut self) {
+            set_privacy_proxy_read_global(self.0);
+        }
+    }
+
+    let _pp_write = crate::s3_utils::privacy_proxy_test_write_lock();
+    let _restore = PrivacyProxyGuard(explicit_privacy_proxy_read_global());
+    set_privacy_proxy_read_global(false);
+
+    let pool = OobClientPool::new();
+    let source = OobBootstrapSource::LocalDevnet {
+        port_hint: Some(19125),
+    };
+    let client = block_on_oob(async {
+        let net = ant_core::data::Network::new(&[], true, false)
+            .await
+            .expect("bind loopback client node");
+        Arc::new(ant_core::data::Client::from_network(
+            net,
+            ant_core::data::ClientConfig::default(),
+        ))
+    });
+
+    // 1. Cached entry must be evicted and rejected with OutOfBandUdpBlocked once the explicit
+    //    privacy proxy toggle becomes true.
+    pool.insert_test_client(source.clone(), false, Arc::clone(&client));
+    assert_eq!(pool.pooled_client_count(), 1);
+
+    set_privacy_proxy_read_global(true);
+    let cached_err = match block_on_oob(pool.get_or_connect_with_ipv6(&source, false)) {
+        Ok(_) => panic!("expected OutOfBandUdpBlocked for cached client under privacy proxy"),
+        Err(err) => err,
+    };
+    assert_eq!(cached_err.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+    assert_eq!(pool.pooled_client_count(), 0);
+
+    // 2. Post-connect commit must refuse to retain a newly connected client when the explicit
+    //    toggle flips to true between post-dial probing and lock acquisition.
+    let commit_err = match pool.commit_connected_client_if_allowed(
+        &source,
+        (source.clone(), false),
+        false,
+        false,
+        false,
+        false,
+        /* proxy_blocked_after_dial */ false,
+        client,
+    ) {
+        Ok(_) => panic!("expected OutOfBandUdpBlocked when privacy proxy toggled pre-commit"),
+        Err(err) => err,
+    };
+    assert_eq!(commit_err.code, S3nomiErrorCode::OutOfBandUdpBlocked);
+    assert_eq!(pool.pooled_client_count(), 0);
+}
+
+#[test]
 fn pool_eviction_removes_only_entries_with_incompatible_ipv6_policy() {
     let mut entries: HashMap<(OobBootstrapSource, bool), &'static str> = HashMap::new();
     entries.insert((OobBootstrapSource::Mainnet, true), "mainnet-dual-stack");

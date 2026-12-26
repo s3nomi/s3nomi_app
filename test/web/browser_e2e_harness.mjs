@@ -1072,6 +1072,11 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
           '  return real.closeShareCapsule(h);',
           '}',
           'export async function probeShareWebrtcReachability() {',
+          '  if (window.__e2eOobProbeError) {',
+          '    const msg = window.__e2eOobProbeError;',
+          '    window.__e2eOobProbeError = null;',
+          '    throw new Error(msg);',
+          '  }',
           '  return window.__e2eOobProbeOk !== false;',
           '}',
           'export async function streamSharedObject(_h, onChunk) {',
@@ -1080,6 +1085,12 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
           "  const step = plan.length > 0 ? plan.shift() : 'ok';",
           "  if (step === 'transient-error') throw new Error('transient WebRTC peer drop');",
           "  if (step === 'aead-error') throw new Error('[s3nomi:aeadDecryptionFailed] bad tag');",
+          "  if (step === 'udp-blocked-error') throw new Error('[s3nomi:outOfBandUdpBlocked] disable_non_proxied_udp');",
+          "  if (step === 'ok-after-udp-block') {",
+          "    try { await RTCPeerConnection.prototype.setRemoteDescription.call({}, { sdp: 'v=0\\r\\n' }); } catch (e) {",
+          "      if (String(e?.message || e).includes('WebRTC blocked')) throw e;",
+          '    }',
+          '  }',
           '  await onChunk(new Uint8Array([0x53, 0x33, 0x4e, 0x33, 0x21]));',
           '}',
           '',
@@ -4210,12 +4221,13 @@ async function runSuiteD({ driver, originA }) {
     const opsec = document.getElementById('opsec-body')?.textContent || '';
     const deepHref = document.getElementById('deep-link-btn')?.getAttribute('href') || '';
     const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
-    const controls = [...document.querySelectorAll('button, select, a.btn')]
+    const controls = [...document.querySelectorAll('button, select, a.btn, label.ck')]
       .filter((el) => !el.hidden && el.offsetParent !== null)
       .map((el) => {
         const r = el.getBoundingClientRect();
         return { id: el.id, width: r.width, height: r.height };
       });
+    const consent = document.getElementById('uc');
     return {
       state: main?.dataset?.shareState,
       fname,
@@ -4223,6 +4235,9 @@ async function runSuiteD({ driver, originA }) {
       deepHref,
       overflow,
       controls,
+      consentChecked: Boolean(consent?.checked),
+      consentRequired: consent?.getAttribute('aria-required') === 'true',
+      consentDescribedBy: consent?.getAttribute('aria-describedby') || '',
     };
   })()`);
 
@@ -4231,6 +4246,9 @@ async function runSuiteD({ driver, originA }) {
   assert.equal(readyCheck.fname, 'shared-object.bin');
   assert.equal(readyCheck.hasOpsec, true, 'P2P OpSec & Tor/VPN callout must render');
   assert.equal(readyCheck.deepHref, `s3nomi://share/${validShareId}#${fragmentToken}`);
+  assert.equal(readyCheck.consentChecked, false, 'Direct-UDP consent checkbox must default unchecked');
+  assert.equal(readyCheck.consentRequired, true, 'Direct-UDP consent checkbox must expose aria-required');
+  assert.equal(readyCheck.consentDescribedBy, 'opsec-body', 'Direct-UDP consent checkbox must reference opsec warning');
   assert.equal(readyCheck.overflow, false, 'Zero horizontal overflow required at 375px width');
   for (const ctl of readyCheck.controls) {
     assert.ok(
@@ -4365,10 +4383,53 @@ async function runSuiteD({ driver, originA }) {
     'Initial share page load must defer loading /pkg-oob/s3nomi_oob_wasm_bg.wasm until download click',
   );
 
-  // Trigger download click on the valid share page (with no-picker fallback so headless Chromium
-  // doesn't block on a native file dialog) -> loads /pkg-oob WASM and enters `downloading` before
-  // any GET burns max_opens=1; then verify Cancel (#t8) aborts cleanly without burning an open.
-  await driver.evalSync(`(() => { window.showSaveFilePicker = undefined; document.getElementById('db')?.click(); return true; })()`);
+  // Clicking Download WITHOUT direct-UDP consent must construct 0 RTCPeerConnection instances,
+  // defer loading /pkg-oob WASM, issue 0 GET requests, and move focus to #uc.
+  const preConsentCheck = await driver.evalSync(`(() => {
+    window.showSaveFilePicker = undefined;
+    const OrigRtc = window.RTCPeerConnection;
+    window.__e2eRtcConstructions = 0;
+    if (typeof OrigRtc === 'function') {
+      const SpyRtc = function (...args) {
+        window.__e2eRtcConstructions++;
+        return new OrigRtc(...args);
+      };
+      SpyRtc.prototype = OrigRtc.prototype;
+      window.RTCPeerConnection = SpyRtc;
+      window.__e2eRestoreRtc = () => { window.RTCPeerConnection = OrigRtc; };
+    }
+    document.getElementById('db')?.click();
+    return {
+      rtcCount: window.__e2eRtcConstructions || 0,
+      activeId: document.activeElement?.id || '',
+      state: document.getElementById('share-main')?.dataset?.shareState || '',
+      wasmLoaded: performance.getEntriesByType('resource').some((e) => e.name.includes('/pkg-oob/s3nomi_oob_wasm_bg.wasm')),
+    };
+  })()`);
+  assert.equal(preConsentCheck.rtcCount, 0, 'Unconsented Download click must construct 0 RTCPeerConnection instances');
+  assert.equal(preConsentCheck.wasmLoaded, false, 'Unconsented Download click must not load /pkg-oob WASM');
+  assert.equal(preConsentCheck.activeId, 'uc', 'Unconsented Download click must focus the direct-UDP consent checkbox');
+  assert.equal(preConsentCheck.state, 'ready', 'Unconsented Download click must remain in ready state');
+  assert.equal(
+    originA.stats.shareRawRequests
+      .slice(reqBaseline)
+      .some((r) => r.method === 'GET' && r.path.startsWith('/_s3nomi/shares/')),
+    false,
+    'Unconsented Download click must issue 0 GET requests',
+  );
+
+  // Restore original RTCPeerConnection constructor, grant explicit direct-UDP consent via the
+  // accessible <label id=ul for=uc>, and verify Download now loads /pkg-oob WASM cleanly.
+  await driver.evalSync(`(() => {
+    window.__e2eRestoreRtc?.();
+    delete window.__e2eRestoreRtc;
+    document.getElementById('ul')?.click();
+    if (!document.getElementById('uc')?.checked) {
+      throw new Error('Clicking #ul label did not check #uc');
+    }
+    document.getElementById('db')?.click();
+    return true;
+  })()`);
   await waitForPageState(
     driver,
     `(() => {
@@ -4569,12 +4630,42 @@ async function runShareRecoverySuite({ driver, originShareMock }) {
     15000,
     'blob retry share ready state',
   );
-  await driver.evalSync(`(() => {
+  // Confirm unconsented Download click issues 0 GETs and 0 RTCPeerConnection constructions before consent.
+  const recoveryPreConsent = await driver.evalSync(`(() => {
     window.showSaveFilePicker = undefined;
     window.__e2eOobProbeOk = true;
     window.__e2eOobStreamPlan = ['transient-error', 'ok'];
     window.__e2eStreamCalls = 0;
     window.__e2eClosedHandles = 0;
+    const OrigRtc = window.RTCPeerConnection;
+    window.__e2eRtcConstructions = 0;
+    if (typeof OrigRtc === 'function') {
+      const SpyRtc = function (...args) {
+        window.__e2eRtcConstructions++;
+        return new OrigRtc(...args);
+      };
+      SpyRtc.prototype = OrigRtc.prototype;
+      window.RTCPeerConnection = SpyRtc;
+      window.__e2eRestoreRtc = () => { window.RTCPeerConnection = OrigRtc; };
+    }
+    document.getElementById('db')?.click();
+    const res = {
+      rtcCount: window.__e2eRtcConstructions || 0,
+      activeId: document.activeElement?.id || '',
+      state: document.getElementById('share-main')?.dataset?.shareState || '',
+      consentChecked: Boolean(document.getElementById('uc')?.checked),
+    };
+    window.__e2eRestoreRtc?.();
+    delete window.__e2eRestoreRtc;
+    return res;
+  })()`);
+  assert.equal(recoveryPreConsent.rtcCount, 0, 'Unconsented recovery click must construct 0 RTCPeerConnection instances');
+  assert.equal(recoveryPreConsent.activeId, 'uc', 'Unconsented recovery click must focus #uc');
+  assert.equal(recoveryPreConsent.consentChecked, false);
+  assert.equal(countShareGets(blobShare.shareId), 0, 'Unconsented recovery click must issue 0 GETs');
+
+  await driver.evalSync(`(() => {
+    document.getElementById('ul')?.click();
     document.getElementById('db')?.click();
     return true;
   })()`);
@@ -4687,6 +4778,7 @@ async function runShareRecoverySuite({ driver, originShareMock }) {
         },
       };
     };
+    document.getElementById('ul')?.click();
     document.getElementById('db')?.click();
     return true;
   })()`);
@@ -4744,6 +4836,7 @@ async function runShareRecoverySuite({ driver, originShareMock }) {
     window.__e2eOobProbeOk = true;
     window.__e2eOobStreamPlan = ['aead-error'];
     window.__e2eClosedHandles = 0;
+    document.getElementById('ul')?.click();
     document.getElementById('db')?.click();
     return true;
   })()`);
@@ -4760,10 +4853,214 @@ async function runShareRecoverySuite({ driver, originShareMock }) {
   assert.equal(afterFatal.rpHidden, true, 'Fatal AEAD error must hide retry panel');
   assert.equal(afterFatal.closedHandles, 1, 'Fatal AEAD error must close capsule handle immediately');
 
+  // 4. Zero-candidate / disable_non_proxied_udp rejection surfaces udp-blocked before GET /_s3nomi/shares/.
+  const policyBlockedShare = makeShare('udpblocked', 'policy-blocked.pdf', 1);
+  await driver.navigate(`${originShareMock.origin}/s/${policyBlockedShare.shareId}#${policyBlockedShare.fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(policyBlockedShare.shareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready'`,
+    15000,
+    'policy-blocked share ready state',
+  );
+  await driver.evalSync(`(() => {
+    window.__e2eOobProbeOk = true;
+    window.__e2eOobProbeError = 'zero local ICE candidates gathered (disable_non_proxied_udp)';
+    document.getElementById('ul')?.click();
+    document.getElementById('db')?.click();
+    return true;
+  })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('share-main')?.dataset?.shareState === 'udp-blocked'`,
+    15000,
+    'disable_non_proxied_udp surfaces udp-blocked',
+  );
+  const afterPolicyBlock = await driver.evalSync(`(() => ({
+    state: document.getElementById('share-main')?.dataset?.shareState || '',
+    errorBody: document.getElementById('error-body')?.textContent || '',
+    deepLinkVisible: !document.getElementById('ea')?.hidden,
+  }))()`);
+  assert.equal(afterPolicyBlock.state, 'udp-blocked');
+  assert.ok(afterPolicyBlock.errorBody.includes('OutOfBandUdpBlocked'));
+  assert.equal(afterPolicyBlock.deepLinkVisible, true, 'udp-blocked must display Open in s3nomi App action');
+  assert.equal(
+    countShareGets(policyBlockedShare.shareId),
+    0,
+    'disable_non_proxied_udp probe rejection must not burn max_opens=1',
+  );
+
+  // 5. Re-toggling direct-UDP consent after one-open probe keeps confirmation slot (not initial warning).
+  const retoggleShare = makeShare('retoggle', 'one-open.pdf', 1);
+  await driver.navigate(`${originShareMock.origin}/s/${retoggleShare.shareId}#${retoggleShare.fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(retoggleShare.shareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready'`,
+    15000,
+    'retoggle share ready state',
+  );
+  const retoggleCheck = await driver.evalSync(`(async () => {
+    window.showSaveFilePicker = undefined;
+    window.__e2eOobProbeOk = true;
+    window.__e2eOobProbeError = null;
+    const cb = document.getElementById('uc');
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change'));
+    document.getElementById('db').click();
+    await new Promise((r) => setTimeout(r, 80));
+    const afterProbe = document.getElementById('status-body')?.textContent || '';
+    cb.checked = false;
+    cb.dispatchEvent(new Event('change'));
+    const afterUncheck = document.getElementById('status-body')?.textContent || '';
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change'));
+    const afterRecheck = document.getElementById('status-body')?.textContent || '';
+    return { afterProbe, afterUncheck, afterRecheck };
+  })()`);
+  assert.ok(retoggleCheck.afterProbe.includes('WebRTC OK'), `Expected confirmation prompt, got ${retoggleCheck.afterProbe}`);
+  assert.ok(retoggleCheck.afterUncheck.includes('WebRTC UDP'), `Expected consent prompt when unchecked, got ${retoggleCheck.afterUncheck}`);
+  assert.equal(retoggleCheck.afterRecheck, retoggleCheck.afterProbe, 'Re-checking consent after probe must keep confirmation slot');
+  assert.equal(countShareGets(retoggleShare.shareId), 0, 'Consent re-toggle must not burn max_opens=1');
+
+  // 6. Post-GET outOfBandUdpBlocked preserves retained max_opens=1 handle h, resets wr0=0,
+  //    still enforces direct-UDP consent without closing h, re-arms wr0=1 on retry,
+  //    downloads full decrypted file with real displayFilename, and issues 0 extra GETs.
+  const udpRetryShare = makeShare('udpretry', 'post-get-retry.pdf', 1);
+  await driver.navigate(`${originShareMock.origin}/s/${udpRetryShare.shareId}#${udpRetryShare.fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(udpRetryShare.shareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready'`,
+    15000,
+    'post-GET UDP retry share ready state',
+  );
+  await driver.evalSync(`(() => {
+    window.showSaveFilePicker = undefined;
+    window.__e2eOobProbeOk = true;
+    window.__e2eOobProbeError = null;
+    window.__e2eOobStreamPlan = ['udp-blocked-error', 'ok-after-udp-block'];
+    window.__e2eStreamCalls = 0;
+    window.__e2eClosedHandles = 0;
+    const cb = document.getElementById('uc');
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change'));
+    document.getElementById('db')?.click();
+    return true;
+  })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('share-main')?.dataset?.shareState === 'ready' && (document.getElementById('status-body')?.textContent || '').includes('WebRTC OK')`,
+    15000,
+    'post-GET UDP retry confirmation prompt',
+  );
+  assert.equal(countShareGets(udpRetryShare.shareId), 0, 'Confirmation prompt must keep GET count at 0');
+
+  await driver.evalSync(`(() => { document.getElementById('db')?.click(); return true; })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('share-main')?.dataset?.shareState === 'udp-blocked'`,
+    15000,
+    'post-GET stream outOfBandUdpBlocked surfaces udp-blocked',
+  );
+  const afterPostGetUdpBlock = await driver.evalSync(`(async () => {
+    let guardErr = '';
+    try {
+      await RTCPeerConnection.prototype.setRemoteDescription.call({}, { sdp: 'v=0\\r\\n' });
+    } catch (e) {
+      guardErr = String(e?.message || e);
+    }
+    return {
+      state: document.getElementById('share-main')?.dataset?.shareState || '',
+      errorBody: document.getElementById('error-body')?.textContent || '',
+      rpHidden: Boolean(document.getElementById('rp')?.hidden),
+      closedHandles: window.__e2eClosedHandles || 0,
+      streamCalls: window.__e2eStreamCalls || 0,
+      guardErr,
+    };
+  })()`);
+  assert.equal(afterPostGetUdpBlock.state, 'udp-blocked');
+  assert.ok(afterPostGetUdpBlock.errorBody.includes('OutOfBandUdpBlocked'));
+  assert.equal(afterPostGetUdpBlock.rpHidden, false, 'Post-GET udp-blocked must keep retry panel visible');
+  assert.equal(afterPostGetUdpBlock.closedHandles, 0, 'Post-GET udp-blocked must retain opened capsule handle');
+  assert.equal(afterPostGetUdpBlock.streamCalls, 1);
+  assert.ok(
+    afterPostGetUdpBlock.guardErr.includes('WebRTC blocked'),
+    `Expected WebRTC guard to fail closed (wr0=0) after udp-blocked, got: ${afterPostGetUdpBlock.guardErr}`,
+  );
+  assert.equal(countShareGets(udpRetryShare.shareId), 1, 'Post-GET udp-blocked must have burned exactly 1 GET');
+
+  // Unchecking consent while h is retained resets wr0=0 and blocks retry without destroying h.
+  const uncheckRetained = await driver.evalSync(`(async () => {
+    const cb = document.getElementById('uc');
+    cb.checked = false;
+    cb.dispatchEvent(new Event('change'));
+    document.getElementById('db')?.click();
+    let guardErr = '';
+    try {
+      await RTCPeerConnection.prototype.setRemoteDescription.call({}, { sdp: 'v=0\\r\\n' });
+    } catch (e) {
+      guardErr = String(e?.message || e);
+    }
+    return {
+      state: document.getElementById('share-main')?.dataset?.shareState || '',
+      statusBody: document.getElementById('status-body')?.textContent || '',
+      closedHandles: window.__e2eClosedHandles || 0,
+      streamCalls: window.__e2eStreamCalls || 0,
+      guardErr,
+    };
+  })()`);
+  assert.equal(uncheckRetained.state, 'ready');
+  assert.ok(
+    uncheckRetained.statusBody.includes('WebRTC UDP'),
+    `Expected consent prompt on unconsented retry, got: ${uncheckRetained.statusBody}`,
+  );
+  assert.ok(
+    uncheckRetained.guardErr.includes('WebRTC blocked'),
+    `Expected WebRTC guard to stay disabled (wr0=0) when consent unchecked, got: ${uncheckRetained.guardErr}`,
+  );
+  assert.equal(uncheckRetained.closedHandles, 0, 'Unconsented retry must not close retained capsule handle');
+  assert.equal(uncheckRetained.streamCalls, 1, 'Unconsented retry must not invoke streamSharedObject');
+  assert.equal(countShareGets(udpRetryShare.shareId), 1);
+
+  // Re-check consent and click #db to retry: wr0 re-arms, full file downloads, 0 extra GETs.
+  await driver.evalSync(`(() => {
+    const cb = document.getElementById('uc');
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change'));
+    document.getElementById('db')?.click();
+    return true;
+  })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('share-main')?.dataset?.shareState === 'complete' && Boolean(document.getElementById('sa'))`,
+    15000,
+    'post-GET UDP retry completion',
+  );
+  const afterUdpRetryComplete = await driver.evalSync(`(() => {
+    const a = document.getElementById('sa');
+    return {
+      downloadAttr: a?.getAttribute('download') || '',
+      href: a?.getAttribute('href') || '',
+      closedHandles: window.__e2eClosedHandles || 0,
+      streamCalls: window.__e2eStreamCalls || 0,
+      dbHidden: Boolean(document.getElementById('db')?.hidden),
+    };
+  })()`);
+  assert.equal(afterUdpRetryComplete.downloadAttr, 'post-get-retry.pdf');
+  assert.ok(afterUdpRetryComplete.href.startsWith('blob:'));
+  assert.equal(afterUdpRetryComplete.closedHandles, 1, 'Completed retry must close capsule handle');
+  assert.equal(afterUdpRetryComplete.streamCalls, 2);
+  assert.equal(afterUdpRetryComplete.dbHidden, true);
+  assert.equal(
+    countShareGets(udpRetryShare.shareId),
+    1,
+    'Retrying retained handle after post-GET outOfBandUdpBlocked must issue 0 extra GET requests',
+  );
+
   return {
     blobFilename: blobComplete.downloadAttr,
     pickerFilename: pickerComplete.pickerNames[0],
     fatalClosedHandles: afterFatal.closedHandles,
+    policyBlockedState: afterPolicyBlock.state,
+    udpRetryFilename: afterUdpRetryComplete.downloadAttr,
   };
 }
 

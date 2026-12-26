@@ -18,12 +18,13 @@ use rust_lib_s3nomi_app::local_profile::{
     MAX_KIT_INPUT_BYTES, SEALED_PROFILE_MAX_BYTES,
 };
 use rust_lib_s3nomi_app::s3_client::{
+    active_env_or_explicit_proxy_for_endpoint, set_active_endpoint_global,
     set_allow_enterprise_os_roots_global, set_explicit_proxy_url_global,
 };
 use rust_lib_s3nomi_app::s3_utils::{
     normalize_bucket_name, normalize_listing_prefix, normalize_object_key,
-    set_privacy_proxy_read_global, validate_bucket_name, validate_endpoint, validate_object_key,
-    validate_tenant_name,
+    set_allow_direct_udp_with_proxy_global, set_privacy_proxy_read_global, validate_bucket_name,
+    validate_endpoint, validate_object_key, validate_tenant_name,
 };
 use rust_lib_s3nomi_app::updater::{
     export_persisted_updater_max_seq, prepare_private_staging_dir,
@@ -1072,6 +1073,82 @@ fn env_var_zeroizing(name: &str) -> Option<Zeroizing<String>> {
         .filter(|v| !v.is_empty())
 }
 
+/// Formats a credential-redacted `[OpSec]` warning for an explicit or environment proxy.
+pub(crate) fn format_proxy_opsec_warning(
+    source_label: &str,
+    proxy_url: &str,
+    allow_direct_udp_with_proxy: bool,
+) -> String {
+    let has_url_scheme = proxy_url.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    let redacted_proxy = if !has_url_scheme {
+        proxy_url
+            .rsplit_once('@')
+            .map(|(_, host)| format!("[REDACTED]@{host}"))
+            .unwrap_or_else(|| proxy_url.to_string())
+    } else {
+        proxy_url.to_string()
+    };
+    let clean_proxy = scrub_diagnostic_inline(&redacted_proxy);
+    if allow_direct_udp_with_proxy {
+        format!(
+            "WARNING [OpSec]: --allow-direct-udp-with-proxy is active alongside {source_label} '{clean_proxy}'. Direct Autonomi QUIC UDP packets bypass TCP-only SOCKS5/Tor proxies and can leak your host IP!"
+        )
+    } else {
+        format!(
+            "WARNING [OpSec]: {source_label} '{clean_proxy}' is active — TCP-only SOCKS5/Tor/HTTP proxies cannot tunnel Autonomi QUIC UDP. Direct P2P UDP is suppressed (privacy_proxy_read=true) unless --allow-direct-udp-with-proxy is explicitly passed."
+        )
+    }
+}
+
+/// Emits a credential-redacted `[OpSec]` warning for an active environment proxy matching
+/// `target_url` when no explicit proxy (`--proxy`/`S3NOMI_PROXY`) is configured and no earlier
+/// endpoint hint already emitted the warning in `configure_global_transport`.
+/// Returns `true` if a warning was emitted.
+pub(crate) fn maybe_warn_env_proxy_for_target(args: &GlobalArgs, target_url: &str) -> bool {
+    let explicit_proxy_active = args.proxy.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || std::env::var("S3NOMI_PROXY").is_ok_and(|s| !s.trim().is_empty());
+    if explicit_proxy_active {
+        return false;
+    }
+    let prior_endpoint_hint = effective_cli_endpoint_hint(args);
+    let prior_warned = prior_endpoint_hint
+        .as_deref()
+        .is_some_and(|ep| active_env_or_explicit_proxy_for_endpoint(Some(ep)).is_some());
+    if prior_warned {
+        return false;
+    }
+    if let Some(env_proxy_url) = active_env_or_explicit_proxy_for_endpoint(Some(target_url)) {
+        let warning = format_proxy_opsec_warning(
+            "environment proxy (ALL_PROXY/HTTPS_PROXY/HTTP_PROXY)",
+            &env_proxy_url,
+            args.allow_direct_udp_with_proxy,
+        );
+        eprintln!("{warning}");
+        return true;
+    }
+    false
+}
+
+fn effective_cli_endpoint_hint(args: &GlobalArgs) -> Option<String> {
+    args.endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("S3NOMI_ENDPOINT")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
 /// Applies global transport/proxy/TLS/OOB flags before any network call.
 pub fn configure_global_transport(args: &GlobalArgs) -> Result<(), S3nomiError> {
     set_allow_enterprise_os_roots_global(args.allow_enterprise_os_roots);
@@ -1081,36 +1158,55 @@ pub fn configure_global_transport(args: &GlobalArgs) -> Result<(), S3nomiError> 
         );
     }
 
-    let proxy_opt = args
+    let endpoint_hint = effective_cli_endpoint_hint(args);
+    set_active_endpoint_global(endpoint_hint.as_deref());
+
+    let cli_proxy = args
         .proxy
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var("S3NOMI_PROXY")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        });
+        .map(str::to_string);
+    let env_s3nomi_proxy = if cli_proxy.is_none() {
+        std::env::var("S3NOMI_PROXY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let proxy_with_source = cli_proxy
+        .map(|p| ("--proxy", p))
+        .or_else(|| env_s3nomi_proxy.map(|p| ("S3NOMI_PROXY", p)));
 
-    if let Some(ref proxy_url) = proxy_opt {
-        set_explicit_proxy_url_global(Some(proxy_url))?;
-        let clean_proxy = scrub_diagnostic_inline(proxy_url);
+    if let Some((source_label, proxy_url)) = proxy_with_source {
+        set_explicit_proxy_url_global(Some(&proxy_url))?;
+        let warning =
+            format_proxy_opsec_warning(source_label, &proxy_url, args.allow_direct_udp_with_proxy);
         if args.allow_direct_udp_with_proxy {
+            set_allow_direct_udp_with_proxy_global(true);
             set_privacy_proxy_read_global(false);
-            eprintln!(
-                "WARNING [OpSec]: --allow-direct-udp-with-proxy is active alongside --proxy '{clean_proxy}'. Direct Autonomi QUIC UDP packets bypass TCP-only SOCKS5/Tor proxies and can leak your host IP!"
-            );
         } else {
+            set_allow_direct_udp_with_proxy_global(false);
             set_privacy_proxy_read_global(true);
-            eprintln!(
-                "WARNING [OpSec]: --proxy '{clean_proxy}' is active — TCP-only SOCKS5/Tor/HTTP proxies cannot tunnel Autonomi QUIC UDP. Direct P2P UDP is suppressed (privacy_proxy_read=true) unless --allow-direct-udp-with-proxy is explicitly passed."
-            );
         }
+        eprintln!("{warning}");
     } else {
         set_explicit_proxy_url_global(None)?;
+        set_allow_direct_udp_with_proxy_global(args.allow_direct_udp_with_proxy);
         set_privacy_proxy_read_global(false);
+        if let Some(ref ep_hint) = endpoint_hint {
+            if let Some(env_proxy_url) =
+                active_env_or_explicit_proxy_for_endpoint(Some(ep_hint.as_str()))
+            {
+                let warning = format_proxy_opsec_warning(
+                    "environment proxy (ALL_PROXY/HTTPS_PROXY/HTTP_PROXY)",
+                    &env_proxy_url,
+                    args.allow_direct_udp_with_proxy,
+                );
+                eprintln!("{warning}");
+            }
+        }
     }
 
     Ok(())
@@ -1498,8 +1594,19 @@ impl ResolvedCliConfig {
             })
             .unwrap_or_else(|| profile_loaded.path_mode.unwrap_or(default_path_mode));
 
-        let proxy_active = args.proxy.as_deref().is_some_and(|s| !s.trim().is_empty())
+        let explicit_proxy_active = args.proxy.as_deref().is_some_and(|s| !s.trim().is_empty())
             || std::env::var("S3NOMI_PROXY").is_ok_and(|s| !s.trim().is_empty());
+        let env_proxy_url = if !explicit_proxy_active {
+            active_env_or_explicit_proxy_for_endpoint(Some(&endpoint))
+        } else {
+            None
+        };
+        let env_proxy_active = env_proxy_url.is_some();
+        let proxy_active = explicit_proxy_active || env_proxy_active;
+        if !explicit_proxy_active {
+            set_active_endpoint_global(Some(&endpoint));
+            maybe_warn_env_proxy_for_target(args, &endpoint);
+        }
 
         Ok((
             Self {
@@ -1516,7 +1623,8 @@ impl ResolvedCliConfig {
                 path_mode_explicit,
                 unlock_posture,
                 proxy_active,
-                force_privacy_proxy_read: proxy_active && !args.allow_direct_udp_with_proxy,
+                force_privacy_proxy_read: explicit_proxy_active
+                    && !args.allow_direct_udp_with_proxy,
                 allow_enterprise_os_roots: args.allow_enterprise_os_roots,
                 oob_seeds: args.oob_seed.clone(),
             },

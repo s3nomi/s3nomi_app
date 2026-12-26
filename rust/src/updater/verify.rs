@@ -489,6 +489,20 @@ pub fn fetch_live_autonomi_pointer_witness(
     timeout: Duration,
     require_p2p_witness: bool,
 ) -> UpdateWitnessFetchResult {
+    let proxy_blocks_witness = match &bootstrap_source {
+        OobBootstrapSource::LocalDevnet { .. } => {
+            crate::s3_utils::privacy_proxy_read_for_endpoint(Some("http://127.0.0.1"))
+        }
+        OobBootstrapSource::Mainnet | OobBootstrapSource::CustomSeeds(_) => {
+            crate::s3_utils::privacy_proxy_read_for_endpoint(None)
+        }
+    };
+    if proxy_blocks_witness {
+        return UpdateWitnessFetchResult::Fatal(S3nomiError::new(
+            S3nomiErrorCode::OutOfBandUdpBlocked,
+            "Direct Autonomi QUIC UDP release witness fetch is blocked while Privacy Proxy Read or proxy mode is active",
+        ));
+    }
     let effective_timeout = if timeout.is_zero() {
         DEFAULT_WITNESS_QUIC_TIMEOUT
     } else {

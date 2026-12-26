@@ -691,7 +691,7 @@ pub(crate) fn mint_and_register_object_share_link_impl(
                     }
                     Err(e) => return Err(e),
                 }
-            } else if !crate::s3_utils::privacy_proxy_read_global()
+            } else if !crate::s3_utils::privacy_proxy_read_for_endpoint(Some(&http_client.endpoint))
                 && check_oob_bootstrap_available(&http_client.endpoint, &custom_seeds)?
             {
                 match connect_native_oob_fetcher(Some(&http_client.endpoint), &custom_seeds) {
@@ -1379,7 +1379,7 @@ pub fn download_unsealed_share_oob_to_downloads_dir(
     custom_seeds: &[String],
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<OobReadOutcome, S3nomiError> {
-    if crate::s3_utils::privacy_proxy_read_global() {
+    if crate::s3_utils::privacy_proxy_read_for_endpoint(Some(&handle.share_origin)) {
         return Err(S3nomiError::new(
             S3nomiErrorCode::OutOfBandUdpBlocked,
             "Direct Autonomi QUIC UDP P2P share streaming is suppressed while privacy proxy mode is active",
@@ -1405,7 +1405,7 @@ pub fn download_unsealed_share_oob_to_path(
     custom_seeds: &[String],
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<OobReadOutcome, S3nomiError> {
-    if crate::s3_utils::privacy_proxy_read_global() {
+    if crate::s3_utils::privacy_proxy_read_for_endpoint(Some(&handle.share_origin)) {
         return Err(S3nomiError::new(
             S3nomiErrorCode::OutOfBandUdpBlocked,
             "Direct Autonomi QUIC UDP P2P share streaming is suppressed while privacy proxy mode is active",

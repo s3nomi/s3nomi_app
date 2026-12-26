@@ -495,13 +495,24 @@ pub fn cmd_open_share(
     gateway_endpoint: Option<&str>,
     overwrite: bool,
 ) -> Result<(), S3nomiError> {
-    let proxy_configured = rust_lib_s3nomi_app::s3_utils::privacy_proxy_read_global()
-        || rust_lib_s3nomi_app::s3_client::explicit_proxy_url_global().is_some()
-        || args.proxy.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let proxy_target = gateway_endpoint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = share_url.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+    if let Some(target) = proxy_target {
+        crate::auth::maybe_warn_env_proxy_for_target(args, target);
+    }
+    let proxy_configured =
+        rust_lib_s3nomi_app::s3_utils::privacy_proxy_read_for_endpoint(proxy_target)
+            || rust_lib_s3nomi_app::s3_client::explicit_proxy_url_global().is_some()
+            || args.proxy.as_deref().is_some_and(|s| !s.trim().is_empty());
     if proxy_configured && !args.allow_direct_udp_with_proxy {
         return Err(S3nomiError::new(
             S3nomiErrorCode::OutOfBandUdpBlocked,
-            "open-share streams strictly over direct Autonomi QUIC UDP P2P and refuses to leak UDP packets alongside --proxy / S3NOMI_PROXY unless --allow-direct-udp-with-proxy is explicitly passed",
+            "open-share streams strictly over direct Autonomi QUIC UDP P2P and refuses to leak UDP packets alongside --proxy / S3NOMI_PROXY, active proxy environment variables (ALL_PROXY/HTTPS_PROXY/HTTP_PROXY), or OS system proxies unless --allow-direct-udp-with-proxy is explicitly passed",
         ));
     }
 

@@ -578,7 +578,7 @@
   "errorSubscriptionLapsedNaturalExpiry": "Подписка истекла ({details}). Запись и чтение через шлюз приостановлены, но резерв 64 МиБ для экспорта суверенного манифеста доступен для бесплатного P2P-восстановления.",
   "privacyProxyReadSectionTitle": "Маршрутизация загрузок и приватность IP",
   "privacyProxyReadToggleTitle": "Чтение через приватный прокси (скачивать по HTTPS через шлюз вместо прямого P2P)",
-  "privacyProxyReadToggleSubtitle": "По умолчанию ВЫКЛ (прямой Autonomi P2P без трафика шлюза). Включите для скрытия IP от P2P-узлов; HTTPS-загрузки учитываются в годовом 10x лимите и не применяются к публичным ссылкам /s/.",
+  "privacyProxyReadToggleSubtitle": "По умолчанию ВКЛ в Web Vault и ВЫКЛ на ПК и мобильных устройствах (прямой Autonomi P2P без трафика шлюза). Направляет загрузки по HTTPS через шлюз, скрывая IP от P2P-узлов; учитывается в годовом 10x лимите и не применяется к публичным ссылкам /s/.",
   "privacyProxyReadActiveBadge": "Зафиксировано (P2P-проверка пропущена — активен приватный прокси)",
   "privacyProxyReadEnabledAnnouncement": "Чтение через приватный прокси включено. Загрузки идут по HTTPS шлюза.",
   "privacyProxyReadDisabledAnnouncement": "Прямое чтение через Autonomi P2P восстановлено.",

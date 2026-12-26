@@ -268,6 +268,201 @@ jobs:
           S3NOMI_CLI_BIN: ${{ github.workspace }}/rust/target/debug/s3nomi-cli
         run: flutter test --concurrency=2 --exclude-tags=live-daemon,build-smoke test/
 
+  android-jvm-unit-tests:
+    name: Android Kotlin JVM Unit Tests
+    needs: [rust-checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 21 for Android Gradle unit tests
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: "gradle"
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Write Android local.properties for Gradle unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          {
+            echo "flutter.sdk=${FLUTTER_ROOT}"
+            if [[ -n "${SDK_ROOT}" ]]; then
+              echo "sdk.dir=${SDK_ROOT}"
+            fi
+          } > android/local.properties
+
+      - name: Run Android Kotlin JVM unit tests
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            rc=0
+            (cd android && ./gradlew testDebugUnitTest) || rc=$?
+            if [[ "${rc}" -eq 0 ]]; then
+              exit 0
+            fi
+            if [[ "${attempt}" -eq 3 ]]; then
+              echo "Android Gradle unit tests failed after 3 attempts (exit ${rc})" >&2
+              exit "${rc}"
+            fi
+            backoff=$((15 * attempt))
+            echo "Android Gradle unit tests attempt ${attempt} failed (exit ${rc}); retrying in ${backoff}s (e.g., transient Maven Central HTTP 429)..." >&2
+            sleep "${backoff}"
+          done
+
+  web-browser-e2e:
+    name: Headless Browser WebAssembly E2E
+    needs: [wasm-verification]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download verified WebAssembly package artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: web-wasm-pkg
+          path: web/pkg
+
+      - name: Download verified WebRTC Out-of-Band WebAssembly sidecar artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: web-oob-wasm-pkg
+          path: web/pkg-oob
+
+      - name: Set up Node.js for headless browser E2E suite
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Run headless browser WebAssembly E2E suite
+        shell: bash
+        run: ./tool/dev.sh web-e2e
+
+  linux-signed-loader-smoke:
+    name: Linux Signed Loader & AppImage Smoke
+    needs: [rust-checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build and AppImage dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev squashfs-tools libzstd-dev zlib1g-dev
+
+      - name: Install Rust 1.97.1 toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+          key: linux-signed-loader-smoke
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Verify Linux signed-loader enforcement and AppImage packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path rust/Cargo.toml -p s3nomi_cli
+          CLI_BIN="./rust/target/debug/s3nomi-cli"
+
+          # Debug profile keeps s3nomi_loader_verify debug assertions enabled so an
+          # ephemeral keypair exercises S3NOMI_OFFICIAL_SIGNED_RELEASE=1 end-to-end
+          # without embedding any release private key in CI.
+          S3NOMI_OFFICIAL_SIGNED_RELEASE=1 flutter build linux --debug
+          BUNDLE_DIR="build/linux/x64/debug/bundle"
+          RUNNER_BIN="${BUNDLE_DIR}/s3nomi_app"
+          BUNDLED_SO="${BUNDLE_DIR}/lib/librust_lib_s3nomi_app.so"
+          BUNDLED_SIG="${BUNDLED_SO}.sig"
+          test -x "${RUNNER_BIN}"
+          test -f "${BUNDLED_SO}"
+          rm -f "${BUNDLED_SIG}"
+
+          SMOKE_TMP="$(mktemp -d)"
+          trap 'rm -rf "${SMOKE_TMP}"' EXIT
+          UNSIGNED_APPIMAGE="${SMOKE_TMP}/unsigned-should-fail.AppImage"
+          SIGNED_APPIMAGE="${SMOKE_TMP}/s3nomi-signed-smoke-x86_64.AppImage"
+          CLI_STATE_DIR="${SMOKE_TMP}/cli_state"
+          KEY_FILE="${SMOKE_TMP}/ephemeral_release_key.json"
+
+          # Unsigned bundle must fail closed at runtime and during AppImage packaging.
+          if env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND "${RUNNER_BIN}" --s3nomi-self-test; then
+            echo "ERROR: Expected non-zero exit from unsigned S3NOMI_OFFICIAL_SIGNED_RELEASE=1 runner" >&2
+            exit 1
+          fi
+          if python3 tool/package_linux_appimage.py --bundle-dir "${BUNDLE_DIR}" --output "${UNSIGNED_APPIMAGE}" --require-ffi-sig; then
+            echo "ERROR: Expected non-zero exit from tool/package_linux_appimage.py --require-ffi-sig without .so.sig" >&2
+            exit 1
+          fi
+
+          # Generate an ephemeral 2-of-2 Ed25519 + ML-DSA-65 keypair and sign the bundled .so.
+          "${CLI_BIN}" --state-dir "${CLI_STATE_DIR}" sign-release --keygen "${KEY_FILE}"
+          DEBUG_ROOT_JSON="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); print(json.dumps({"ed25519_pubkey_hex":d["ed25519_pubkey_hex"],"ml_dsa_65_pubkey_hex":d["ml_dsa_65_pubkey_hex"]}))' "${KEY_FILE}")"
+          "${CLI_BIN}" --state-dir "${CLI_STATE_DIR}" sign-ffi-lib \
+            --shared-lib "${BUNDLED_SO}" \
+            --signing-key-file "${KEY_FILE}"
+          test -f "${BUNDLED_SIG}"
+          chmod -R go-w "${BUNDLE_DIR}"
+          chmod 0644 "${BUNDLED_SO}" "${BUNDLED_SIG}"
+
+          # Default compiled root must reject the ephemeral signature; matching test root must pass.
+          if env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND "${RUNNER_BIN}" --s3nomi-self-test; then
+            echo "ERROR: Expected non-zero exit when .so.sig does not match compiled release root" >&2
+            exit 1
+          fi
+          SIGNED_OUT="$(env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON="${DEBUG_ROOT_JSON}" "${RUNNER_BIN}" --s3nomi-self-test)"
+          echo "${SIGNED_OUT}"
+          printf '%s\n' "${SIGNED_OUT}" | grep -Fq "soname_noload=ok"
+
+          # Package with --require-ffi-sig and verify runtime enforcement inside the AppImage.
+          python3 tool/package_linux_appimage.py \
+            --bundle-dir "${BUNDLE_DIR}" \
+            --output "${SIGNED_APPIMAGE}" \
+            --require-ffi-sig
+          OFFSET="$("${SIGNED_APPIMAGE}" --appimage-offset)"
+          LISTING="$(unsquashfs -o "${OFFSET}" -l "${SIGNED_APPIMAGE}")"
+          for req in AppRun com.s3nomi.app.desktop com.s3nomi.app.png com.s3nomi.app.svg usr/bundle/s3nomi_app usr/bundle/lib/librust_lib_s3nomi_app.so.sig; do
+            printf '%s\n' "${LISTING}" | grep -Fq "${req}" || {
+              echo "Missing ${req} inside ${SIGNED_APPIMAGE}" >&2
+              exit 1
+            }
+          done
+          APPIMAGE_OUT="$(env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON="${DEBUG_ROOT_JSON}" "${SIGNED_APPIMAGE}" --s3nomi-self-test)"
+          echo "${APPIMAGE_OUT}"
+          printf '%s\n' "${APPIMAGE_OUT}" | grep -Fq "soname_noload=ok"
+          if env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND "${SIGNED_APPIMAGE}" --s3nomi-self-test; then
+            echo "ERROR: Expected non-zero exit from signed AppImage without matching test root" >&2
+            exit 1
+          fi
+
   release-smoke-builds:
     name: Release Build Smoke Check (${{ matrix.target }})
     needs: [rust-checks, wasm-verification, dart-analyze-and-test]
@@ -292,14 +487,6 @@ jobs:
             os: windows-latest
             rust_targets: "x86_64-pc-windows-msvc"
             build_cmd: "flutter build windows --release"
-          - target: macos
-            os: macos-15-intel
-            rust_targets: "aarch64-apple-darwin x86_64-apple-darwin"
-            build_cmd: "flutter build macos --release"
-          - target: ios
-            os: macos-15-intel
-            rust_targets: "aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
-            build_cmd: "flutter build ios --release --no-codesign"
           - target: web
             os: ubuntu-latest
             rust_targets: "wasm32-unknown-unknown"
@@ -475,6 +662,16 @@ jobs:
       - name: Execute release smoke build (${{ matrix.target }})
         shell: bash
         run: |
+          set -euo pipefail
+          OFFICIAL_SIGNED="${S3NOMI_OFFICIAL_SIGNED_RELEASE:-0}"
+          case "${OFFICIAL_SIGNED,,}" in
+            1|on|true)
+              if [[ "${{ matrix.target }}" == "linux" || "${{ matrix.target }}" == "windows" ]]; then
+                export S3NOMI_OFFICIAL_SIGNED_RELEASE=1
+                echo "S3NOMI_OFFICIAL_SIGNED_RELEASE=1 enforced for ${{ matrix.target }} release build."
+              fi
+              ;;
+          esac
           if [[ "${{ matrix.target }}" == "apk" ]]; then
             for attempt in 1 2 3; do
               rc=0
@@ -495,25 +692,10 @@ jobs:
           fi
 
       - name: Build & smoke-verify deterministic s3nomi-cli release binary (${{ matrix.target }})
-        if: matrix.target == 'linux' || matrix.target == 'macos' || matrix.target == 'windows'
+        if: matrix.target == 'linux' || matrix.target == 'windows'
         shell: bash
         run: |
-          if [[ "${{ matrix.target }}" == "macos" ]]; then
-            MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli --target x86_64-apple-darwin
-            MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli --target aarch64-apple-darwin
-            mkdir -p ./rust/target/release
-            lipo -create -output ./rust/target/release/s3nomi-cli \
-              ./rust/target/x86_64-apple-darwin/release/s3nomi-cli \
-              ./rust/target/aarch64-apple-darwin/release/s3nomi-cli
-            codesign --force --sign - ./rust/target/release/s3nomi-cli
-            codesign --verify --verbose=2 ./rust/target/release/s3nomi-cli
-            ARCHS="$(lipo -archs ./rust/target/release/s3nomi-cli)"
-            echo "macOS universal s3nomi-cli archs: ${ARCHS}"
-            printf '%s\n' "${ARCHS}" | grep -qw "x86_64"
-            printf '%s\n' "${ARCHS}" | grep -qw "arm64"
-          else
-            cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli
-          fi
+          cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli
           CLI_BIN="./rust/target/release/s3nomi-cli"
           if [[ "${{ matrix.target }}" == "windows" ]]; then
             CLI_BIN="./rust/target/release/s3nomi-cli.exe"
@@ -534,8 +716,356 @@ jobs:
           fi
           echo "S3NOMI_SHA256_CLI=${S3NOMI_SHA256_CLI}"
 
+      - name: Sign bundled native FFI library for official signed release (${{ matrix.target }})
+        if: matrix.target == 'linux' || matrix.target == 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          OFFICIAL_SIGNED="${S3NOMI_OFFICIAL_SIGNED_RELEASE:-0}"
+          case "${OFFICIAL_SIGNED,,}" in
+            1|on|true)
+              if [[ -z "${S3NOMI_FFI_SIGNING_KEY_FILE:-}" || ! -f "${S3NOMI_FFI_SIGNING_KEY_FILE}" ]]; then
+                echo "ERROR: S3NOMI_OFFICIAL_SIGNED_RELEASE=1 requires S3NOMI_FFI_SIGNING_KEY_FILE to point to the offline 2-of-2 signing key JSON." >&2
+                exit 1
+              fi
+              if [[ "${{ matrix.target }}" == "linux" ]]; then
+                CLI_BIN="./rust/target/release/s3nomi-cli"
+                LIB_PATH="build/linux/x64/release/bundle/lib/librust_lib_s3nomi_app.so"
+              else
+                CLI_BIN="./rust/target/release/s3nomi-cli.exe"
+                LIB_PATH="build/windows/x64/runner/Release/rust_lib_s3nomi_app.dll"
+              fi
+              CLI_TMP_ROOT="$(mktemp -d)"
+              trap 'rm -rf "${CLI_TMP_ROOT}"' EXIT
+              CLI_STATE_DIR="${CLI_TMP_ROOT}/cli_state"
+              if command -v cygpath >/dev/null 2>&1; then
+                CLI_STATE_DIR="$(cygpath -w "${CLI_STATE_DIR}")"
+              fi
+              "${CLI_BIN}" --state-dir "${CLI_STATE_DIR}" sign-ffi-lib \
+                --shared-lib "${LIB_PATH}" \
+                --signing-key-file "${S3NOMI_FFI_SIGNING_KEY_FILE}" \
+                --verify-embedded-root
+              test -f "${LIB_PATH}.sig"
+              if [[ "${{ matrix.target }}" == "linux" ]]; then
+                chmod 0644 "${LIB_PATH}" "${LIB_PATH}.sig"
+              fi
+              ;;
+            *)
+              echo "Skipping detached FFI signing (S3NOMI_OFFICIAL_SIGNED_RELEASE is not enabled; CI has no offline root private key)."
+              ;;
+          esac
+
       - name: Execute native Rust non-Unix security & CLI tests (${{ matrix.target }})
-        if: matrix.target == 'windows' || matrix.target == 'macos'
+        if: matrix.target == 'windows'
+        shell: bash
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --locked --no-default-features fs_security
+          cargo test --manifest-path rust/Cargo.toml --locked --no-default-features mlock_secret
+          cargo test --manifest-path rust/Cargo.toml --locked --no-default-features updater
+          cargo test --manifest-path rust/Cargo.toml --locked -p s3nomi_loader_verify
+          cargo test --manifest-path rust/Cargo.toml --locked -p s3nomi_cli
+
+      - name: Verify Linux release self-test & headless bundle smoke suite
+        if: matrix.target == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND ./build/linux/x64/release/bundle/s3nomi_app --s3nomi-self-test
+          OFFICIAL_SIGNED="${S3NOMI_OFFICIAL_SIGNED_RELEASE:-0}"
+          case "${OFFICIAL_SIGNED,,}" in
+            1|on|true)
+              echo "Verified official signed Linux release bundle self-test with detached .so.sig."
+              ;;
+            *)
+              if env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND S3NOMI_REQUIRE_SIGNED_LIBS=1 ./build/linux/x64/release/bundle/s3nomi_app --s3nomi-self-test; then
+                echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 and librust_lib_s3nomi_app.so.sig is absent" >&2
+                exit 1
+              fi
+              ./tool/dev.sh linux-smoke
+              ;;
+          esac
+
+      - name: Verify Android Gradle unit tests
+        if: matrix.target == 'apk'
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            rc=0
+            (cd android && ./gradlew testDebugUnitTest) || rc=$?
+            if [[ "${rc}" -eq 0 ]]; then
+              exit 0
+            fi
+            if [[ "${attempt}" -eq 3 ]]; then
+              echo "Android Gradle unit tests failed after 3 attempts (exit ${rc})" >&2
+              exit "${rc}"
+            fi
+            backoff=$((15 * attempt))
+            echo "Android Gradle unit tests attempt ${attempt} failed (exit ${rc}); retrying in ${backoff}s (e.g., transient Maven Central HTTP 429)..." >&2
+            sleep "${backoff}"
+          done
+
+      - name: Verify Windows headless --s3nomi-self-test
+        if: matrix.target == 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$(./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test)"
+          echo "${OUT}"
+          printf '%s\n' "${OUT}" | grep -Fq "mitigations=ok"
+          printf '%s\n' "${OUT}" | grep -Fq "image_load_policy=strict"
+          OFFICIAL_SIGNED="${S3NOMI_OFFICIAL_SIGNED_RELEASE:-0}"
+          case "${OFFICIAL_SIGNED,,}" in
+            1|on|true)
+              echo "Verified official signed Windows release bundle self-test with detached .dll.sig."
+              ;;
+            *)
+              if S3NOMI_REQUIRE_SIGNED_LIBS=1 ./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test; then
+                echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 and rust_lib_s3nomi_app.dll.sig is absent" >&2
+                exit 1
+              fi
+              ;;
+          esac
+
+      - name: Verify Web COI Service Worker, manifest, offline fonts & WASM cap on Web release
+        if: matrix.target == 'web'
+        run: |
+          test -f build/web/flutter_service_worker.js
+          cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js
+          test -f build/web/mini-coi.js
+          test -f build/web/coi_bootstrap.js
+          test -f build/web/pkg/rust_lib_s3nomi_app_bg.wasm
+          test -f build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
+          grep -Eq "maximum:[[:space:]]*4096[^0-9]" build/web/pkg/rust_lib_s3nomi_app.js
+          cmp -s web/pkg/rust_lib_s3nomi_app_bg.wasm build/web/pkg/rust_lib_s3nomi_app_bg.wasm
+          cmp -s web/pkg-oob/s3nomi_oob_wasm_bg.wasm build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
+          grep -Fq '"useLocalCanvasKit":true' build/web/flutter_bootstrap.js
+          grep -Fq 'fontFallbackBaseUrl' build/web/flutter_bootstrap.js
+          if grep -rIlE "gstatic\.com|googleapis\.com" build/web/ \
+            --exclude=flutter.js --exclude=flutter.js.map \
+            --exclude=flutter_bootstrap.js --exclude=main.dart.js; then
+            echo "ERROR: Forbidden external font/CDN URL found in build/web/" >&2
+            exit 1
+          fi
+          ./tool/dev.sh web-manifest --dir build/web
+          ./tool/dev.sh web-manifest --dir build/web --check
+
+      - name: Execute real headless browser WASM E2E verification against build/web
+        if: matrix.target == 'web'
+        shell: bash
+        run: node test/web/browser_e2e_harness.mjs --root=build/web
+
+      - name: Package distributable release artifacts (${{ matrix.target }})
+        if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'apk'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+            PY="python"
+          else
+            PY="python3"
+          fi
+          VER="$("${PY}" -c 'import pathlib,re,sys; txt=pathlib.Path("rust/Cargo.toml").read_text("utf-8"); m=re.search(r"(?ms)^\[package\]\s+.*?^version\s*=\s*\"([^\"]+)\"", txt); sys.exit(1) if not m else print(m.group(1))')"
+          test -n "${VER}"
+          rm -rf dist/release
+          mkdir -p dist/release
+          STAGE_TMP="$(mktemp -d)"
+          trap 'rm -rf "${STAGE_TMP}"' EXIT
+          OFFICIAL_SIGNED="${S3NOMI_OFFICIAL_SIGNED_RELEASE:-0}"
+          IS_OFFICIAL_SIGNED=false
+          case "${OFFICIAL_SIGNED,,}" in
+            1|on|true) IS_OFFICIAL_SIGNED=true ;;
+          esac
+
+          case "${{ matrix.target }}" in
+            linux)
+              APPIMAGE="dist/release/s3nomi-app-${VER}-linux-x86_64.AppImage"
+              if [[ "${IS_OFFICIAL_SIGNED}" == "true" ]]; then
+                "${PY}" ./tool/package_linux_appimage.py \
+                  --bundle-dir build/linux/x64/release/bundle \
+                  --output "${APPIMAGE}" \
+                  --require-ffi-sig
+              else
+                if "${PY}" ./tool/package_linux_appimage.py \
+                  --bundle-dir build/linux/x64/release/bundle \
+                  --output "${STAGE_TMP}/unsigned-should-fail.AppImage" \
+                  --require-ffi-sig; then
+                  echo "Expected non-zero exit from package_linux_appimage.py --require-ffi-sig when .so.sig is absent" >&2
+                  exit 1
+                fi
+                "${PY}" ./tool/package_linux_appimage.py \
+                  --bundle-dir build/linux/x64/release/bundle \
+                  --output "${APPIMAGE}"
+              fi
+              OFFSET="$("./${APPIMAGE}" --appimage-offset)"
+              LISTING="$(unsquashfs -o "${OFFSET}" -l "${APPIMAGE}")"
+              for req in AppRun com.s3nomi.app.desktop com.s3nomi.app.png com.s3nomi.app.svg usr/bundle/s3nomi_app; do
+                printf '%s\n' "${LISTING}" | grep -Fq "${req}" || {
+                  echo "Missing ${req} inside ${APPIMAGE}" >&2
+                  exit 1
+                }
+              done
+              env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND "./${APPIMAGE}" --s3nomi-self-test
+              if [[ "${IS_OFFICIAL_SIGNED}" == "true" ]]; then
+                printf '%s\n' "${LISTING}" | grep -Fq "usr/bundle/lib/librust_lib_s3nomi_app.so.sig" || {
+                  echo "Missing usr/bundle/lib/librust_lib_s3nomi_app.so.sig inside ${APPIMAGE}" >&2
+                  exit 1
+                }
+              else
+                if env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND S3NOMI_REQUIRE_SIGNED_LIBS=1 "./${APPIMAGE}" --s3nomi-self-test; then
+                  echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 on ${APPIMAGE}" >&2
+                  exit 1
+                fi
+              fi
+              mkdir -p "${STAGE_TMP}/cli/bin"
+              cp -f ./rust/target/release/s3nomi-cli "${STAGE_TMP}/cli/bin/s3nomi-cli"
+              chmod 0755 "${STAGE_TMP}/cli/bin/s3nomi-cli"
+              tar -C "${STAGE_TMP}/cli" -czf "dist/release/s3nomi-cli-${VER}-linux-x86_64.tar.gz" bin/s3nomi-cli
+              ;;
+            windows)
+              PORTABLE_EXE="dist/release/s3nomi-app-${VER}-windows-x86_64.exe"
+              ./build/windows/x64/runner/Release/s3nomi_pack_portable_exe.exe \
+                ./build/windows/x64/runner/Release \
+                ./build/windows/x64/runner/Release/s3nomi_portable_stub.exe \
+                "${PORTABLE_EXE}"
+              OUT="$("./${PORTABLE_EXE}" --s3nomi-self-test)"
+              echo "${OUT}"
+              printf '%s\n' "${OUT}" | grep -Fq "mitigations=ok"
+              printf '%s\n' "${OUT}" | grep -Fq "image_load_policy=strict"
+              if [[ "${IS_OFFICIAL_SIGNED}" != "true" ]]; then
+                if S3NOMI_REQUIRE_SIGNED_LIBS=1 "./${PORTABLE_EXE}" --s3nomi-self-test; then
+                  echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 on ${PORTABLE_EXE}" >&2
+                  exit 1
+                fi
+              fi
+              "${PY}" - "${VER}" <<'PY'
+          import sys, zipfile
+          ver = sys.argv[1]
+          out_zip = f"dist/release/s3nomi-cli-{ver}-windows-x86_64.zip"
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              zf.write("rust/target/release/s3nomi-cli.exe", arcname="bin/s3nomi-cli.exe")
+          PY
+              ;;
+            apk)
+              cp -f build/app/outputs/flutter-apk/app-release.apk \
+                "dist/release/s3nomi-app-${VER}-android-universal.apk"
+              ;;
+          esac
+
+          echo "Packaged release artifact SHA-256 digests (${{ matrix.target }}):"
+          for f in dist/release/*; do
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${f}"
+            else
+              shasum -a 256 "${f}"
+            fi
+          done
+
+      - name: Upload packaged release artifact (${{ matrix.target }})
+        if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'apk'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dist-${{ matrix.target }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  apple-smoke-matrix:
+    name: Apple Release Smoke Check (${{ matrix.target }})
+    needs: [rust-checks, wasm-verification, dart-analyze-and-test]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_release_builds)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos
+            rust_targets: "aarch64-apple-darwin x86_64-apple-darwin"
+            build_cmd: "flutter build macos --release"
+          - target: ios
+            rust_targets: "aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
+            build_cmd: "flutter build ios --release --no-codesign"
+    steps:
+      - name: Record Apple runner allocation marker
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/apple-markers"
+          printf 'true\n' > "${RUNNER_TEMP}/apple-markers/apple-started-${{ matrix.target }}"
+
+      - name: Upload Apple runner allocation marker
+        uses: actions/upload-artifact@v7
+        with:
+          name: apple-started-${{ matrix.target }}
+          path: ${{ runner.temp }}/apple-markers/apple-started-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust 1.97.1 toolchain & cross-compilation targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+          key: ${{ matrix.target }}
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Configure reproducible build environment (SOURCE_DATE_EPOCH & --remap-path-prefix)
+        shell: bash
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" >> "${GITHUB_ENV}"
+          WORKSPACE_PATH="${GITHUB_WORKSPACE}"
+          CARGO_HOME_PATH="${CARGO_HOME:-${HOME}/.cargo}"
+          echo "RUSTFLAGS=--remap-path-prefix=${WORKSPACE_PATH}=/s3nomi-src --remap-path-prefix=${CARGO_HOME_PATH}=/cargo" >> "${GITHUB_ENV}"
+
+      - name: Execute release smoke build (${{ matrix.target }})
+        shell: bash
+        run: ${{ matrix.build_cmd }}
+
+      - name: Build & smoke-verify deterministic s3nomi-cli release binary (${{ matrix.target }})
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli --target x86_64-apple-darwin
+          MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked --manifest-path rust/Cargo.toml -p s3nomi_cli --target aarch64-apple-darwin
+          mkdir -p ./rust/target/release
+          lipo -create -output ./rust/target/release/s3nomi-cli \
+            ./rust/target/x86_64-apple-darwin/release/s3nomi-cli \
+            ./rust/target/aarch64-apple-darwin/release/s3nomi-cli
+          codesign --force --sign - ./rust/target/release/s3nomi-cli
+          codesign --verify --verbose=2 ./rust/target/release/s3nomi-cli
+          ARCHS="$(lipo -archs ./rust/target/release/s3nomi-cli)"
+          echo "macOS universal s3nomi-cli archs: ${ARCHS}"
+          printf '%s\n' "${ARCHS}" | grep -qw "x86_64"
+          printf '%s\n' "${ARCHS}" | grep -qw "arm64"
+          CLI_BIN="./rust/target/release/s3nomi-cli"
+          test -f "${CLI_BIN}"
+          "${CLI_BIN}" --version
+          CLI_TMP_ROOT="$(mktemp -d)"
+          trap 'rm -rf "${CLI_TMP_ROOT}"' EXIT
+          "${CLI_BIN}" --state-dir "${CLI_TMP_ROOT}/cli_state" doctor --offline --json
+          S3NOMI_SHA256_CLI="$(shasum -a 256 "${CLI_BIN}" | awk '{print $1}')"
+          echo "S3NOMI_SHA256_CLI=${S3NOMI_SHA256_CLI}"
+
+      - name: Execute native Rust non-Unix security & CLI tests (${{ matrix.target }})
+        if: matrix.target == 'macos'
         shell: bash
         run: |
           cargo test --manifest-path rust/Cargo.toml --locked --no-default-features fs_security
@@ -561,32 +1091,6 @@ jobs:
           )
           print("ios/Runner/Info.plist USB isolation verified (UIFileSharingEnabled=False, LSSupportsOpeningDocumentsInPlace=False)")
           PY
-
-      - name: Verify Linux release self-test & headless bundle smoke suite
-        if: matrix.target == 'linux'
-        shell: bash
-        run: |
-          env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND ./build/linux/x64/release/bundle/s3nomi_app --s3nomi-self-test
-          ./tool/dev.sh linux-smoke
-
-      - name: Verify Android Gradle unit tests
-        if: matrix.target == 'apk'
-        shell: bash
-        run: |
-          for attempt in 1 2 3; do
-            rc=0
-            (cd android && ./gradlew testDebugUnitTest) || rc=$?
-            if [[ "${rc}" -eq 0 ]]; then
-              exit 0
-            fi
-            if [[ "${attempt}" -eq 3 ]]; then
-              echo "Android Gradle unit tests failed after 3 attempts (exit ${rc})" >&2
-              exit "${rc}"
-            fi
-            backoff=$((15 * attempt))
-            echo "Android Gradle unit tests attempt ${attempt} failed (exit ${rc}); retrying in ${backoff}s (e.g., transient Maven Central HTTP 429)..." >&2
-            sleep "${backoff}"
-          done
 
       - name: Verify macOS XCTest suite
         if: matrix.target == 'macos'
@@ -635,145 +1139,40 @@ jobs:
             exit "${rc}"
           fi
 
-      - name: Verify Windows headless --s3nomi-self-test
-        if: matrix.target == 'windows'
-        shell: bash
-        run: |
-          OUT="$(./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test)"
-          echo "${OUT}"
-          printf '%s\n' "${OUT}" | grep -Fq "mitigations=ok"
-          printf '%s\n' "${OUT}" | grep -Fq "image_load_policy=strict"
-          if S3NOMI_REQUIRE_SIGNED_LIBS=1 ./build/windows/x64/runner/Release/s3nomi_app.exe --s3nomi-self-test; then
-            echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 and rust_lib_s3nomi_app.dll.sig is absent" >&2
-            exit 1
-          fi
-
-      - name: Verify Web COI Service Worker, manifest, offline fonts & WASM cap on Web release
-        if: matrix.target == 'web'
-        run: |
-          test -f build/web/flutter_service_worker.js
-          cmp -s web/flutter_service_worker.js build/web/flutter_service_worker.js
-          test -f build/web/mini-coi.js
-          test -f build/web/coi_bootstrap.js
-          test -f build/web/pkg/rust_lib_s3nomi_app_bg.wasm
-          test -f build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
-          grep -Eq "maximum:[[:space:]]*4096[^0-9]" build/web/pkg/rust_lib_s3nomi_app.js
-          cmp -s web/pkg/rust_lib_s3nomi_app_bg.wasm build/web/pkg/rust_lib_s3nomi_app_bg.wasm
-          cmp -s web/pkg-oob/s3nomi_oob_wasm_bg.wasm build/web/pkg-oob/s3nomi_oob_wasm_bg.wasm
-          grep -Fq '"useLocalCanvasKit":true' build/web/flutter_bootstrap.js
-          grep -Fq 'fontFallbackBaseUrl' build/web/flutter_bootstrap.js
-          if grep -rIlE "gstatic\.com|googleapis\.com" build/web/ \
-            --exclude=flutter.js --exclude=flutter.js.map \
-            --exclude=flutter_bootstrap.js --exclude=main.dart.js; then
-            echo "ERROR: Forbidden external font/CDN URL found in build/web/" >&2
-            exit 1
-          fi
-          ./tool/dev.sh web-manifest --dir build/web
-          ./tool/dev.sh web-manifest --dir build/web --check
-
-      - name: Execute real headless browser WASM E2E verification against build/web
-        if: matrix.target == 'web'
-        shell: bash
-        run: node test/web/browser_e2e_harness.mjs --root=build/web
-
       - name: Package distributable release artifacts (${{ matrix.target }})
-        if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos' || matrix.target == 'apk'
+        if: matrix.target == 'macos'
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
-            PY="python"
-          else
-            PY="python3"
-          fi
-          VER="$("${PY}" -c 'import pathlib,re,sys; txt=pathlib.Path("rust/Cargo.toml").read_text("utf-8"); m=re.search(r"(?ms)^\[package\]\s+.*?^version\s*=\s*\"([^\"]+)\"", txt); sys.exit(1) if not m else print(m.group(1))')"
+          VER="$(python3 -c 'import pathlib,re,sys; txt=pathlib.Path("rust/Cargo.toml").read_text("utf-8"); m=re.search(r"(?ms)^\[package\]\s+.*?^version\s*=\s*\"([^\"]+)\"", txt); sys.exit(1) if not m else print(m.group(1))')"
           test -n "${VER}"
           rm -rf dist/release
           mkdir -p dist/release
           STAGE_TMP="$(mktemp -d)"
           trap 'rm -rf "${STAGE_TMP}"' EXIT
-
-          case "${{ matrix.target }}" in
-            linux)
-              APPIMAGE="dist/release/s3nomi-app-${VER}-linux-x86_64.AppImage"
-              "${PY}" ./tool/package_linux_appimage.py \
-                --bundle-dir build/linux/x64/release/bundle \
-                --output "${APPIMAGE}"
-              OFFSET="$("./${APPIMAGE}" --appimage-offset)"
-              LISTING="$(unsquashfs -o "${OFFSET}" -l "${APPIMAGE}")"
-              for req in AppRun com.s3nomi.app.desktop com.s3nomi.app.png com.s3nomi.app.svg usr/bundle/s3nomi_app; do
-                printf '%s\n' "${LISTING}" | grep -Fq "${req}" || {
-                  echo "Missing ${req} inside ${APPIMAGE}" >&2
-                  exit 1
-                }
-              done
-              env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND "./${APPIMAGE}" --s3nomi-self-test
-              if env -u DISPLAY -u WAYLAND_DISPLAY -u GDK_BACKEND S3NOMI_REQUIRE_SIGNED_LIBS=1 "./${APPIMAGE}" --s3nomi-self-test; then
-                echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 on ${APPIMAGE}" >&2
-                exit 1
-              fi
-              mkdir -p "${STAGE_TMP}/cli/bin"
-              cp -f ./rust/target/release/s3nomi-cli "${STAGE_TMP}/cli/bin/s3nomi-cli"
-              chmod 0755 "${STAGE_TMP}/cli/bin/s3nomi-cli"
-              tar -C "${STAGE_TMP}/cli" -czf "dist/release/s3nomi-cli-${VER}-linux-x86_64.tar.gz" bin/s3nomi-cli
-              ;;
-            windows)
-              PORTABLE_EXE="dist/release/s3nomi-app-${VER}-windows-x86_64.exe"
-              ./build/windows/x64/runner/Release/s3nomi_pack_portable_exe.exe \
-                ./build/windows/x64/runner/Release \
-                ./build/windows/x64/runner/Release/s3nomi_portable_stub.exe \
-                "${PORTABLE_EXE}"
-              OUT="$("./${PORTABLE_EXE}" --s3nomi-self-test)"
-              echo "${OUT}"
-              printf '%s\n' "${OUT}" | grep -Fq "mitigations=ok"
-              printf '%s\n' "${OUT}" | grep -Fq "image_load_policy=strict"
-              if S3NOMI_REQUIRE_SIGNED_LIBS=1 "./${PORTABLE_EXE}" --s3nomi-self-test; then
-                echo "Expected non-zero exit when S3NOMI_REQUIRE_SIGNED_LIBS=1 on ${PORTABLE_EXE}" >&2
-                exit 1
-              fi
-              "${PY}" - "${VER}" <<'PY'
-          import sys, zipfile
-          ver = sys.argv[1]
-          out_zip = f"dist/release/s3nomi-cli-{ver}-windows-x86_64.zip"
-          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-              zf.write("rust/target/release/s3nomi-cli.exe", arcname="bin/s3nomi-cli.exe")
-          PY
-              ;;
-            macos)
-              APP_ARCHS="$(lipo -archs build/macos/Build/Products/Release/s3nomi_app.app/Contents/MacOS/s3nomi_app)"
-              echo "macOS universal s3nomi_app archs: ${APP_ARCHS}"
-              printf '%s\n' "${APP_ARCHS}" | grep -qw "x86_64"
-              printf '%s\n' "${APP_ARCHS}" | grep -qw "arm64"
-              DMG_STAGE="${STAGE_TMP}/dmg"
-              mkdir -p "${DMG_STAGE}"
-              ditto build/macos/Build/Products/Release/s3nomi_app.app "${DMG_STAGE}/s3nomi.app"
-              codesign --force --deep --sign - "${DMG_STAGE}/s3nomi.app"
-              codesign --verify --deep --strict --verbose=2 "${DMG_STAGE}/s3nomi.app"
-              ln -s /Applications "${DMG_STAGE}/Applications"
-              hdiutil create -volname "s3nomi" -srcfolder "${DMG_STAGE}" -ov -format UDZO \
-                "dist/release/s3nomi-app-${VER}-macos-universal.dmg"
-              mkdir -p "${STAGE_TMP}/cli/bin"
-              cp -f ./rust/target/release/s3nomi-cli "${STAGE_TMP}/cli/bin/s3nomi-cli"
-              chmod 0755 "${STAGE_TMP}/cli/bin/s3nomi-cli"
-              tar -C "${STAGE_TMP}/cli" -czf "dist/release/s3nomi-cli-${VER}-macos-universal.tar.gz" bin/s3nomi-cli
-              ;;
-            apk)
-              cp -f build/app/outputs/flutter-apk/app-release.apk \
-                "dist/release/s3nomi-app-${VER}-android-universal.apk"
-              ;;
-          esac
-
+          APP_ARCHS="$(lipo -archs build/macos/Build/Products/Release/s3nomi_app.app/Contents/MacOS/s3nomi_app)"
+          echo "macOS universal s3nomi_app archs: ${APP_ARCHS}"
+          printf '%s\n' "${APP_ARCHS}" | grep -qw "x86_64"
+          printf '%s\n' "${APP_ARCHS}" | grep -qw "arm64"
+          DMG_STAGE="${STAGE_TMP}/dmg"
+          mkdir -p "${DMG_STAGE}"
+          ditto build/macos/Build/Products/Release/s3nomi_app.app "${DMG_STAGE}/s3nomi.app"
+          codesign --force --deep --sign - "${DMG_STAGE}/s3nomi.app"
+          codesign --verify --deep --strict --verbose=2 "${DMG_STAGE}/s3nomi.app"
+          ln -s /Applications "${DMG_STAGE}/Applications"
+          hdiutil create -volname "s3nomi" -srcfolder "${DMG_STAGE}" -ov -format UDZO \
+            "dist/release/s3nomi-app-${VER}-macos-universal.dmg"
+          mkdir -p "${STAGE_TMP}/cli/bin"
+          cp -f ./rust/target/release/s3nomi-cli "${STAGE_TMP}/cli/bin/s3nomi-cli"
+          chmod 0755 "${STAGE_TMP}/cli/bin/s3nomi-cli"
+          tar -C "${STAGE_TMP}/cli" -czf "dist/release/s3nomi-cli-${VER}-macos-universal.tar.gz" bin/s3nomi-cli
           echo "Packaged release artifact SHA-256 digests (${{ matrix.target }}):"
           for f in dist/release/*; do
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "${f}"
-            else
-              shasum -a 256 "${f}"
-            fi
+            shasum -a 256 "${f}"
           done
 
       - name: Upload packaged release artifact (${{ matrix.target }})
-        if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos' || matrix.target == 'apk'
+        if: matrix.target == 'macos'
         uses: actions/upload-artifact@v7
         with:
           name: release-dist-${{ matrix.target }}
@@ -781,10 +1180,174 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Record Apple smoke completion marker
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/apple-markers"
+          printf 'true\n' > "${RUNNER_TEMP}/apple-markers/apple-passed-${{ matrix.target }}"
+
+      - name: Upload Apple smoke completion marker
+        uses: actions/upload-artifact@v7
+        with:
+          name: apple-passed-${{ matrix.target }}
+          path: ${{ runner.temp }}/apple-markers/apple-passed-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 1
+
+  apple-smoke-builds:
+    name: Apple Smoke Result Gate
+    needs: [apple-smoke-matrix]
+    if: >-
+      always() &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+        (github.event_name == 'workflow_dispatch' && inputs.run_release_builds)) &&
+      needs.apple-smoke-matrix.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      runner_started: ${{ steps.classify.outputs.runner_started }}
+      macos_started: ${{ steps.classify.outputs.macos_started }}
+      macos_passed: ${{ steps.classify.outputs.macos_passed }}
+      ios_started: ${{ steps.classify.outputs.ios_started }}
+      ios_passed: ${{ steps.classify.outputs.ios_passed }}
+      matrix_result: ${{ needs.apple-smoke-matrix.result }}
+    steps:
+      - name: Download Apple runner allocation markers
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: apple-started-*
+          path: apple-markers
+          merge-multiple: true
+
+      - name: Download Apple smoke completion markers
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: apple-passed-*
+          path: apple-markers
+          merge-multiple: true
+
+      - name: Classify Apple runner allocation vs build or test failure
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX_RESULT: ${{ needs.apple-smoke-matrix.result }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+          import urllib.request
+
+          marker_dir = pathlib.Path("apple-markers")
+          macos_started = (marker_dir / "apple-started-macos").is_file()
+          macos_passed = (marker_dir / "apple-passed-macos").is_file()
+          ios_started = (marker_dir / "apple-started-ios").is_file()
+          ios_passed = (marker_dir / "apple-passed-ios").is_file()
+          matrix_result = os.environ["MATRIX_RESULT"]
+
+          # Cross-check GitHub Actions job step counts and final job conclusions
+          # whenever the Apple matrix did not succeed so post-step failures or
+          # failures before marker upload always classify fail-closed.
+          if matrix_result != "success":
+              repo = os.environ["REPO"]
+              run_id = os.environ["RUN_ID"]
+              token = os.environ["GH_TOKEN"]
+              url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      payload = json.loads(resp.read().decode("utf-8"))
+              except Exception as exc:
+                  print(f"ERROR: Failed querying Apple job allocation status: {exc}", file=sys.stderr)
+                  sys.exit(1)
+
+              if not isinstance(payload, dict):
+                  print("ERROR: Expected JSON object from jobs API; failing closed.", file=sys.stderr)
+                  sys.exit(1)
+              jobs = payload.get("jobs")
+              total_count = payload.get("total_count")
+              if not isinstance(jobs, list) or not isinstance(total_count, int) or isinstance(total_count, bool) or total_count > len(jobs):
+                  print(
+                      f"ERROR: Invalid or truncated jobs response (total_count={total_count!r}, len={len(jobs) if isinstance(jobs, list) else 'non-list'}); failing closed.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              for target in ("macos", "ios"):
+                  expected_name = f"Apple Release Smoke Check ({target})"
+                  matched = [j for j in jobs if isinstance(j, dict) and j.get("name") == expected_name]
+                  if len(matched) != 1:
+                      print(
+                          f"ERROR: Expected exactly 1 Apple job record for '{expected_name}', found {len(matched)}",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+                  raw_steps = matched[0].get("steps")
+                  if not isinstance(raw_steps, list):
+                      print(
+                          f"ERROR: Missing or malformed steps field for '{expected_name}'; failing closed.",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+                  steps = raw_steps
+                  conclusion = matched[0].get("conclusion")
+                  if not steps and conclusion != "failure":
+                      print(
+                          f"ERROR: Apple job '{expected_name}' finished with non-outage conclusion '{conclusion}' and 0 steps; failing closed.",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+                  if target == "macos":
+                      if steps:
+                          macos_started = True
+                      macos_passed = bool(macos_passed and steps and conclusion == "success")
+                  else:
+                      if steps:
+                          ios_started = True
+                      ios_passed = bool(ios_passed and steps and conclusion == "success")
+
+          runner_started = macos_started or ios_started
+          out_path = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          with out_path.open("a", encoding="utf-8") as fh:
+              fh.write(f"runner_started={'true' if runner_started else 'false'}\n")
+              fh.write(f"macos_started={'true' if macos_started else 'false'}\n")
+              fh.write(f"macos_passed={'true' if macos_passed else 'false'}\n")
+              fh.write(f"ios_started={'true' if ios_started else 'false'}\n")
+              fh.write(f"ios_passed={'true' if ios_passed else 'false'}\n")
+          print(
+              f"Apple matrix={matrix_result} runner_started={runner_started} "
+              f"macos(started={macos_started},passed={macos_passed}) "
+              f"ios(started={ios_started},passed={ios_passed})"
+          )
+          PY
+
+      - name: Fail gate when Apple smoke matrix did not succeed
+        if: needs.apple-smoke-matrix.result != 'success'
+        shell: bash
+        run: |
+          echo "Apple smoke matrix concluded with '${{ needs.apple-smoke-matrix.result }}' (runner_started=${{ steps.classify.outputs.runner_started }})." >&2
+          exit 1
+
   publish-github-release:
     name: Publish GitHub Release
-    needs: [release-smoke-builds]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release-smoke-builds, apple-smoke-builds]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.release-smoke-builds.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -804,6 +1367,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CLOBBER_RELEASE: ${{ inputs.clobber_release || false }}
+          APPLE_RESULT: ${{ needs.apple-smoke-builds.result }}
+          APPLE_MATRIX_RESULT: ${{ needs.apple-smoke-builds.outputs.matrix_result }}
+          APPLE_RUNNER_STARTED: ${{ needs.apple-smoke-builds.outputs.runner_started }}
+          MACOS_STARTED: ${{ needs.apple-smoke-builds.outputs.macos_started }}
+          MACOS_PASSED: ${{ needs.apple-smoke-builds.outputs.macos_passed }}
+          IOS_STARTED: ${{ needs.apple-smoke-builds.outputs.ios_started }}
+          IOS_PASSED: ${{ needs.apple-smoke-builds.outputs.ios_passed }}
         shell: bash
         run: |
           set -euo pipefail
@@ -819,15 +1389,56 @@ jobs:
             exit 1
           fi
 
+          INCLUDE_MACOS=false
+          APPLE_WARNING_NOTES=""
+          if [[ "${APPLE_RESULT}" == "success" ]]; then
+            INCLUDE_MACOS=true
+          elif [[ "${APPLE_RESULT}" == "failure" && "${APPLE_MATRIX_RESULT}" == "failure" ]]; then
+            for apple_flag_name in APPLE_RUNNER_STARTED MACOS_STARTED MACOS_PASSED IOS_STARTED IOS_PASSED; do
+              apple_flag_val="${!apple_flag_name:-}"
+              if [[ "${apple_flag_val}" != "true" && "${apple_flag_val}" != "false" ]]; then
+                echo "ERROR: Missing or unverified Apple classification output ${apple_flag_name}='${apple_flag_val}'; failing release closed." >&2
+                exit 1
+              fi
+            done
+            if [[ "${MACOS_STARTED}" == "true" && "${MACOS_PASSED}" != "true" ]]; then
+              echo "ERROR: Apple macOS build allocated a runner and failed a build or security test step; failing release closed." >&2
+              exit 1
+            fi
+            if [[ "${IOS_STARTED}" == "true" && "${IOS_PASSED}" != "true" ]]; then
+              echo "ERROR: Apple iOS build allocated a runner and failed a build or security test step; failing release closed." >&2
+              exit 1
+            fi
+            if [[ "${APPLE_RUNNER_STARTED}" == "true" && "${MACOS_STARTED}" == "true" && "${MACOS_PASSED}" == "true" && "${IOS_STARTED}" == "false" && "${IOS_PASSED}" == "false" ]]; then
+              INCLUDE_MACOS=true
+              echo "::warning::GitHub-hosted iOS runner failed to allocate (0 steps executed); publishing verified Linux, Windows, macOS, Android, and CLI artifacts."
+              APPLE_WARNING_NOTES="> **Warning:** GitHub-hosted iOS Simulator runner verification did not execute during this release due to a runner allocation outage (0 steps started). macOS, Linux, Windows, Android, and CLI builds all passed."
+            elif [[ "${MACOS_STARTED}" == "false" && "${MACOS_PASSED}" == "false" && ( ( "${APPLE_RUNNER_STARTED}" == "false" && "${IOS_STARTED}" == "false" && "${IOS_PASSED}" == "false" ) || ( "${APPLE_RUNNER_STARTED}" == "true" && "${IOS_STARTED}" == "true" && "${IOS_PASSED}" == "true" ) ) ]]; then
+              INCLUDE_MACOS=false
+              echo "::warning::GitHub-hosted macOS runner failed to allocate (0 steps executed); publishing verified Linux, Windows, Android, and CLI artifacts without macOS binaries."
+              APPLE_WARNING_NOTES="> **Warning:** macOS artifacts (\`s3nomi-app-${VER}-macos-universal.dmg\` and \`s3nomi-cli-${VER}-macos-universal.tar.gz\`) are omitted from this release because GitHub-hosted \`macos-15-intel\` runners failed to allocate (0 steps executed). Linux, Windows, Android, and CLI builds all passed."
+            else
+              echo "ERROR: Unexpected apple-smoke-builds failure classification; failing release closed." >&2
+              exit 1
+            fi
+          else
+            echo "ERROR: apple-smoke-builds ended with result='${APPLE_RESULT}' (matrix='${APPLE_MATRIX_RESULT}', runner_started='${APPLE_RUNNER_STARTED}'); failing release closed." >&2
+            exit 1
+          fi
+
           EXPECTED_FILES=(
             "s3nomi-app-${VER}-linux-x86_64.AppImage"
             "s3nomi-app-${VER}-windows-x86_64.exe"
-            "s3nomi-app-${VER}-macos-universal.dmg"
             "s3nomi-app-${VER}-android-universal.apk"
             "s3nomi-cli-${VER}-linux-x86_64.tar.gz"
-            "s3nomi-cli-${VER}-macos-universal.tar.gz"
             "s3nomi-cli-${VER}-windows-x86_64.zip"
           )
+          if [[ "${INCLUDE_MACOS}" == "true" ]]; then
+            EXPECTED_FILES+=(
+              "s3nomi-app-${VER}-macos-universal.dmg"
+              "s3nomi-cli-${VER}-macos-universal.tar.gz"
+            )
+          fi
 
           cd dist/release
           for f in "${EXPECTED_FILES[@]}"; do
@@ -837,25 +1448,49 @@ jobs:
           LC_ALL=C sha256sum "${EXPECTED_FILES[@]}" | sort -k2 > SHA256SUMS
           cat SHA256SUMS
 
+          # Cross-verify release artifacts and compiled 2-of-2 root using the freshly built Linux s3nomi-cli.
+          CLI_VERIFY_TMP="$(mktemp -d)"
+          trap 'rm -rf "${CLI_VERIFY_TMP}"' EXIT
+          tar -C "${CLI_VERIFY_TMP}" -xzf "s3nomi-cli-${VER}-linux-x86_64.tar.gz" bin/s3nomi-cli
+          VERIFY_CLI="${CLI_VERIFY_TMP}/bin/s3nomi-cli"
+          chmod 0755 "${VERIFY_CLI}"
+          if [[ -f "release-manifest.v1.json" || -f "latest.json" ]]; then
+            "${VERIFY_CLI}" --state-dir "${CLI_VERIFY_TMP}/cli_state" self-verify --offline --artifacts-dir .
+          else
+            "${VERIFY_CLI}" --state-dir "${CLI_VERIFY_TMP}/cli_state" self-verify --offline
+          fi
+
           SHA_LINUX="$(sha256sum "s3nomi-app-${VER}-linux-x86_64.AppImage" | awk '{print $1}')"
           SHA_WINDOWS="$(sha256sum "s3nomi-app-${VER}-windows-x86_64.exe" | awk '{print $1}')"
-          SHA_MACOS="$(sha256sum "s3nomi-app-${VER}-macos-universal.dmg" | awk '{print $1}')"
           SHA_ANDROID="$(sha256sum "s3nomi-app-${VER}-android-universal.apk" | awk '{print $1}')"
           SHA_CLI="$(sha256sum "s3nomi-cli-${VER}-linux-x86_64.tar.gz" | awk '{print $1}')"
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          if [[ "${INCLUDE_MACOS}" == "true" ]]; then
+            SHA_MACOS="$(sha256sum "s3nomi-app-${VER}-macos-universal.dmg" | awk '{print $1}')"
+            MACOS_DOWNLOADS="- macOS (Universal DMG): ${BASE_URL}/s3nomi-app-${VER}-macos-universal.dmg
+          - CLI (macOS Universal): ${BASE_URL}/s3nomi-cli-${VER}-macos-universal.tar.gz"
+          else
+            SHA_MACOS=""
+            MACOS_DOWNLOADS="- macOS (Universal DMG): unavailable (GitHub runner allocation outage)
+          - CLI (macOS Universal): unavailable (GitHub runner allocation outage)"
+          fi
 
-          cat > release-notes.md <<EOF
-          ## s3nomi ${TAG}
-
+          {
+            echo "## s3nomi ${TAG}"
+            echo
+            if [[ -n "${APPLE_WARNING_NOTES}" ]]; then
+              echo "${APPLE_WARNING_NOTES}"
+              echo
+            fi
+            cat <<EOF
           Self-contained zero-knowledge client binaries for all desktop and Android platforms, plus \`s3nomi-cli\`.
 
           ### Downloads
           - Linux (Type-2 AppImage): ${BASE_URL}/s3nomi-app-${VER}-linux-x86_64.AppImage
           - Windows (Single-File Portable EXE): ${BASE_URL}/s3nomi-app-${VER}-windows-x86_64.exe
-          - macOS (Universal DMG): ${BASE_URL}/s3nomi-app-${VER}-macos-universal.dmg
+          ${MACOS_DOWNLOADS}
           - Android (Universal APK): ${BASE_URL}/s3nomi-app-${VER}-android-universal.apk
           - CLI (Linux x86_64): ${BASE_URL}/s3nomi-cli-${VER}-linux-x86_64.tar.gz
-          - CLI (macOS Universal): ${BASE_URL}/s3nomi-cli-${VER}-macos-universal.tar.gz
           - CLI (Windows x86_64): ${BASE_URL}/s3nomi-cli-${VER}-windows-x86_64.zip
 
           ### \`s3nomi_site\` Release Configuration
@@ -874,6 +1509,7 @@ jobs:
           $(cat SHA256SUMS)
           \`\`\`
           EOF
+          } > release-notes.md
 
           cat release-notes.md
           if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
