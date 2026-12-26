@@ -93,8 +93,8 @@
     },
     "pkg/rust_lib_s3nomi_app_bg.wasm": {
       "size": 3343426,
-      "sha256": "ac3e2fc01344b44b381e1056308c40c1e2c4de36c0adf48475e88e467573adb4",
-      "blake3": "2151844759427e35fb06f380694932bd7fa034d62a37ade792eb8da504898199",
+      "sha256": "29b7926759c29f99af8249533186c37dd8bbd871f569b8798392b5ea9863ab52",
+      "blake3": "f3c99b6228b81e097cd1ac561196c8a8db42dd70b76dce8d7d9051cca62a1bee",
       "surface": "vault"
     },
     "s3nomi_snake_icon.svg": {

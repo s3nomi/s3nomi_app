@@ -2076,7 +2076,11 @@ void main() {
       expect(appleGateRun, contains('if not isinstance(raw_steps, list):'));
       expect(
         appleGateRun,
-        contains('if not steps and conclusion != "failure":'),
+        contains('outage_conclusions = {"failure", "timed_out"}'),
+      );
+      expect(
+        appleGateRun,
+        contains('if not steps and conclusion not in outage_conclusions:'),
       );
       expect(
         appleGateRun,
@@ -2882,9 +2886,10 @@ mod tests {
         'x-s3nomi-share-expires-at-ms',
         'x-s3nomi-share-remaining-opens',
         'x-s3nomi-shares-eligible',
+        'x-s3nomi-datamap-encryption',
         'x-s3nomi-devnet',
       ];
-      expect(requiredExposedHeaders.length, equals(29));
+      expect(requiredExposedHeaders.length, equals(30));
       final expectedSet = requiredExposedHeaders.toSet();
 
       Set<String> parseHeaderList(String raw) => raw
@@ -2950,7 +2955,7 @@ mod tests {
       expect(
         mockExposedSet,
         equals(expectedSet),
-        reason: 'S3MockEngine CORS exposed headers must stay in 100% 29-header lockstep with reverse-proxy configs',
+        reason: 'S3MockEngine CORS exposed headers must stay in 100% 30-header lockstep with reverse-proxy configs',
       );
       expect(mockEngineDart, contains('x-amz-meta-s3n-bind'));
 
@@ -2983,12 +2988,13 @@ mod tests {
         'x-s3nomi-standalone',
         'x-s3nomi-versioning-mode',
         'x-s3nomi-share-revoke-token',
+        'x-s3nomi-datamap-pubkey',
         'x-amz-copy-source',
         'x-amz-metadata-directive',
         'x-amz-meta-standalone',
         'amz-sdk-invocation-id',
       ];
-      expect(expectedAllowHeaders.length, equals(21));
+      expect(expectedAllowHeaders.length, equals(22));
       final expectedAllowSet = expectedAllowHeaders.toSet();
 
       final nginxAllowMatch = RegExp(
@@ -2999,7 +3005,7 @@ mod tests {
       expect(
         nginxAllowSet,
         equals(expectedAllowSet),
-        reason: 'deploy/nginx/s3nomi.conf Access-Control-Allow-Headers must match exact 21-header allowlist',
+        reason: 'deploy/nginx/s3nomi.conf Access-Control-Allow-Headers must match exact 22-header allowlist',
       );
       final caddyAllowMatch = RegExp(
         r'Access-Control-Allow-Headers\s+"([^"]+)"',
@@ -3009,7 +3015,7 @@ mod tests {
       expect(
         caddyAllowSet,
         equals(expectedAllowSet),
-        reason: 'deploy/caddy/Caddyfile Access-Control-Allow-Headers must match exact 21-header allowlist',
+        reason: 'deploy/caddy/Caddyfile Access-Control-Allow-Headers must match exact 22-header allowlist',
       );
 
       final harnessAllowListMatch = RegExp(
@@ -3024,7 +3030,7 @@ mod tests {
       expect(
         harnessAllowListSet,
         equals(expectedAllowSet),
-        reason: 'test/web/browser_e2e_harness.mjs ALLOWED_CORS_HEADERS_LIST must match exact 21-header allowlist',
+        reason: 'test/web/browser_e2e_harness.mjs ALLOWED_CORS_HEADERS_LIST must match exact 22-header allowlist',
       );
       expect(harnessAllowListSet, isNot(contains('x-amz-meta-sync')));
 
@@ -3040,7 +3046,7 @@ mod tests {
       expect(
         harnessAllowHeaderSet,
         equals(expectedAllowSet),
-        reason: 'test/web/browser_e2e_harness.mjs ALLOWED_CORS_ALLOW_HEADERS must match exact 21-header allowlist',
+        reason: 'test/web/browser_e2e_harness.mjs ALLOWED_CORS_ALLOW_HEADERS must match exact 22-header allowlist',
       );
       expect(harnessAllowHeaderSet, isNot(contains('x-amz-meta-sync')));
     });
