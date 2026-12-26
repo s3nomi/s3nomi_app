@@ -1316,12 +1316,20 @@ Future<ObjectMetadata> streamUploadSlicesOnWeb({
   bool finalized = false;
   try {
     if (totalLen == 0) {
+      if (shouldAbort != null && shouldAbort()) {
+        await session.abortStreamingUpload(upload: upload);
+        finalized = true;
+        throw const TransferCancelledException();
+      }
       final meta = await session.uploadStreamingChunk(
         upload: upload,
         plaintextChunk: Uint8List(0),
         isFinal: true,
       );
       finalized = true;
+      if (shouldAbort != null && shouldAbort()) {
+        throw const TransferCancelledException();
+      }
       if (meta == null) {
         throw StateError('Empty streaming upload did not return metadata');
       }
@@ -1361,6 +1369,9 @@ Future<ObjectMetadata> streamUploadSlicesOnWeb({
         );
         if (isFinal) {
           finalized = true;
+          if (shouldAbort != null && shouldAbort()) {
+            throw const TransferCancelledException();
+          }
           if (meta == null) {
             throw StateError(
               'Final streaming upload chunk returned null metadata',

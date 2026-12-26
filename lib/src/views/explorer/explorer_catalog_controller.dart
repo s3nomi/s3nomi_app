@@ -76,10 +76,123 @@ class ExplorerCatalogController extends ChangeNotifier {
   bool _quotaMetadataRefreshInFlight = false;
   int _quotaRefreshGeneration = 0;
 
+  static final Expando<int> _sessionContextEpochs = Expando<int>(
+    's3nomi_session_context_epoch',
+  );
+  static final Expando<WeakReference<ExplorerCatalogController>>
+  _latestAttachedController = Expando<WeakReference<ExplorerCatalogController>>(
+    's3nomi_latest_explorer_catalog_controller',
+  );
+  static final Expando<List<WeakReference<ExplorerCatalogController>>>
+  _attachedControllers =
+      Expando<List<WeakReference<ExplorerCatalogController>>>(
+        's3nomi_attached_explorer_catalog_controllers',
+      );
+
+  /// Monotonically increasing session-context epoch bumped before any
+  /// in-place credential or vault-identity mutation on [session].
+  static int currentSessionContextEpoch(S3NomiSession session) =>
+      _sessionContextEpochs[session] ?? 0;
+
+  /// Pre-mutation isolation barrier invoked before any in-place credential or
+  /// vault-identity mutation on [session].
+  ///
+  /// Bumps the session-context epoch, optionally scrubs Web OOB caches and
+  /// cancels active Rust transfers on [session], and immediately invalidates
+  /// every live [ExplorerCatalogController] attached to [session] so stale
+  /// upload/sync workers abort across async gaps even when the replacement
+  /// account uses the identical bucket name.
+  static void prepareSessionForCredentialMutation(
+    S3NomiSession session, {
+    bool cancelRustTransfers = true,
+    bool scrubOobCaches = true,
+  }) {
+    _sessionContextEpochs[session] = currentSessionContextEpoch(session) + 1;
+    if (scrubOobCaches) {
+      scrubPlatformOobWebCaches();
+    }
+    final refs = _attachedControllers[session];
+    if (refs != null) {
+      final live = <WeakReference<ExplorerCatalogController>>[];
+      final controllers = <ExplorerCatalogController>[];
+      for (final ref in refs) {
+        final ctrl = ref.target;
+        if (ctrl != null &&
+            !ctrl._isDisposed &&
+            identical(ctrl._session, session)) {
+          live.add(ref);
+          controllers.add(ctrl);
+        }
+      }
+      _attachedControllers[session] = live;
+      for (final ctrl in controllers) {
+        ctrl._invalidateForSessionContextMutation();
+      }
+    }
+    if (!session.isDisposed) {
+      if (cancelRustTransfers) {
+        try {
+          session.cancelActiveTransfers();
+        } on NoSuchMethodError {
+          // Compatibility for narrow connection-only S3NomiSession fakes in tests.
+        }
+      }
+      try {
+        session.finishObjectSync(complete: false, streamCapped: false);
+      } on NoSuchMethodError {
+        // Compatibility for narrow connection-only S3NomiSession fakes in tests.
+      }
+    }
+  }
+
+  static void _registerController(
+    S3NomiSession session,
+    ExplorerCatalogController controller,
+  ) {
+    _latestAttachedController[session] = WeakReference(controller);
+    final refs = _attachedControllers[session] ??=
+        <WeakReference<ExplorerCatalogController>>[];
+    refs.removeWhere((ref) {
+      final target = ref.target;
+      return target == null ||
+          target._isDisposed ||
+          identical(target, controller);
+    });
+    refs.add(WeakReference(controller));
+  }
+
+  static void _unregisterController(
+    S3NomiSession session,
+    ExplorerCatalogController controller,
+  ) {
+    final refs = _attachedControllers[session];
+    if (refs != null) {
+      refs.removeWhere((ref) {
+        final target = ref.target;
+        return target == null ||
+            target._isDisposed ||
+            identical(target, controller);
+      });
+    }
+    if (identical(_latestAttachedController[session]?.target, controller)) {
+      _latestAttachedController[session] = null;
+    }
+  }
+
+  static bool _isLatestControllerFor(
+    S3NomiSession session,
+    ExplorerCatalogController controller,
+  ) {
+    final latest = _latestAttachedController[session]?.target;
+    return latest == null || identical(latest, controller);
+  }
+
   /// Maximum remote objects accumulated in memory by a single on-demand
   /// [syncRemotePrefixIntoSession] walk when a bucket's local catalog is
   /// capped at `MAX_ACTIVE_BUCKET_OBJECTS`.
   static const int maxPrefixStreamObjects = 100000;
+
+  int _attachedSessionContextEpoch = 0;
 
   static String _gatewayIdentity(S3NomiSession session) {
     if (session.isDisposed || !session.isGatewaySessionActive()) return '';
@@ -103,6 +216,8 @@ class ExplorerCatalogController extends ChangeNotifier {
     @visibleForTesting DateTime Function()? clock,
   }) : _explicitSelectedBucket = explicitSelectedBucket,
        _clock = clock ?? DateTime.now {
+    _attachedSessionContextEpoch = currentSessionContextEpoch(_session);
+    _registerController(_session, this);
     if (!_session.isDisposed) {
       if (explicitSelectedBucket != null &&
           explicitSelectedBucket.isNotEmpty &&
@@ -112,6 +227,19 @@ class ExplorerCatalogController extends ChangeNotifier {
       _fastMode = _session.isFastMode();
       refreshLocalStateFromRust(notify: false);
     }
+  }
+
+  void _invalidateForSessionContextMutation() {
+    if (_isDisposed) return;
+    _bucketSwitchGeneration++;
+    _datamapPollGeneration++;
+    _datamapPollInProgress = false;
+    _quotaRefreshGeneration++;
+    _quotaMetadataRefreshInFlight = false;
+    _syncGeneration++;
+    _syncInProgress = false;
+    _datamapPollingTimer?.cancel();
+    _datamapPollingTimer = null;
   }
 
   S3NomiSession get session => _session;
@@ -174,11 +302,13 @@ class ExplorerCatalogController extends ChangeNotifier {
     return lastSlash >= 0 ? stripped.substring(0, lastSlash + 1) : '';
   }
 
-  /// Whether [bucket] and [generation] still match the active session/bucket.
+  /// Whether [bucket] and [generation] still match the active session/bucket
+  /// and session-context epoch.
   bool isSameBucketGeneration(String bucket, int generation) =>
       !_isDisposed &&
       _bucketSwitchGeneration == generation &&
       !_session.isDisposed &&
+      _attachedSessionContextEpoch == currentSessionContextEpoch(_session) &&
       _session.currentBucket() == bucket;
 
   /// Pure, non-mutating check (`32.11`) whether the UTC `(year, month)` clock
@@ -544,6 +674,7 @@ class ExplorerCatalogController extends ChangeNotifier {
         return;
       }
       final preSecret = capturedSession.getConfig().secretKey;
+      final preContextEpoch = _attachedSessionContextEpoch;
       final generation = ++_syncGeneration;
       if (!capturedSession.isDisposed) {
         capturedSession.finishObjectSync(complete: false, streamCapped: false);
@@ -555,6 +686,8 @@ class ExplorerCatalogController extends ChangeNotifier {
             !identical(capturedSession, _session) ||
             capturedSession.isDisposed ||
             generation != _syncGeneration ||
+            _attachedSessionContextEpoch != preContextEpoch ||
+            currentSessionContextEpoch(capturedSession) != preContextEpoch ||
             _gatewayIdentity(capturedSession) != preIdentity ||
             capturedSession.getConfig().secretKey != preSecret) {
           return;
@@ -615,6 +748,9 @@ class ExplorerCatalogController extends ChangeNotifier {
                 !identical(capturedSession, _session) ||
                 capturedSession.isDisposed ||
                 generation != _syncGeneration ||
+                _attachedSessionContextEpoch != preContextEpoch ||
+                currentSessionContextEpoch(capturedSession) !=
+                    preContextEpoch ||
                 capturedSession.currentBucket() != syncBucket) {
               break;
             }
@@ -629,6 +765,9 @@ class ExplorerCatalogController extends ChangeNotifier {
                 identical(capturedSession, _session) &&
                 !capturedSession.isDisposed &&
                 generation == _syncGeneration &&
+                _attachedSessionContextEpoch == preContextEpoch &&
+                currentSessionContextEpoch(capturedSession) ==
+                    preContextEpoch &&
                 capturedSession.currentBucket() == syncBucket) {
               hasRefreshedFirstPage = true;
               lastStreamRefreshAt = now;
@@ -640,6 +779,8 @@ class ExplorerCatalogController extends ChangeNotifier {
               identical(capturedSession, _session) &&
               !capturedSession.isDisposed &&
               generation == _syncGeneration &&
+              _attachedSessionContextEpoch == preContextEpoch &&
+              currentSessionContextEpoch(capturedSession) == preContextEpoch &&
               capturedSession.currentBucket() == syncBucket;
         } finally {
           // `32.14`: read the cap flag BEFORE disposing the source so a
@@ -649,7 +790,8 @@ class ExplorerCatalogController extends ChangeNotifier {
           streamSource.dispose();
           if (generation == _syncGeneration) {
             _syncInProgress = false;
-            if (!capturedSession.isDisposed) {
+            if (!capturedSession.isDisposed &&
+                _isLatestControllerFor(capturedSession, this)) {
               capturedSession.finishObjectSync(
                 complete: complete,
                 streamCapped: streamCapped,
@@ -777,10 +919,13 @@ class ExplorerCatalogController extends ChangeNotifier {
   }) async {
     if (_isDisposed || _session.isDisposed) return const <ObjectMetadata>[];
     final capturedSession = _session;
+    final preContextEpoch = _attachedSessionContextEpoch;
     await _ensureSivVaultKeyWarmIfNeeded(capturedSession);
     if (_isDisposed ||
         !identical(capturedSession, _session) ||
         capturedSession.isDisposed ||
+        _attachedSessionContextEpoch != preContextEpoch ||
+        currentSessionContextEpoch(capturedSession) != preContextEpoch ||
         (shouldContinue != null && !shouldContinue()) ||
         capturedSession.currentBucket() != expectedBucket) {
       return const <ObjectMetadata>[];
@@ -808,6 +953,8 @@ class ExplorerCatalogController extends ChangeNotifier {
         if (_isDisposed ||
             !identical(capturedSession, _session) ||
             capturedSession.isDisposed ||
+            _attachedSessionContextEpoch != preContextEpoch ||
+            currentSessionContextEpoch(capturedSession) != preContextEpoch ||
             (shouldContinue != null && !shouldContinue()) ||
             capturedSession.currentBucket() != expectedBucket) {
           return const <ObjectMetadata>[];
@@ -885,16 +1032,21 @@ class ExplorerCatalogController extends ChangeNotifier {
                     : previousSession.currentBucket()));
     _bucketSwitchGeneration++;
     onAbortViewTransfers?.call();
-    _abortSessionSyncAndTransfers(
-      previousSession,
-      previousBucket: resolvedPrevBucket,
-      sessionChanged: sessionChanged,
-    );
+    if (!sessionChanged || _isLatestControllerFor(previousSession, this)) {
+      _abortSessionSyncAndTransfers(
+        previousSession,
+        previousBucket: resolvedPrevBucket,
+        sessionChanged: sessionChanged,
+      );
+    }
     if (sessionChanged) {
+      _unregisterController(previousSession, this);
+      _registerController(newSession, this);
       _abortSessionSyncAndTransfers(newSession, sessionChanged: true);
     }
 
     _session = newSession;
+    _attachedSessionContextEpoch = currentSessionContextEpoch(newSession);
     _explicitSelectedBucket = explicitSelectedBucket;
     _currentPrefix = '';
     _datamapPollGeneration++;
@@ -961,6 +1113,7 @@ class ExplorerCatalogController extends ChangeNotifier {
   void dispose() {
     if (_isDisposed) return;
     _isDisposed = true;
+    _bucketSwitchGeneration++;
     _datamapPollGeneration++;
     _datamapPollInProgress = false;
     _quotaRefreshGeneration++;
@@ -969,7 +1122,17 @@ class ExplorerCatalogController extends ChangeNotifier {
     _syncInProgress = false;
     _datamapPollingTimer?.cancel();
     _datamapPollingTimer = null;
-    _abortSessionSyncAndTransfers(_session);
+    final wasLatestController = _isLatestControllerFor(_session, this);
+    _unregisterController(_session, this);
+    // Widget disposal cancels only this controller instance's timers and
+    // generation counters. Never call endpoint-wide `cancelActiveTransfers()`
+    // on the shared `S3NomiSession` here, and avoid clearing the session's
+    // in-flight sync flag when a replacement controller has already attached
+    // (such as during `connectionRevision++` / `explorerRevision++` rebuilds
+    // or Material <-> Cupertino <-> Fluent shell switches).
+    if (wasLatestController && !_session.isDisposed) {
+      _session.finishObjectSync(complete: false, streamCapped: false);
+    }
     super.dispose();
   }
 }

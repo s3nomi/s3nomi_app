@@ -15,6 +15,7 @@ import '../utils/s3nomi_error_formatter.dart';
 import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
+import '../views/explorer/explorer_catalog_controller.dart';
 import '../views/explorer/explorer_dialogs.dart';
 import '../widgets/adaptive/adaptive_text_input_dialog.dart';
 import '../widgets/adaptive/shell_chrome_widgets.dart';
@@ -66,6 +67,13 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
 
   void handleOfflineOobRecoveryMounted() {
     if (!mounted) return;
+    if (!shellSession.isDisposed) {
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        shellSession,
+        cancelRustTransfers: false,
+        scrubOobCaches: false,
+      );
+    }
     setState(() {
       isShellSessionAuthenticated = true;
       inspectingItem = null;
@@ -77,9 +85,11 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
 
   void handleExitOfflineOobRecovery() {
     if (!mounted) return;
-    scrubPlatformOobWebCaches();
     var needsPersistenceHydration = false;
     if (!shellSession.isDisposed) {
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        shellSession,
+      );
       AppPersistenceService.clearGatewaySessionAuthenticated(shellSession);
       shellSession.exitOfflineManifestRecovery();
       needsPersistenceHydration = shellSession
@@ -87,6 +97,8 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           .endpoint
           .trim()
           .isEmpty;
+    } else {
+      scrubPlatformOobWebCaches();
     }
     setState(() {
       isShellSessionAuthenticated = false;
@@ -126,7 +138,13 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
 
   void handleShellVaultLocked() {
     if (!mounted) return;
-    scrubPlatformOobWebCaches();
+    if (!shellSession.isDisposed) {
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        shellSession,
+      );
+    } else {
+      scrubPlatformOobWebCaches();
+    }
     AppPersistenceService.clearGatewaySessionAuthenticated(shellSession);
     final needsPersistenceHydration =
         !shellSession.isDisposed &&
@@ -285,6 +303,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
               inspectingItem = null;
               selectedBucket = shellSession.currentBucket();
               connectionRevision++;
+              explorerRevision++;
               currentIndex = 1;
             });
           },

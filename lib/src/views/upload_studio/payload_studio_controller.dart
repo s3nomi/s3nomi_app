@@ -15,6 +15,7 @@ import '../../utils/background_transfer_keepalive.dart';
 import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
+import '../explorer/explorer_catalog_controller.dart';
 
 /// Outcome of loading or picking a file/text payload into [PayloadStudioController].
 sealed class PayloadStudioLoadResult {
@@ -177,7 +178,9 @@ class PayloadStudioController extends ChangeNotifier {
 
   S3NomiPayload? _payload;
   int _sessionEpoch = 0;
+  int _lastKnownContextEpoch;
   int? _encryptedAtSessionEpoch;
+  int? _encryptedAtContextEpoch;
   bool _invalidatePayloadWhenIdle = false;
   String? _pendingFallbackPlaintext;
   double _entropy = 0.0;
@@ -213,6 +216,8 @@ class PayloadStudioController extends ChangeNotifier {
   }) : _activeSession = session,
        _activeBucket = bucket,
        _activePrefix = prefix,
+       _lastKnownContextEpoch =
+           ExplorerCatalogController.currentSessionContextEpoch(session),
        _isWebCheck = isWebOverride,
        _webFilePicker = pickWebFilesOverride,
        _nativeFilePicker = pickNativeFileOverride,
@@ -243,7 +248,11 @@ class PayloadStudioController extends ChangeNotifier {
     String? fallbackPlaintext,
   }) {
     if (_isDisposed) return false;
-    final sessionChanged = !identical(_activeSession, session);
+    final nextContextEpoch =
+        ExplorerCatalogController.currentSessionContextEpoch(session);
+    final sessionChanged =
+        !identical(_activeSession, session) ||
+        nextContextEpoch != _lastKnownContextEpoch;
     if (!sessionChanged) {
       _activeBucket = bucket;
       _activePrefix = prefix;
@@ -251,6 +260,7 @@ class PayloadStudioController extends ChangeNotifier {
     }
 
     _sessionEpoch++;
+    _lastKnownContextEpoch = nextContextEpoch;
     cancelActiveUploadIfRunning();
     _activeSession = session;
     _activeBucket = bucket;
@@ -259,6 +269,7 @@ class PayloadStudioController extends ChangeNotifier {
     final hasSessionBoundCiphertext =
         _isEncrypted ||
         _encryptedAtSessionEpoch != null ||
+        _encryptedAtContextEpoch != null ||
         _isPreparingCrypto ||
         _isUploading;
     if (!hasSessionBoundCiphertext) {
@@ -269,6 +280,7 @@ class PayloadStudioController extends ChangeNotifier {
     final reloadText = clearedExternal ? '' : (fallbackPlaintext ?? '');
     _isEncrypted = false;
     _encryptedAtSessionEpoch = null;
+    _encryptedAtContextEpoch = null;
     _isEntropyValid = false;
     _isExternalPayloadLoaded = false;
     _entropy = 0.0;
@@ -762,22 +774,35 @@ class PayloadStudioController extends ChangeNotifier {
     }
   }
 
+  bool _isStillSameSessionContext(
+    S3NomiSession targetSession,
+    int opEpoch,
+    int preContextEpoch,
+  ) {
+    return !_isDisposed &&
+        _sessionEpoch == opEpoch &&
+        identical(targetSession, _activeSession) &&
+        !targetSession.isDisposed &&
+        ExplorerCatalogController.currentSessionContextEpoch(targetSession) ==
+            preContextEpoch;
+  }
+
   Future<bool> _encryptPayloadEnvelope(
     S3NomiPayload payload, {
     required S3NomiSession targetSession,
     required int opEpoch,
+    required int preContextEpoch,
   }) async {
-    if (targetSession.isDisposed || _sessionEpoch != opEpoch) return false;
+    if (!_isStillSameSessionContext(targetSession, opEpoch, preContextEpoch)) {
+      return false;
+    }
     if (_warmKeyHook != null) {
       await _warmKeyHook();
     } else if (!targetSession.hasCachedVaultKey() &&
         !isFlutterTestEnvironment()) {
       await targetSession.warmVaultKey();
     }
-    if (_isDisposed ||
-        _sessionEpoch != opEpoch ||
-        !identical(targetSession, _activeSession) ||
-        targetSession.isDisposed ||
+    if (!_isStillSameSessionContext(targetSession, opEpoch, preContextEpoch) ||
         payload.isDisposed) {
       return false;
     }
@@ -788,15 +813,17 @@ class PayloadStudioController extends ChangeNotifier {
   Future<PayloadStudioCryptoResult> _performEncryptInPlace({
     required S3NomiSession targetSession,
     required int opEpoch,
+    required int preContextEpoch,
   }) async {
     final targetPayload = _payload;
-    if (_isDisposed ||
-        _sessionEpoch != opEpoch ||
+    if (!_isStillSameSessionContext(targetSession, opEpoch, preContextEpoch) ||
         targetPayload == null ||
         targetPayload.isDisposed) {
       return const PayloadStudioCryptoAborted();
     }
-    if (_isEncrypted && _encryptedAtSessionEpoch == opEpoch) {
+    if (_isEncrypted &&
+        _encryptedAtSessionEpoch == opEpoch &&
+        _encryptedAtContextEpoch == preContextEpoch) {
       return const PayloadStudioAlreadyEncrypted();
     }
 
@@ -805,11 +832,14 @@ class PayloadStudioController extends ChangeNotifier {
         targetPayload,
         targetSession: targetSession,
         opEpoch: opEpoch,
+        preContextEpoch: preContextEpoch,
       );
       if (!encryptedOk ||
-          _isDisposed ||
-          _sessionEpoch != opEpoch ||
-          !identical(targetSession, _activeSession) ||
+          !_isStillSameSessionContext(
+            targetSession,
+            opEpoch,
+            preContextEpoch,
+          ) ||
           !identical(_payload, targetPayload) ||
           targetPayload.isDisposed) {
         return const PayloadStudioCryptoAborted();
@@ -820,6 +850,7 @@ class PayloadStudioController extends ChangeNotifier {
 
       _isEncrypted = true;
       _encryptedAtSessionEpoch = opEpoch;
+      _encryptedAtContextEpoch = preContextEpoch;
       _entropy = nextEntropy;
       _isEntropyValid = valid;
       _blake3Hash = hash;
@@ -827,7 +858,11 @@ class PayloadStudioController extends ChangeNotifier {
       notifyListeners();
       return PayloadStudioEncrypted(entropy: nextEntropy, blake3Hash: hash);
     } catch (e, st) {
-      if (_isDisposed || _sessionEpoch != opEpoch) {
+      if (!_isStillSameSessionContext(
+        targetSession,
+        opEpoch,
+        preContextEpoch,
+      )) {
         return const PayloadStudioCryptoAborted();
       }
       AppDiagnosticLogger.instance.recordOperationalError(
@@ -846,7 +881,11 @@ class PayloadStudioController extends ChangeNotifier {
     }
     final targetSession = _activeSession;
     final opEpoch = _sessionEpoch;
-    if (_isEncrypted && _encryptedAtSessionEpoch == opEpoch) {
+    final preContextEpoch =
+        ExplorerCatalogController.currentSessionContextEpoch(targetSession);
+    if (_isEncrypted &&
+        _encryptedAtSessionEpoch == opEpoch &&
+        _encryptedAtContextEpoch == preContextEpoch) {
       return const PayloadStudioAlreadyEncrypted();
     }
     _isPreparingCrypto = true;
@@ -855,6 +894,7 @@ class PayloadStudioController extends ChangeNotifier {
       return await _performEncryptInPlace(
         targetSession: targetSession,
         opEpoch: opEpoch,
+        preContextEpoch: preContextEpoch,
       );
     } finally {
       _isPreparingCrypto = false;
@@ -867,6 +907,8 @@ class PayloadStudioController extends ChangeNotifier {
     if (isBusy || _isDisposed) return const PayloadStudioCryptoAborted();
     final targetSession = _activeSession;
     final opEpoch = _sessionEpoch;
+    final preContextEpoch =
+        ExplorerCatalogController.currentSessionContextEpoch(targetSession);
     S3NomiPayload? candidate;
     _isPreparingCrypto = true;
     notifyListeners();
@@ -876,11 +918,14 @@ class PayloadStudioController extends ChangeNotifier {
         candidate,
         targetSession: targetSession,
         opEpoch: opEpoch,
+        preContextEpoch: preContextEpoch,
       );
       if (!encryptedOk ||
-          _isDisposed ||
-          _sessionEpoch != opEpoch ||
-          !identical(targetSession, _activeSession)) {
+          !_isStillSameSessionContext(
+            targetSession,
+            opEpoch,
+            preContextEpoch,
+          )) {
         if (!candidate.isDisposed) {
           candidate.dispose();
         }
@@ -901,6 +946,7 @@ class PayloadStudioController extends ChangeNotifier {
       _isEntropyValid = valid;
       _isEncrypted = true;
       _encryptedAtSessionEpoch = opEpoch;
+      _encryptedAtContextEpoch = preContextEpoch;
       _blake3Hash = hash;
       _sliceInfo = null;
       _isPreparingCrypto = false;
@@ -910,7 +956,11 @@ class PayloadStudioController extends ChangeNotifier {
       if (candidate != null && !candidate.isDisposed) {
         candidate.dispose();
       }
-      if (_isDisposed || _sessionEpoch != opEpoch) {
+      if (!_isStillSameSessionContext(
+        targetSession,
+        opEpoch,
+        preContextEpoch,
+      )) {
         return const PayloadStudioCryptoAborted();
       }
       AppDiagnosticLogger.instance.recordOperationalError(
@@ -989,10 +1039,14 @@ class PayloadStudioController extends ChangeNotifier {
     final targetSession = _activeSession;
     final targetBucket = _activeBucket;
     final opEpoch = _sessionEpoch;
+    final preContextEpoch =
+        ExplorerCatalogController.currentSessionContextEpoch(targetSession);
     if (targetSession.isDisposed || !targetSession.hasVaultKey()) {
       return const PayloadStudioSubmitMissingVaultKey();
     }
-    if (_isEncrypted && _encryptedAtSessionEpoch != opEpoch) {
+    if (_isEncrypted &&
+        (_encryptedAtSessionEpoch != opEpoch ||
+            _encryptedAtContextEpoch != preContextEpoch)) {
       return const PayloadStudioSubmitAborted();
     }
 
@@ -1015,34 +1069,43 @@ class PayloadStudioController extends ChangeNotifier {
         final encResult = await _performEncryptInPlace(
           targetSession: targetSession,
           opEpoch: opEpoch,
+          preContextEpoch: preContextEpoch,
         );
         switch (encResult) {
           case PayloadStudioCryptoFailed(:final error):
-            if (_isDisposed ||
-                _sessionEpoch != opEpoch ||
-                !identical(targetSession, _activeSession)) {
+            if (!_isStillSameSessionContext(
+              targetSession,
+              opEpoch,
+              preContextEpoch,
+            )) {
               return const PayloadStudioSubmitAborted();
             }
             return PayloadStudioSubmitEncryptFailed(error: error);
           case PayloadStudioCryptoAborted():
             return const PayloadStudioSubmitAborted();
           case PayloadStudioEncrypted(:final entropy):
-            if (_isDisposed ||
-                _sessionEpoch != opEpoch ||
-                !identical(targetSession, _activeSession) ||
+            if (!_isStillSameSessionContext(
+                  targetSession,
+                  opEpoch,
+                  preContextEpoch,
+                ) ||
                 !_isEncrypted ||
                 _encryptedAtSessionEpoch != opEpoch ||
+                _encryptedAtContextEpoch != preContextEpoch ||
                 !_isEntropyValid ||
                 !hasPayload) {
               return const PayloadStudioSubmitAborted();
             }
             onAutoEncrypted?.call(entropy);
           case PayloadStudioAlreadyEncrypted():
-            if (_isDisposed ||
-                _sessionEpoch != opEpoch ||
-                !identical(targetSession, _activeSession) ||
+            if (!_isStillSameSessionContext(
+                  targetSession,
+                  opEpoch,
+                  preContextEpoch,
+                ) ||
                 !_isEncrypted ||
                 _encryptedAtSessionEpoch != opEpoch ||
+                _encryptedAtContextEpoch != preContextEpoch ||
                 !_isEntropyValid ||
                 !hasPayload) {
               return const PayloadStudioSubmitAborted();
@@ -1051,9 +1114,11 @@ class PayloadStudioController extends ChangeNotifier {
       }
 
       if (_uploadCancelIssued ||
-          _isDisposed ||
-          _sessionEpoch != opEpoch ||
-          !identical(targetSession, _activeSession)) {
+          !_isStillSameSessionContext(
+            targetSession,
+            opEpoch,
+            preContextEpoch,
+          )) {
         return const PayloadStudioSubmitAborted();
       }
 
@@ -1064,9 +1129,11 @@ class PayloadStudioController extends ChangeNotifier {
           createCanaryIfEmpty: true,
         );
         if (_uploadCancelIssued ||
-            _isDisposed ||
-            _sessionEpoch != opEpoch ||
-            !identical(targetSession, _activeSession)) {
+            !_isStillSameSessionContext(
+              targetSession,
+              opEpoch,
+              preContextEpoch,
+            )) {
           return const PayloadStudioSubmitAborted();
         }
       }
@@ -1081,7 +1148,12 @@ class PayloadStudioController extends ChangeNotifier {
       final uploadSession = derived.session;
       _uploadingGroupId = derived.ownsSession ? uploadGroupId : null;
       _uploadingSession = uploadSession;
-      if (_uploadCancelIssued) {
+      if (_uploadCancelIssued ||
+          !_isStillSameSessionContext(
+            targetSession,
+            opEpoch,
+            preContextEpoch,
+          )) {
         return const PayloadStudioSubmitAborted();
       }
 
@@ -1098,6 +1170,14 @@ class PayloadStudioController extends ChangeNotifier {
               payload: _payload!,
               bucket: targetBucket,
             );
+      if (_uploadCancelIssued ||
+          !_isStillSameSessionContext(
+            targetSession,
+            opEpoch,
+            preContextEpoch,
+          )) {
+        return const PayloadStudioSubmitAborted();
+      }
       if (derived.ownsSession && !targetSession.isDisposed) {
         targetSession.addObject(item: item, bucket: targetBucket);
         if (!uploadSession.isDisposed) {
@@ -1116,25 +1196,43 @@ class PayloadStudioController extends ChangeNotifier {
           batchOffset: item.batchOffset.toInt(),
           fileLength: item.fileLength.toInt(),
         );
+        if (_uploadCancelIssued ||
+            !_isStillSameSessionContext(
+              targetSession,
+              opEpoch,
+              preContextEpoch,
+            )) {
+          return const PayloadStudioSubmitAborted();
+        }
       }
-      if (!targetSession.isDisposed &&
-          targetSession.isGatewaySessionActive() &&
+      if (targetSession.isGatewaySessionActive() &&
           !targetSession.isOobRecoveryOnly() &&
           targetBucket.trim().isNotEmpty) {
         await targetSession.advanceActiveBucketVaultEpoch(bucket: targetBucket);
-        unawaited(AppPersistenceService.instance.persistVaultEpochState());
+        if (_isStillSameSessionContext(
+          targetSession,
+          opEpoch,
+          preContextEpoch,
+        )) {
+          unawaited(AppPersistenceService.instance.persistVaultEpochState());
+        }
       }
-      if (_isDisposed ||
-          _sessionEpoch != opEpoch ||
-          !identical(targetSession, _activeSession)) {
+      if (_uploadCancelIssued ||
+          !_isStillSameSessionContext(
+            targetSession,
+            opEpoch,
+            preContextEpoch,
+          )) {
         return const PayloadStudioSubmitAborted();
       }
       return PayloadStudioSubmitUploaded(item: item);
     } catch (e, st) {
       if (_uploadCancelIssued ||
-          _isDisposed ||
-          _sessionEpoch != opEpoch ||
-          !identical(targetSession, _activeSession)) {
+          !_isStillSameSessionContext(
+            targetSession,
+            opEpoch,
+            preContextEpoch,
+          )) {
         return const PayloadStudioSubmitAborted();
       }
       AppDiagnosticLogger.instance.recordOperationalError(

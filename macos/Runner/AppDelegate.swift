@@ -5,6 +5,7 @@ import FlutterMacOS
 class AppDelegate: FlutterAppDelegate {
   private var deepLinkChannel: FlutterMethodChannel?
   private var pendingInitialDeepLink: String?
+  private var isDeepLinkHandlerReady = false
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
     if let controller = mainFlutterWindow?.contentViewController as? FlutterViewController {
@@ -14,6 +15,7 @@ class AppDelegate: FlutterAppDelegate {
       )
       channel.setMethodCallHandler { [weak self] call, result in
         if call.method == "consumeInitialDeepLink" {
+          self?.isDeepLinkHandlerReady = true
           let uri = self?.pendingInitialDeepLink
           self?.pendingInitialDeepLink = nil
           result(uri)
@@ -32,8 +34,24 @@ class AppDelegate: FlutterAppDelegate {
     }
     // Preserve #fragment intact and never log the URI.
     let raw = url.absoluteString
-    if let channel = deepLinkChannel {
-      channel.invokeMethod("onDeepLink", arguments: raw)
+    if isDeepLinkHandlerReady, let channel = deepLinkChannel {
+      channel.invokeMethod("onDeepLink", arguments: raw) { [weak self] response in
+        guard let self = self else { return }
+        let isNotImplemented: Bool
+        if let resp = response {
+          isNotImplemented = (resp as AnyObject) === (FlutterMethodNotImplemented as AnyObject)
+        } else {
+          isNotImplemented = false
+        }
+        if isNotImplemented || response is FlutterError {
+          if isNotImplemented {
+            self.isDeepLinkHandlerReady = false
+          }
+          if self.pendingInitialDeepLink == nil {
+            self.pendingInitialDeepLink = raw
+          }
+        }
+      }
     } else {
       pendingInitialDeepLink = raw
     }

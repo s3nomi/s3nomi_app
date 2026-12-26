@@ -244,6 +244,52 @@ class ExplorerDropHandler {
     required bool fastMode,
   }) async {
     final scrubbedIndices = <int>{};
+    final startedMacosBookmarks = <int, Uint8List>{};
+
+    Future<void> ensureMacosBookmarkStarted(int idx, DropItem xfile) async {
+      if (!_isMacOS || startedMacosBookmarks.containsKey(idx)) return;
+      final bm = xfile.extraAppleBookmark;
+      if (bm == null || bm.isEmpty) return;
+      try {
+        final started = await startAccessingBookmark(bm);
+        if (started) {
+          startedMacosBookmarks[idx] = bm;
+        }
+      } on MissingPluginException {
+        // Plugin unavailable in test or unsupported host environments.
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'explorer.macos_security_bookmark',
+          stackTrace: st,
+        );
+        debugPrint(
+          'macOS startAccessingSecurityScopedResource warning: '
+          '${AppDiagnosticLogger.instance.redact('$e')}',
+        );
+      }
+    }
+
+    Future<void> stopMacosBookmarkIfStarted(int idx) async {
+      final bm = startedMacosBookmarks.remove(idx);
+      if (bm == null) return;
+      try {
+        await stopAccessingBookmark(bm);
+      } on MissingPluginException {
+        // Plugin unavailable in test or unsupported host environments.
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'explorer.macos_security_bookmark',
+          stackTrace: st,
+        );
+        debugPrint(
+          'macOS stopAccessingSecurityScopedResource warning: '
+          '${AppDiagnosticLogger.instance.redact('$e')}',
+        );
+      }
+    }
+
     try {
       if (!isActive) return;
       final session = getSession();
@@ -267,6 +313,14 @@ class ExplorerDropHandler {
       final itemSizes = <int, int>{};
       bool selectionAllowShare = false;
       if (sharesEligible && detail.files.isNotEmpty) {
+        for (int idx = 0; idx < detail.files.length; idx++) {
+          final item = detail.files[idx];
+          if (_isMacOS &&
+              !startedMacosBookmarks.containsKey(idx) &&
+              (item.extraAppleBookmark?.isNotEmpty ?? false)) {
+            await ensureMacosBookmarkStarted(idx, item);
+          }
+        }
         final plaintextSizes = <int>[];
         for (int idx = 0; idx < detail.files.length; idx++) {
           final xfile = detail.files[idx];
@@ -329,33 +383,11 @@ class ExplorerDropHandler {
           if (!isSameBucketSession(initialBucket, initialBucketGen)) {
             break;
           }
-          Uint8List? macosSecurityBookmark;
-          bool macosBookmarkStarted = false;
-          if (_isMacOS) {
-            final bm = xfile.extraAppleBookmark;
-            if (bm != null && bm.isNotEmpty) {
-              macosSecurityBookmark = bm;
-            }
-          }
           try {
-            if (macosSecurityBookmark != null) {
-              try {
-                macosBookmarkStarted = await startAccessingBookmark(
-                  macosSecurityBookmark,
-                );
-              } on MissingPluginException {
-                macosBookmarkStarted = false;
-              } catch (e, st) {
-                AppDiagnosticLogger.instance.recordOperationalError(
-                  e,
-                  source: 'explorer.macos_security_bookmark',
-                  stackTrace: st,
-                );
-                debugPrint(
-                  'macOS startAccessingSecurityScopedResource warning: '
-                  '${AppDiagnosticLogger.instance.redact('$e')}',
-                );
-              }
+            if (_isMacOS &&
+                !startedMacosBookmarks.containsKey(idx) &&
+                (xfile.extraAppleBookmark?.isNotEmpty ?? false)) {
+              await ensureMacosBookmarkStarted(idx, xfile);
             }
 
             if (directoryExistsSync(xfile.path)) {
@@ -488,6 +520,10 @@ class ExplorerDropHandler {
                               initialBucketGen,
                             ),
                       );
+                if (!isMounted() ||
+                    !isSameBucketSession(initialBucket, initialBucketGen)) {
+                  break;
+                }
                 if (dropWebScoped.ownsSession && !session.isDisposed) {
                   session.addObject(item: meta, bucket: initialBucket);
                   if (!opSession.isDisposed) {
@@ -553,11 +589,7 @@ class ExplorerDropHandler {
               '${AppDiagnosticLogger.instance.redact('$e')}',
             );
           } finally {
-            if (macosBookmarkStarted && macosSecurityBookmark != null) {
-              try {
-                await stopAccessingBookmark(macosSecurityBookmark);
-              } catch (_) {}
-            }
+            await stopMacosBookmarkIfStarted(idx);
             scrubbedIndices.add(idx);
             _scrubMacOSPromiseDropIfNeeded(xfile);
           }
@@ -578,13 +610,16 @@ class ExplorerDropHandler {
       }
 
       if (singleFilesUploadedCount > 0 &&
+          isSameBucketSession(initialBucket, initialBucketGen) &&
           !session.isDisposed &&
           session.isGatewaySessionActive() &&
           !session.isOobRecoveryOnly() &&
           initialBucket.trim().isNotEmpty) {
         try {
           await session.advanceActiveBucketVaultEpoch(bucket: initialBucket);
-          unawaited(AppPersistenceService.instance.persistVaultEpochState());
+          if (isSameBucketSession(initialBucket, initialBucketGen)) {
+            unawaited(AppPersistenceService.instance.persistVaultEpochState());
+          }
         } catch (e, st) {
           AppDiagnosticLogger.instance.recordOperationalError(
             e,
@@ -652,6 +687,9 @@ class ExplorerDropHandler {
         );
       }
     } finally {
+      for (final idx in startedMacosBookmarks.keys.toList()) {
+        await stopMacosBookmarkIfStarted(idx);
+      }
       // Guarantee all macOS file-promise `/Drops/` temp files materialized by
       // `desktop_drop` are scrubbed even if `!isActive` returned early or
       // `isSameBucketSession` aborted mid-batch.

@@ -12,6 +12,7 @@ import '../../utils/multipart_housekeeping.dart';
 import '../../utils/qr_camera_bridge.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
+import '../explorer/explorer_catalog_controller.dart';
 import 'vault_session_actions.dart';
 
 /// Encapsulates form controllers, scoped per-field validation caches, vault
@@ -1033,6 +1034,25 @@ class ConnectionAuthController extends ChangeNotifier {
     );
   }
 
+  static bool wouldMutateSessionAuthOrContext(
+    S3NomiSession session,
+    ConnectionConfig nextCfg,
+  ) {
+    if (session.isDisposed) return false;
+    final cur = session.getConfig();
+    final curEp = cur.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
+    final nextEp = nextCfg.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
+    final curPass = cur.passphrase.trim().isEmpty ? '' : cur.passphrase;
+    final nextPass = nextCfg.passphrase.trim().isEmpty
+        ? ''
+        : nextCfg.passphrase;
+    return curEp != nextEp ||
+        cur.tenant.trim() != nextCfg.tenant.trim() ||
+        cur.accessKey.trim() != nextCfg.accessKey.trim() ||
+        cur.secretKey.trim() != nextCfg.secretKey.trim() ||
+        curPass != nextPass;
+  }
+
   ConnectionConfig buildConfig({
     bool persistToSession = true,
     S3NomiSession? targetSession,
@@ -1052,6 +1072,9 @@ class ConnectionAuthController extends ChangeNotifier {
       passphrase: effectivePassphrase,
     );
     if (persistToSession && !s.isDisposed) {
+      if (wouldMutateSessionAuthOrContext(s, cfg)) {
+        ExplorerCatalogController.prepareSessionForCredentialMutation(s);
+      }
       if (identical(s, _activeSession)) {
         _lastSyncedBucket = cfg.bucket;
       }
@@ -1451,6 +1474,9 @@ class ConnectionAuthController extends ChangeNotifier {
     _statusMessage = null;
     notifyListeners();
     try {
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        targetSession,
+      );
       final summary = await performUnlock(targetSession, targetPosture);
       cleanupInFinally?.call();
       if (_isDisposed ||
@@ -1656,16 +1682,21 @@ class ConnectionAuthController extends ChangeNotifier {
           (base.bucket.isNotEmpty && currentCfg.bucket != base.bucket)) {
         return;
       }
-      targetSession.updateConfig(
-        config: ConnectionConfig(
-          endpoint: currentCfg.endpoint,
-          tenant: currentCfg.tenant,
-          bucket: currentCfg.bucket,
-          accessKey: currentCfg.accessKey,
-          secretKey: currentCfg.secretKey,
-          passphrase: '',
-        ),
+      final nextCfg = ConnectionConfig(
+        endpoint: currentCfg.endpoint,
+        tenant: currentCfg.tenant,
+        bucket: currentCfg.bucket,
+        accessKey: currentCfg.accessKey,
+        secretKey: currentCfg.secretKey,
+        passphrase: '',
       );
+      if (wouldMutateSessionAuthOrContext(targetSession, nextCfg) ||
+          targetSession.hasVaultKey()) {
+        ExplorerCatalogController.prepareSessionForCredentialMutation(
+          targetSession,
+        );
+      }
+      targetSession.updateConfig(config: nextCfg);
     }
 
     try {
@@ -1757,6 +1788,11 @@ class ConnectionAuthController extends ChangeNotifier {
             : secretKeyCtrl.text.trim(),
         passphrase: effectivePassphrase,
       );
+      if (wouldMutateSessionAuthOrContext(targetSession, effectiveCfg)) {
+        ExplorerCatalogController.prepareSessionForCredentialMutation(
+          targetSession,
+        );
+      }
       importedBaseCfg = effectiveCfg;
       targetSession.updateConfig(config: effectiveCfg);
       _safeSetUnlockPosture(targetSession, effectivePosture);
@@ -2118,6 +2154,10 @@ class ConnectionAuthController extends ChangeNotifier {
       }
       _safeResolveQrCheckpoint(targetSession, restore: false);
       checkpointResolved = true;
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        targetSession,
+        cancelRustTransfers: false,
+      );
       final isRotationPayload =
           prevHasKey &&
           !summary.requiresVaultPassphrase &&
@@ -2527,6 +2567,15 @@ class ConnectionAuthController extends ChangeNotifier {
         handle: handle,
         posture: _unlockPosture,
       );
+      if (!targetSession.isDisposed &&
+          outcome != null &&
+          (outcome.unlockedProfile != null ||
+              outcome.resealProfileRecommended)) {
+        ExplorerCatalogController.prepareSessionForCredentialMutation(
+          targetSession,
+          cancelRustTransfers: false,
+        );
+      }
       if (_isDisposed ||
           !isMounted() ||
           _sessionEpoch != opEpoch ||
@@ -2776,6 +2825,9 @@ class ConnectionAuthController extends ChangeNotifier {
         persistToSession: false,
         targetSession: targetSession,
       );
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        targetSession,
+      );
       final summary = await targetSession.unlockWithBip39Phrase(
         endpoint: cfg.endpoint,
         tenant: cfg.tenant,
@@ -2845,6 +2897,9 @@ class ConnectionAuthController extends ChangeNotifier {
     _statusMessage = null;
     notifyListeners();
     try {
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        targetSession,
+      );
       final summary = await targetSession.unlockWithGuardianShares(
         shareInputs: shareInputs,
         posture: _effectiveImportPosture(),
@@ -2929,6 +2984,9 @@ class ConnectionAuthController extends ChangeNotifier {
     _statusMessage = null;
     notifyListeners();
     try {
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        targetSession,
+      );
       final outcome = await performStage(targetSession, _unlockPosture);
       cleanupInFinally();
       if (_isDisposed ||
@@ -3150,6 +3208,10 @@ class ConnectionAuthController extends ChangeNotifier {
       _safeResolveQrCheckpoint(targetSession, restore: false);
       checkpointResolved = true;
       if (outcome.unlockedProfile != null) {
+        ExplorerCatalogController.prepareSessionForCredentialMutation(
+          targetSession,
+          cancelRustTransfers: false,
+        );
         final hasPendingManifest =
             outcome.hasPendingOfflineManifest ||
             _safeHasPendingGuardianOfflineManifest(targetSession);
@@ -3316,6 +3378,12 @@ class ConnectionAuthController extends ChangeNotifier {
         siteOrigin: cleanOrigin,
         lang: cleanLocale,
       );
+      if (!targetSession.isDisposed) {
+        ExplorerCatalogController.prepareSessionForCredentialMutation(
+          targetSession,
+          cancelRustTransfers: false,
+        );
+      }
       if (_isDisposed ||
           !isMounted() ||
           _sessionEpoch != opEpoch ||
@@ -3775,6 +3843,15 @@ class ConnectionAuthController extends ChangeNotifier {
                 : storedTenantHint);
       final minUnlockEpoch = await persistence
           .getPersistedMinAllowedUnlockEpoch();
+      if (_isDisposed ||
+          !isMounted() ||
+          _sessionEpoch != opEpoch ||
+          targetSession.isDisposed) {
+        return;
+      }
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        targetSession,
+      );
       final UnlockedProfileSummary summary;
       if (persistence.isWebEnvironment) {
         final sealedBytes = await persistence.loadWebOptInSealedProfileBytes();
@@ -3895,16 +3972,20 @@ class ConnectionAuthController extends ChangeNotifier {
         }
         _lastSyncedBucket = '';
         final currentCfg = _activeSession.getConfig();
-        _activeSession.updateConfig(
-          config: ConnectionConfig(
-            endpoint: currentCfg.endpoint,
-            tenant: '',
-            bucket: '',
-            accessKey: currentCfg.accessKey,
-            secretKey: currentCfg.secretKey,
-            passphrase: currentCfg.passphrase,
-          ),
+        final clearedCfg = ConnectionConfig(
+          endpoint: currentCfg.endpoint,
+          tenant: '',
+          bucket: '',
+          accessKey: currentCfg.accessKey,
+          secretKey: currentCfg.secretKey,
+          passphrase: currentCfg.passphrase,
         );
+        if (wouldMutateSessionAuthOrContext(_activeSession, clearedCfg)) {
+          ExplorerCatalogController.prepareSessionForCredentialMutation(
+            _activeSession,
+          );
+        }
+        _activeSession.updateConfig(config: clearedCfg);
       }
       _syncDerivedFieldFlags();
       final currentL10n = resolveL10n();
@@ -4069,6 +4150,11 @@ class ConnectionAuthController extends ChangeNotifier {
       }
     }
 
+    if (wouldMutateSessionAuthOrContext(targetSession, cfg)) {
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        targetSession,
+      );
+    }
     _lastSyncedBucket = cfg.bucket;
     targetSession.updateConfig(config: cfg);
     if (!_userModifiedPosture) {

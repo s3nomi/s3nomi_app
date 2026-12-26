@@ -42,15 +42,14 @@ class MainActivity : FlutterFragmentActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         storageChannel = MethodChannel(messenger, CHANNEL).also { it.setMethodCallHandler(::handleMethodCall) }
         qrCameraChannel = MethodChannel(messenger, QrCameraHandler.CHANNEL).also { it.setMethodCallHandler(qrCameraHandler::handleMethodCall); qrCameraHandler.attachChannel(it) }
-        deepLinkHandler.attach(messenger, intent)
+        deepLinkHandler.attach(messenger, intent) { setIntent(it) }
         TransferForegroundService.expirationNotifier = { dispatchBackgroundTransferExpiring() }.also { installedExpirationNotifier = it }
         apkInstaller.attachChannel(storageChannel)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        deepLinkHandler.capture(intent, dispatchLive = true)
+        deepLinkHandler.handleNewIntent(intent) { setIntent(it) }
     }
 
     override fun onResume() {

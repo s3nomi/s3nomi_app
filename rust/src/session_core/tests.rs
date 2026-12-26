@@ -3628,3 +3628,168 @@ fn canary_init_fails_closed_on_mismatched_concurrent_canary_after_precondition_f
         .expect("conditional canary PUT must be sent");
     assert_eq!(put_req.header("if-none-match"), Some("*"));
 }
+
+#[test]
+fn apply_updated_config_cancels_outgoing_tokens_and_clears_cache_on_access_key_switch() {
+    let base = ConnectionConfig {
+        endpoint: "https://vault-ak-switch.example.invalid".to_string(),
+        tenant: "tenant-shared".to_string(),
+        bucket: "shared-bucket".to_string(),
+        access_key: "AK_ACCOUNT_A".to_string(),
+        secret_key: "SK_ACCOUNT_A".to_string(),
+        passphrase: "VaultPassphrase!2026".to_string(),
+    };
+    let mut auth = VaultAuthState::new(base.clone());
+    let key = [0x42u8; 32];
+    let key_hash = VaultAuthState::compute_key_commitment(&key);
+    auth.set_derived_key(key);
+    auth.record_bucket_vault_verified("shared-bucket", "tenant-shared", key_hash);
+    assert!(auth.is_bucket_vault_verified("shared-bucket", &key_hash));
+
+    let outgoing_client = auth.clone_http_client();
+    let outgoing_bucket_client = auth.clone_http_client_for_bucket("shared-bucket");
+    assert!(!outgoing_client.is_cancelled());
+    assert!(!outgoing_bucket_client.is_cancelled());
+
+    let mut next = base.clone();
+    next.access_key = "AK_ACCOUNT_B".to_string();
+    next.secret_key = "SK_ACCOUNT_B".to_string();
+    let diff = auth.classify_config_change(&next);
+    assert!(diff.credentials_changed);
+    auth.apply_updated_config(next, diff);
+
+    assert!(
+        outgoing_client.is_cancelled(),
+        "outgoing client CancelToken must be tripped immediately on credential switch"
+    );
+    assert!(
+        outgoing_bucket_client.is_cancelled(),
+        "outgoing bucket CancelToken must be tripped immediately on credential switch"
+    );
+    assert!(
+        !auth.clone_http_client().is_cancelled(),
+        "replacement client must receive a fresh uncancelled token"
+    );
+    assert!(
+        !auth.is_bucket_vault_verified("shared-bucket", &key_hash),
+        "verified vault cache tied to outgoing credentials must be cleared"
+    );
+}
+
+#[test]
+fn apply_updated_config_cancels_outgoing_tokens_on_secret_key_rotation() {
+    let base = ConnectionConfig {
+        endpoint: "https://vault-sk-rotate.example.invalid".to_string(),
+        tenant: "tenant-rot".to_string(),
+        bucket: "shared-bucket".to_string(),
+        access_key: "AK_SAME".to_string(),
+        secret_key: "SK_OLD".to_string(),
+        passphrase: "VaultPassphrase!2026".to_string(),
+    };
+    let mut auth = VaultAuthState::new(base.clone());
+    let key = [0x33u8; 32];
+    let key_hash = VaultAuthState::compute_key_commitment(&key);
+    auth.set_derived_key(key);
+    auth.record_bucket_vault_verified("shared-bucket", "tenant-rot", key_hash);
+
+    let outgoing_token = auth.clone_http_client().cancel_flag.clone();
+    let mut next = base.clone();
+    next.secret_key = "SK_NEW".to_string();
+    let diff = auth.classify_config_change(&next);
+    assert!(diff.secret_key_changed);
+    auth.apply_updated_config(next, diff);
+
+    assert!(
+        outgoing_token.load(std::sync::atomic::Ordering::Acquire),
+        "outgoing token must abort when only secret_key changes"
+    );
+    assert!(!auth.clone_http_client().is_cancelled());
+    assert!(!auth.is_bucket_vault_verified("shared-bucket", &key_hash));
+}
+
+#[test]
+fn apply_updated_config_cancels_outgoing_tokens_on_endpoint_or_tenant_switch() {
+    let ep_base = ConnectionConfig {
+        endpoint: "https://vault-ep-a.example.invalid".to_string(),
+        tenant: "tenant-a".to_string(),
+        bucket: "shared-bucket".to_string(),
+        access_key: "AK_SAME".to_string(),
+        secret_key: "SK_SAME".to_string(),
+        passphrase: "VaultPassphrase!2026".to_string(),
+    };
+    let mut ep_auth = VaultAuthState::new(ep_base.clone());
+    let outgoing_ep_token = ep_auth.clone_http_client().cancel_flag.clone();
+    let mut ep_next = ep_base.clone();
+    ep_next.endpoint = "https://vault-ep-b.example.invalid".to_string();
+    let ep_diff = ep_auth.classify_config_change(&ep_next);
+    assert!(ep_diff.context_changed);
+    ep_auth.apply_updated_config(ep_next, ep_diff);
+    assert!(
+        outgoing_ep_token.load(std::sync::atomic::Ordering::Acquire),
+        "outgoing token must abort when endpoint changes"
+    );
+    assert!(!ep_auth.clone_http_client().is_cancelled());
+
+    let tenant_base = ConnectionConfig {
+        endpoint: "https://vault-tenant-switch.example.invalid".to_string(),
+        tenant: "tenant-one".to_string(),
+        bucket: "shared-bucket".to_string(),
+        access_key: "AK_SAME".to_string(),
+        secret_key: "SK_SAME".to_string(),
+        passphrase: "VaultPassphrase!2026".to_string(),
+    };
+    let mut tenant_auth = VaultAuthState::new(tenant_base.clone());
+    let outgoing_tenant_token = tenant_auth.clone_http_client().cancel_flag.clone();
+    let mut tenant_next = tenant_base.clone();
+    tenant_next.tenant = "tenant-two".to_string();
+    let tenant_diff = tenant_auth.classify_config_change(&tenant_next);
+    assert!(tenant_diff.context_changed);
+    tenant_auth.apply_updated_config(tenant_next, tenant_diff);
+    assert!(
+        outgoing_tenant_token.load(std::sync::atomic::Ordering::Acquire),
+        "outgoing token must abort when tenant changes"
+    );
+    assert!(!tenant_auth.clone_http_client().is_cancelled());
+}
+
+#[test]
+fn apply_updated_config_preserves_outgoing_tokens_and_cache_when_config_unchanged() {
+    let base = ConnectionConfig {
+        endpoint: "https://vault-unchanged.example.invalid".to_string(),
+        tenant: "tenant-same".to_string(),
+        bucket: "bucket-a".to_string(),
+        access_key: "AK_SAME".to_string(),
+        secret_key: "SK_SAME".to_string(),
+        passphrase: "VaultPassphrase!2026".to_string(),
+    };
+    let mut auth = VaultAuthState::new(base.clone());
+    let key = [0x55u8; 32];
+    let key_hash = VaultAuthState::compute_key_commitment(&key);
+    auth.set_derived_key(key);
+    auth.record_bucket_vault_verified("bucket-a", "tenant-same", key_hash);
+
+    let outgoing_client = auth.clone_http_client();
+    let outgoing_bucket_client = auth.clone_http_client_for_bucket("bucket-a");
+
+    let mut next = auth.config().clone();
+    next.bucket = "bucket-b".to_string();
+    let diff = auth.classify_config_change(&next);
+    assert!(!diff.context_changed);
+    assert!(!diff.credentials_changed);
+    assert!(!diff.secret_key_changed);
+    assert!(diff.next_derived_key.is_some());
+    auth.apply_updated_config(next, diff);
+
+    assert!(
+        !outgoing_client.is_cancelled(),
+        "unchanged credentials/context must not cancel active client tokens"
+    );
+    assert!(
+        !outgoing_bucket_client.is_cancelled(),
+        "unchanged credentials/context must not cancel active bucket tokens"
+    );
+    assert!(
+        auth.is_bucket_vault_verified("bucket-a", &key_hash),
+        "verified vault cache must stay warm when credentials/context are unchanged"
+    );
+}

@@ -149,13 +149,13 @@ class MainFlutterWindow: NSWindow {
     stopAccess: (URL) -> Void = { $0.stopAccessingSecurityScopedResource() },
     operation: (URL) throws -> T
   ) rethrows -> T {
-    let resolved = resolveCanonicalURL(url)
-    let hasScope = startAccess(resolved)
+    let hasScope = startAccess(url)
     defer {
       if hasScope {
-        stopAccess(resolved)
+        stopAccess(url)
       }
     }
+    let resolved = resolveCanonicalURL(url)
     return try operation(resolved)
   }
 }

@@ -322,6 +322,10 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
                   fileKey,
                   () => isCancelled || !ctx.isMounted || !ctx.isSameBucket,
                 );
+                if (isCancelled || !ctx.isMounted || !ctx.isSameBucket) {
+                  isCancelled = true;
+                  break;
+                }
                 if (scoped.ownsSession && !ctx.session.isDisposed) {
                   ctx.session.addObject(item: meta, bucket: ctx.bucket);
                   if (!opSession.isDisposed) {
@@ -430,6 +434,7 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
             folderPath: emptyKey,
             bucket: ctx.bucket,
           );
+          if (isCancelled || !ctx.isMounted || !ctx.isSameBucket) break;
           if (created && scoped.ownsSession && !ctx.session.isDisposed) {
             final cleanEmpty = s3NormalizeFolderPrefix(emptyKey);
             final marker = opSession.getObjectMetadata(
@@ -659,7 +664,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
         isStandalone: isStandalone,
         s3NBind: s3NBind,
       );
-      if (!ctx.session.isDisposed) {
+      if (ctx.isSameBucket && !ctx.session.isDisposed) {
         final disp = _tryParseWorkerCommitDisposition(msg['commitDisposition']);
         if (disp != null) {
           ctx.session.recordWebCommitVerificationDisposition(disposition: disp);
@@ -701,7 +706,9 @@ class PosixIsolateUploadSource implements UploadFolderSource {
         case 'success':
           final meta = recordSuccess(msg);
           if (externalWorker) {
-            ctx.session.addObjectsBatch(items: [meta], bucket: ctx.bucket);
+            if (ctx.isSameBucket && !ctx.session.isDisposed) {
+              ctx.session.addObjectsBatch(items: [meta], bucket: ctx.bucket);
+            }
             scheduleThrottledUi(includeRustSync: true);
           } else {
             settledWorkerMsgs++;
@@ -744,7 +751,10 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             if (!externalWorker) {
               settledWorkerMsgs += batch.length;
             }
-            if (externalWorker && batch.isNotEmpty) {
+            if (externalWorker &&
+                batch.isNotEmpty &&
+                ctx.isSameBucket &&
+                !ctx.session.isDisposed) {
               ctx.session.addObjectsBatch(items: batch, bucket: ctx.bucket);
             }
           }
@@ -782,7 +792,7 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             ctx.controller.mutate(() {});
           }
         case 'done':
-          if (!ctx.session.isDisposed) {
+          if (ctx.isSameBucket && !ctx.session.isDisposed) {
             final disp = _tryParseWorkerCommitDisposition(
               msg['commitDisposition'],
             );
@@ -803,7 +813,10 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             lastError = c != null ? S3nomiError(code: c, message: s) : s;
           }
           final createdEmpty = msg['createdEmptyFolders'];
-          if (createdEmpty is List && createdEmpty.isNotEmpty) {
+          if (ctx.isSameBucket &&
+              !ctx.session.isDisposed &&
+              createdEmpty is List &&
+              createdEmpty.isNotEmpty) {
             // `32.12`: `O(1)` per-key `getObjectMetadata` point lookups
             // replace the `O(N)` full-bucket `listObjects()` clone used to
             // dedupe empty-folder markers against the current catalog.
@@ -1252,8 +1265,10 @@ class FolderUploadCoordinator {
   Future<void> _advanceAndPersistVaultEpoch(
     S3NomiSession session,
     String bucket,
+    int initialBucketGen,
   ) async {
-    if (session.isDisposed ||
+    if (!host.isSameBucketSession(bucket, initialBucketGen) ||
+        session.isDisposed ||
         !session.isGatewaySessionActive() ||
         session.isOobRecoveryOnly() ||
         bucket.trim().isEmpty) {
@@ -1340,7 +1355,11 @@ class FolderUploadCoordinator {
         if (RustLib.instance.initialized && nextEpochJson != prevEpochJson) {
           unawaited(AppPersistenceService.instance.persistVaultEpochState());
         } else {
-          await _advanceAndPersistVaultEpoch(session, initialBucket);
+          await _advanceAndPersistVaultEpoch(
+            session,
+            initialBucket,
+            initialBucketGen,
+          );
         }
 
         // `32.12`: `O(1)` `getObjectMetadata` point lookup replaces the
@@ -1527,6 +1546,13 @@ class FolderUploadCoordinator {
                     folderPath: fk,
                     bucket: initialBucket,
                   )) {
+                    if (!host.isMounted() ||
+                        !host.isSameBucketSession(
+                          initialBucket,
+                          initialBucketGen,
+                        )) {
+                      break;
+                    }
                     if (emptyScoped.ownsSession && !session.isDisposed) {
                       final meta = opSession.getObjectMetadata(
                         key: fk,
@@ -1563,7 +1589,11 @@ class FolderUploadCoordinator {
               }
             }
             if (created > 0) {
-              await _advanceAndPersistVaultEpoch(session, initialBucket);
+              await _advanceAndPersistVaultEpoch(
+                session,
+                initialBucket,
+                initialBucketGen,
+              );
             }
           } finally {
             if (host.isMounted()) {
@@ -1705,7 +1735,11 @@ class FolderUploadCoordinator {
           );
 
           if (outcome.uploadedCount > 0) {
-            await _advanceAndPersistVaultEpoch(session, initialBucket);
+            await _advanceAndPersistVaultEpoch(
+              session,
+              initialBucket,
+              initialBucketGen,
+            );
           }
 
           if (outcome.cancelled ||

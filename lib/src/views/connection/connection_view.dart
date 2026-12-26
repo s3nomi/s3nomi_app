@@ -14,6 +14,7 @@ import '../../utils/deep_link_bridge.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
+import '../explorer/explorer_catalog_controller.dart';
 import '../explorer/explorer_dialogs.dart';
 import '../explorer/explorer_notices_and_rescue.dart';
 import '../settings/guardian_safety_net_wizard.dart';
@@ -612,16 +613,23 @@ class _ConnectionViewState extends State<ConnectionView> {
       persistToSession: false,
       targetSession: capturedSession,
     );
-    capturedSession.updateConfig(
-      config: ConnectionConfig(
-        endpoint: cfg.endpoint,
-        tenant: cfg.tenant,
-        bucket: cfg.bucket.isNotEmpty ? cfg.bucket : existingBucket,
-        accessKey: cfg.accessKey,
-        secretKey: cfg.secretKey,
-        passphrase: cfg.passphrase,
-      ),
+    final nextCfg = ConnectionConfig(
+      endpoint: cfg.endpoint,
+      tenant: cfg.tenant,
+      bucket: cfg.bucket.isNotEmpty ? cfg.bucket : existingBucket,
+      accessKey: cfg.accessKey,
+      secretKey: cfg.secretKey,
+      passphrase: cfg.passphrase,
     );
+    if (ConnectionAuthController.wouldMutateSessionAuthOrContext(
+      capturedSession,
+      nextCfg,
+    )) {
+      ExplorerCatalogController.prepareSessionForCredentialMutation(
+        capturedSession,
+      );
+    }
+    capturedSession.updateConfig(config: nextCfg);
     if (!capturedSession.isDisposed) {
       try {
         capturedSession.setObjectPathEncryptionMode(

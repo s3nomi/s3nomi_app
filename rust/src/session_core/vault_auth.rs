@@ -812,10 +812,21 @@ impl VaultAuthState {
     }
 
     pub fn apply_updated_config(&mut self, config: ConnectionConfig, diff: ConfigChangeDiff) {
-        if (diff.context_changed || diff.credentials_changed) && !self.is_worker_session {
-            self.http_client.clear_advisory_headers();
-        }
-        if diff.context_changed || diff.credentials_changed {
+        let auth_or_context_changed =
+            diff.context_changed || diff.credentials_changed || diff.secret_key_changed;
+        if auth_or_context_changed {
+            // Cancel and reset the outgoing client before replacing it so every
+            // in-flight worker holding an Arc clone of the outgoing CancelToken
+            // aborts immediately, while the replacement client receives a fresh
+            // uncancelled token for the new endpoint/credentials.
+            let _ = self.http_client.cancel_and_reset();
+            if !self.is_worker_session {
+                self.http_client.clear_advisory_headers();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let _ = crate::oob_read::scrub_oob_chunk_caches();
+                }
+            }
             if let Some(mut tok) = self.metrics_token.take() {
                 tok.zeroize();
             }
@@ -825,10 +836,10 @@ impl VaultAuthState {
             config.access_key.clone(),
             config.secret_key.clone(),
         );
-        if (diff.context_changed || diff.credentials_changed) && !self.is_worker_session {
+        if auth_or_context_changed && !self.is_worker_session {
             http_client.clear_advisory_headers();
         }
-        if diff.context_changed || diff.next_derived_key.is_none() {
+        if auth_or_context_changed || diff.next_derived_key.is_none() {
             self.clear_verified_vault_cache();
         }
         if diff.context_changed {

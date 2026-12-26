@@ -489,6 +489,17 @@ final class S3nomiIosStorageBridge: NSObject,
     }
   }
 
+  private func shouldBlurImmediatelyForCurrentAppState() -> Bool {
+    if UIApplication.shared.applicationState != .active {
+      return true
+    }
+    return UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .contains {
+        $0.activationState == .foregroundInactive || $0.activationState == .background
+      }
+  }
+
   private func handleSetSecretScreenProtection(
     args: [String: Any],
     result: @escaping FlutterResult
@@ -497,15 +508,23 @@ final class S3nomiIosStorageBridge: NSObject,
     stateLock.lock()
     secretScreenProtectionEnabled = enabled
     stateLock.unlock()
-    if !enabled {
-      removePrivacyBlurOverlay()
+    let applyAndFinish = { [weak self] in
+      if let self = self {
+        self.stateLock.lock()
+        let currentEnabled = self.secretScreenProtectionEnabled
+        self.stateLock.unlock()
+        if !currentEnabled {
+          self.removePrivacyBlurOverlay()
+        } else if self.shouldBlurImmediatelyForCurrentAppState() {
+          self.installPrivacyBlurOverlayIfProtected()
+        }
+      }
+      result(true)
     }
     if Thread.isMainThread {
-      result(true)
+      applyAndFinish()
     } else {
-      DispatchQueue.main.async {
-        result(true)
-      }
+      DispatchQueue.main.async(execute: applyAndFinish)
     }
   }
 
@@ -513,19 +532,27 @@ final class S3nomiIosStorageBridge: NSObject,
     let scenes = UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }
       .filter {
-        $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+        $0.activationState == .foregroundActive ||
+          $0.activationState == .foregroundInactive ||
+          $0.activationState == .background
       }
+    var seen = Set<ObjectIdentifier>()
     var windows: [UIWindow] = []
     for scene in scenes {
-      let keyWindows = scene.windows.filter { $0.isKeyWindow }
-      if !keyWindows.isEmpty {
-        windows.append(contentsOf: keyWindows)
-      } else if let firstWindow = scene.windows.first {
-        windows.append(firstWindow)
+      for window in scene.windows where !window.isHidden && window.alpha > 0 {
+        let id = ObjectIdentifier(window)
+        if seen.insert(id).inserted {
+          windows.append(window)
+        }
       }
     }
-    if windows.isEmpty, let fallbackWindow = registrar?.viewController?.view.window {
-      windows.append(fallbackWindow)
+    if let fallbackWindow = registrar?.viewController?.view.window,
+       !fallbackWindow.isHidden,
+       fallbackWindow.alpha > 0 {
+      let id = ObjectIdentifier(fallbackWindow)
+      if seen.insert(id).inserted {
+        windows.append(fallbackWindow)
+      }
     }
     return windows
   }
