@@ -31,9 +31,16 @@ mod tests;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use client_pool::{
-    block_on_oob, build_oob_client_config, classify_ant_connect_error, discover_local_devnet_peers,
-    evict_and_retire_all_oob_clients, global_oob_client_pool, parse_custom_quic_seeds,
-    scrub_oob_chunk_caches, AntCoreChunkFetcher, OobBootstrapSource, OobClientPool,
+    block_on_oob, build_oob_client_config, classify_ant_connect_error,
+    detect_ipv4_tunnel_ipv6_asymmetry, discover_local_devnet_peers,
+    evict_and_retire_all_oob_clients, evict_incompatible_ipv6_oob_clients,
+    filter_bootstrap_seeds_for_ipv6, global_oob_client_pool, is_global_unicast_ipv6,
+    is_likely_windows_tunnel_adapter, is_tunnel_egress, is_tunnel_interface_name,
+    oob_ipv4_only_explicit_global, parse_custom_quic_seeds, parse_env_bool_flag,
+    parse_linux_sysfs_arphrd_type, probe_outbound_route_symmetry, resolve_effective_oob_ipv6,
+    resolve_effective_oob_ipv6_from_policy, resolve_oob_bootstrap_peers,
+    resolve_oob_bootstrap_peers_for_ipv6, scrub_oob_chunk_caches, set_oob_ipv4_only_global,
+    AntCoreChunkFetcher, OobBootstrapSource, OobClientPool, OutboundEgress, OutboundRouteProbe,
     OOB_ADAPTIVE_MAX_FETCH, OOB_CHUNK_CACHE_CAPACITY,
 };
 #[cfg(not(target_arch = "wasm32"))]

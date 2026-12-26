@@ -2683,20 +2683,17 @@ impl S3HttpClient {
         )?;
 
         #[derive(serde::Deserialize)]
-        #[serde(untagged)]
-        enum NoticesWire {
-            Array(Vec<AccountNoticeItem>),
-            Wrapped { notices: Vec<AccountNoticeItem> },
+        struct NoticesWire {
+            #[allow(dead_code)]
+            pending_notices: u64,
+            notices: Vec<AccountNoticeItem>,
         }
 
         let parsed: NoticesWire = serde_json::from_slice(&raw_bytes).map_err(|e| {
             S3nomiError::internal(format!("Failed to parse GET /_s3nomi/notices JSON: {e}"))
         })?;
         const MAX_SAFE_DART_DATETIME_MS: u64 = 8_640_000_000_000_000;
-        let items = match parsed {
-            NoticesWire::Array(v) => v,
-            NoticesWire::Wrapped { notices } => notices,
-        };
+        let items = parsed.notices;
         let mut validated_items = Vec::with_capacity(items.len());
         for mut item in items {
             let trimmed_id = item.notice_id.trim();

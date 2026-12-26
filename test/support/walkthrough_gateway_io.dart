@@ -11,6 +11,7 @@ Future<WalkthroughGatewayHandle> startWalkthroughGateway({
     initialPersistentBuckets: const <String>{'zero-knowledge-vault'},
     verifySigV4: true,
     autoCommitSpooledOnManifest: true,
+    enforceZeroKnowledgeInspection: true,
   );
   return WalkthroughGatewayHandle(endpoint: server.endpoint, stop: server.stop);
 }

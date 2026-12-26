@@ -2,9 +2,9 @@
   "schema": "s3nomi-web-assets-v1",
   "assets": {
     "coi_bootstrap.js": {
-      "size": 6967,
-      "sha256": "0740689a76eae2b086dcca271ccfd6d4a69ee590e9b18d17cc14c61ec0f6eabf",
-      "blake3": "e43a541fb7a0bf26c3d5d2e713b5e22624e0a48f39d1cb67894974cf10590d7b",
+      "size": 7106,
+      "sha256": "521ce190e7a9f428738b95f68b2a98590fb19f0ecc4fb5764c150c6c6a3683da",
+      "blake3": "5643fe06fc975d44a131e010e4eef0ce1d613183c74beccbfffc301ab656b1a9",
       "surface": "vault"
     },
     "favicon.png": {
@@ -68,9 +68,9 @@
       "surface": "vault"
     },
     "mini-coi.js": {
-      "size": 3840,
-      "sha256": "452da33f4fcadeda6699e3b4fac8ddd1793086df80276e80e9ced4cab3b3b88e",
-      "blake3": "59de9e254f8663106367ca6b060265861fcf96be6d52a507064b8423ffc64a06",
+      "size": 4315,
+      "sha256": "5a05abc45a0b8c051602f4e1eff522a749142a0de77c653caf53d33fa31fd7dd",
+      "blake3": "fe11d030666bb50335d677815f375603ce1e60616e80aea337e30ae90acceef4",
       "surface": "vault"
     },
     "pkg-oob/s3nomi_oob_wasm.js": {
@@ -87,14 +87,14 @@
     },
     "pkg/rust_lib_s3nomi_app.js": {
       "size": 52147,
-      "sha256": "8946850faa6b09a06a4399cc11138ff1e526cad4da323f832e28b258269da9c5",
-      "blake3": "977add49a45349b673ec7b8722cf8a3705fbe6eedd45bd666f78f857af225755",
+      "sha256": "021f6bff120c13a3ad9a84c8e99d7d436d5aaa2244d565d1ef33afb55c247573",
+      "blake3": "7ed86967d6340d39e6a999b31f797e8449b0362530d7ca03fbd29cd94db7b294",
       "surface": "vault"
     },
     "pkg/rust_lib_s3nomi_app_bg.wasm": {
-      "size": 3564988,
-      "sha256": "1ca63b87e0723dc15db5898ba989e8be19e90afee3c6e638cce6268ed8e33eef",
-      "blake3": "cc20f5f38cc71e975b6afca517f82b722621a3d4b961f5221a77aa049f6045a9",
+      "size": 3559672,
+      "sha256": "dc40fee4b1fd5946213abe005389f3730973d69f3ec346c9d126d85f94ede119",
+      "blake3": "7c0d256b7567857ed92a9f323647be9e02a04e2137f26ba2bbb43fa51b2a6746",
       "surface": "vault"
     },
     "s3nomi_snake_icon.svg": {
@@ -110,9 +110,9 @@
       "surface": "share"
     },
     "share.js": {
-      "size": 13071,
-      "sha256": "c5c8a07c83803ebeaf0d999357e80414bad9a01a1106f0019cb033c79cb3c19d",
-      "blake3": "1bf6594d0545866b59c000b11ffdf8f23e17d27aafea48af6713c7366c1ac538",
+      "size": 13939,
+      "sha256": "e611409c407d0e48cdcd037a69187addf4f962033edfe2d6b546ffe9f2a9fa1f",
+      "blake3": "b8894c24ee23dec87a72f60501527b4d13ec2f59673b2845327f952b2d06cd61",
       "surface": "share"
     }
   }

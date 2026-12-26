@@ -15,8 +15,8 @@ use rust_lib_s3nomi_app::crypto_v3::{
 };
 use rust_lib_s3nomi_app::errors::{S3nomiError, S3nomiErrorCode};
 use rust_lib_s3nomi_app::fs_security::{
-    contains_unsafe_path_control_or_bidi, open_verified_regular_file_read,
-    validate_windows_normal_component,
+    contains_unsafe_path_control_or_bidi, is_symlink_or_reparse_metadata,
+    open_verified_regular_file_read, validate_windows_normal_component,
 };
 use rust_lib_s3nomi_app::local_profile::ProfilePathMode;
 use rust_lib_s3nomi_app::s3_client::{
@@ -848,7 +848,7 @@ fn collect_local_sync_files(
             root_dir.display()
         ))
     })?;
-    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+    if is_symlink_or_reparse_metadata(&root_meta) || !root_meta.file_type().is_dir() {
         return Err(S3nomiError::filesystem_security(format!(
             "Refusing symlink or non-directory local sync root '{}'",
             root_dir.display()
@@ -878,9 +878,9 @@ fn collect_local_sync_files(
                     path.display()
                 ))
             })?;
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse_metadata(&meta) {
                 return Err(S3nomiError::filesystem_security(format!(
-                    "Refusing symlink '{}' during sync",
+                    "Refusing symlink or reparse point '{}' during sync",
                     path.display()
                 )));
             }
@@ -1239,7 +1239,7 @@ pub(crate) fn cmd_sync_with_options(
             let dest_path = verified_root.join(&rel_path);
             let wire_len = entry.file_length.max(entry.size);
             if let Ok(meta) = std::fs::symlink_metadata(&dest_path) {
-                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                if is_symlink_or_reparse_metadata(&meta) || !meta.file_type().is_file() {
                     return Err(S3nomiError::filesystem_security(format!(
                         "Refusing symlink or non-regular file '{}' during download sync",
                         dest_path.display()
@@ -1301,6 +1301,19 @@ pub(crate) fn cmd_sync_with_options(
                         case_insensitive,
                     );
                 if !expected_local_rels.contains(&canonical_existing) {
+                    let del_meta = std::fs::symlink_metadata(&abs_path).map_err(|e| {
+                        S3nomiError::filesystem_security(format!(
+                            "Failed inspecting extraneous local file '{}' before delete: {e}",
+                            abs_path.display()
+                        ))
+                    })?;
+                    if is_symlink_or_reparse_metadata(&del_meta) || !del_meta.file_type().is_file()
+                    {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Refusing to delete symlink or non-regular file '{}' during sync",
+                            abs_path.display()
+                        )));
+                    }
                     std::fs::remove_file(&abs_path).map_err(|e| {
                         S3nomiError::filesystem_security(format!(
                             "Failed deleting extraneous local file '{}': {e}",
@@ -1819,4 +1832,475 @@ pub fn cmd_notices_with_state(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+
+    fn unique_sync_sandbox(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_cli_sync_{tag}_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sync_file_collection_refuses_symlink_and_reparse_subdirectories_without_deleting_targets() {
+        let sandbox = unique_sync_sandbox("refuse_symlink_subdir");
+        let sync_root = sandbox.join("local_sync");
+        let external = sandbox.join("external_dir");
+        std::fs::create_dir_all(&sync_root).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::write(sync_root.join("keep.txt"), b"local").unwrap();
+        let external_file = external.join("precious.txt");
+        std::fs::write(&external_file, b"external").unwrap();
+
+        std::os::unix::fs::symlink(&external, sync_root.join("linked_sub")).unwrap();
+
+        let err = collect_local_sync_files(&sync_root).unwrap_err();
+        assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+        assert_eq!(std::fs::read(&external_file).unwrap(), b"external");
+
+        // Symlinked root directory is also rejected without touching external targets.
+        let root_link = sandbox.join("root_link");
+        std::os::unix::fs::symlink(&external, &root_link).unwrap();
+        let root_err = collect_local_sync_files(&root_link).unwrap_err();
+        assert_eq!(
+            root_err.code,
+            S3nomiErrorCode::FilesystemSecurity,
+            "unexpected download root error: {root_err:?}"
+        );
+        assert_eq!(std::fs::read(&external_file).unwrap(), b"external");
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn sync_file_collection_refuses_symlink_files_without_touching_targets() {
+        let sandbox = unique_sync_sandbox("refuse_symlink_file");
+        let sync_root = sandbox.join("local_sync");
+        std::fs::create_dir_all(&sync_root).unwrap();
+        let external_file = sandbox.join("outside.txt");
+        std::fs::write(&external_file, b"outside").unwrap();
+        std::os::unix::fs::symlink(&external_file, sync_root.join("alias.txt")).unwrap();
+
+        let err = collect_local_sync_files(&sync_root).unwrap_err();
+        assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+        assert_eq!(std::fs::read(&external_file).unwrap(), b"outside");
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    struct SyncMockServer {
+        addr: std::net::SocketAddr,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        mutating_requests: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl SyncMockServer {
+        fn start(bucket: &'static str) -> Self {
+            use std::collections::BTreeMap;
+            use std::io::{BufRead, BufReader, Read, Write};
+            use std::net::TcpListener;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::{Arc, Mutex};
+
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback mock");
+            listener.set_nonblocking(true).expect("set_nonblocking");
+            let addr = listener.local_addr().expect("local_addr");
+            let stop = Arc::new(AtomicBool::new(false));
+            let mutating_requests = Arc::new(Mutex::new(Vec::new()));
+            let objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>> =
+                Arc::new(Mutex::new(BTreeMap::new()));
+            let stop_bg = Arc::clone(&stop);
+            let mut_bg = Arc::clone(&mutating_requests);
+
+            let handle = std::thread::spawn(move || {
+                while !stop_bg.load(Ordering::Acquire) {
+                    let mut stream = match listener.accept() {
+                        Ok((s, _)) => s,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("/");
+                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = trimmed.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut req_body = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut req_body);
+                    }
+                    let bucket_path = format!("/{bucket}");
+                    let bucket_prefix = format!("/{bucket}/");
+                    let manifest_path = format!("/_s3nomi/manifest/{bucket}");
+                    let (status, reason, ct, body): (u16, &str, &str, Vec<u8>) = match (method, path)
+                    {
+                        ("GET", "/") => (
+                            200,
+                            "OK",
+                            "application/xml",
+                            format!(
+                                "<ListAllMyBucketsResult><Owner><ID>cli-test-tenant</ID></Owner><Buckets><Bucket><Name>{bucket}</Name></Bucket></Buckets></ListAllMyBucketsResult>"
+                            )
+                            .into_bytes(),
+                        ),
+                        ("GET", "/metrics") => (
+                            200,
+                            "OK",
+                            "text/plain",
+                            b"s3nomi_spool_used_bytes 0\ns3nomi_spool_max_bytes 1048576\ns3nomi_pending_uploads 0\ns3nomi_tenant_used_bytes{tenant=\"cli-test-tenant\"} 0\ns3nomi_tenant_quota_bytes{tenant=\"cli-test-tenant\"} 1073741824\ns3nomi_tenant_monthly_used_bytes{tenant=\"cli-test-tenant\"} 0\ns3nomi_tenant_monthly_quota_bytes{tenant=\"cli-test-tenant\"} 2147483648\n".to_vec(),
+                        ),
+                        ("GET", "/_s3nomi/notices") => (
+                            200,
+                            "OK",
+                            "application/json",
+                            br#"{"notices":[]}"#.to_vec(),
+                        ),
+                        ("GET", p) if p == manifest_path => {
+                            if query.contains("format=ndjson") {
+                                (200, "OK", "application/x-ndjson", Vec::new())
+                            } else {
+                                (200, "OK", "application/json", b"[]".to_vec())
+                            }
+                        }
+                        ("HEAD", p) if p == bucket_path || p == bucket_prefix => {
+                            (200, "OK", "application/xml", Vec::new())
+                        }
+                        ("GET", p)
+                            if (p == bucket_path || p == bucket_prefix)
+                                && query
+                                    .split('&')
+                                    .any(|kv| kv == "versioning" || kv == "versioning=") =>
+                        {
+                            (
+                                200,
+                                "OK",
+                                "application/xml",
+                                b"<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>".to_vec(),
+                            )
+                        }
+                        ("GET", p) if p == bucket_path || p == bucket_prefix => (
+                            200,
+                            "OK",
+                            "application/xml",
+                            format!(
+                                "<ListBucketResult><Name>{bucket}</Name><Prefix></Prefix><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>"
+                            )
+                            .into_bytes(),
+                        ),
+                        ("PUT", p) if p.starts_with(&bucket_prefix) => {
+                            let key = p[bucket_prefix.len()..].to_string();
+                            if !is_reserved_vault_sentinel_key(&key) {
+                                mut_bg
+                                    .lock()
+                                    .expect("lock mutating")
+                                    .push((method.to_string(), p.to_string()));
+                            }
+                            objects.lock().expect("lock objects").insert(key, req_body);
+                            (200, "OK", "application/xml", Vec::new())
+                        }
+                        ("DELETE", p) if p.starts_with(&bucket_prefix) => {
+                            let key = p[bucket_prefix.len()..].to_string();
+                            mut_bg
+                                .lock()
+                                .expect("lock mutating")
+                                .push((method.to_string(), p.to_string()));
+                            objects.lock().expect("lock objects").remove(&key);
+                            (204, "No Content", "application/xml", Vec::new())
+                        }
+                        ("HEAD", p) if p.starts_with(&bucket_prefix) => {
+                            let key = &p[bucket_prefix.len()..];
+                            if objects.lock().expect("lock objects").contains_key(key) {
+                                (200, "OK", "application/octet-stream", Vec::new())
+                            } else {
+                                (404, "Not Found", "application/xml", Vec::new())
+                            }
+                        }
+                        ("GET", p) if p.starts_with(&bucket_prefix) => {
+                            let key = &p[bucket_prefix.len()..];
+                            if let Some(data) = objects.lock().expect("lock objects").get(key) {
+                                (200, "OK", "application/octet-stream", data.clone())
+                            } else {
+                                (404, "Not Found", "application/xml", Vec::new())
+                            }
+                        }
+                        _ => (404, "Not Found", "application/xml", Vec::new()),
+                    };
+
+                    let header = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nETag: \"mock-etag\"\r\nConnection: close\r\nx-s3nomi-pending-notices: 0\r\nx-s3nomi-tenant-id: cli-test-tenant\r\nx-s3nomi-tenant-used-bytes: 0\r\nx-s3nomi-tenant-quota-bytes: 1073741824\r\nx-s3nomi-tenant-monthly-used-bytes: 0\r\nx-s3nomi-tenant-monthly-quota-bytes: 2147483648\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    if method != "HEAD" && !body.is_empty() {
+                        let _ = stream.write_all(&body);
+                    }
+                    let _ = stream.flush();
+                }
+            });
+
+            Self {
+                addr,
+                stop,
+                mutating_requests,
+                handle: Some(handle),
+            }
+        }
+
+        fn url(&self) -> String {
+            format!("http://{}", self.addr)
+        }
+
+        fn user_mutations(&self) -> Vec<(String, String)> {
+            self.mutating_requests
+                .lock()
+                .expect("lock mutating")
+                .clone()
+        }
+    }
+
+    impl Drop for SyncMockServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            let _ = std::net::TcpStream::connect(self.addr);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn sync_test_args_and_state(
+        sandbox: &Path,
+        endpoint: &str,
+        bucket: &str,
+    ) -> (GlobalArgs, CliStateStore) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state_dir = sandbox.join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::set_permissions(sandbox, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cred_file = sandbox.join("creds.json");
+        std::fs::write(
+            &cred_file,
+            serde_json::json!({
+                "endpoint": endpoint,
+                "region": "us-east-1",
+                "tenant": "cli-test-tenant",
+                "bucket": bucket,
+                "access_key": "CLI_TEST_AK",
+                "secret_key": "CLI_TEST_SK",
+                "passphrase": "sync-symlink-security-test-secret"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let args = GlobalArgs {
+            endpoint: Some(endpoint.to_string()),
+            region: Some("us-east-1".to_string()),
+            tenant: Some("cli-test-tenant".to_string()),
+            bucket: Some(bucket.to_string()),
+            access_key: Some("CLI_TEST_AK".to_string()),
+            secret_key_env: None,
+            secret_key_stdin: false,
+            credentials_file: Some(cred_file),
+            passphrase_env: None,
+            passphrase_file: None,
+            passphrase_stdin: false,
+            profile: None,
+            local_passphrase_env: None,
+            local_passphrase_file: None,
+            local_passphrase_stdin: false,
+            kit: None,
+            guardian_claim: None,
+            path_mode: None,
+            proxy: None,
+            allow_direct_udp_with_proxy: false,
+            allow_enterprise_os_roots: false,
+            oob_seed: Vec::new(),
+            state_dir: Some(state_dir.clone()),
+            json: false,
+        };
+        let state = CliStateStore::open(Some(&state_dir)).expect("open cli state");
+        (args, state)
+    }
+
+    #[test]
+    fn sync_upload_with_delete_fails_closed_on_symlinked_entries_preserving_targets() {
+        let sandbox = unique_sync_sandbox("cmd_sync_up_del_symlink");
+        let sync_root = sandbox.join("local_src");
+        let external_dir = sandbox.join("external_dir");
+        std::fs::create_dir_all(&sync_root).unwrap();
+        std::fs::create_dir_all(&external_dir).unwrap();
+        std::fs::write(sync_root.join("keep.txt"), b"local-keep").unwrap();
+        let external_dir_file = external_dir.join("dir_target.txt");
+        std::fs::write(&external_dir_file, b"untouched-dir-target").unwrap();
+        let external_leaf_file = sandbox.join("outside_leaf.txt");
+        std::fs::write(&external_leaf_file, b"untouched-leaf-target").unwrap();
+
+        std::os::unix::fs::symlink(&external_dir, sync_root.join("linked_sub")).unwrap();
+        std::os::unix::fs::symlink(&external_leaf_file, sync_root.join("linked_leaf.txt")).unwrap();
+
+        let srv = SyncMockServer::start("vault-sync-sec");
+        let (args, state) = sync_test_args_and_state(&sandbox, &srv.url(), "vault-sync-sec");
+        let err = cmd_sync_with_options(
+            &args,
+            &sync_root.display().to_string(),
+            "s3://vault-sync-sec/docs/",
+            SyncOptions {
+                delete: true,
+                standalone: false,
+                overwrite: true,
+                case_insensitive_override: None,
+            },
+            &state,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.code,
+            S3nomiErrorCode::FilesystemSecurity,
+            "unexpected upload error: {err:?}"
+        );
+        assert_eq!(srv.user_mutations(), Vec::<(String, String)>::new());
+        assert_eq!(
+            std::fs::read(&external_dir_file).unwrap(),
+            b"untouched-dir-target"
+        );
+        assert_eq!(
+            std::fs::read(&external_leaf_file).unwrap(),
+            b"untouched-leaf-target"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn sync_download_with_delete_fails_closed_on_symlinked_entries_preserving_targets() {
+        let sandbox = unique_sync_sandbox("cmd_sync_down_del_symlink");
+        let external_dir = sandbox.join("external_dir");
+        std::fs::create_dir_all(&external_dir).unwrap();
+        let external_dir_file = external_dir.join("dir_target.txt");
+        std::fs::write(&external_dir_file, b"untouched-dir-target").unwrap();
+        let external_leaf_file = sandbox.join("outside_leaf.txt");
+        std::fs::write(&external_leaf_file, b"untouched-leaf-target").unwrap();
+
+        let srv = SyncMockServer::start("vault-sync-sec");
+        let (args, state) = sync_test_args_and_state(&sandbox, &srv.url(), "vault-sync-sec");
+        let opts = SyncOptions {
+            delete: true,
+            standalone: false,
+            overwrite: true,
+            case_insensitive_override: None,
+        };
+
+        // Symlinked subdirectory inside a real sync root fails during --delete enumeration.
+        let root_with_subdir_link = sandbox.join("dst_subdir_link");
+        std::fs::create_dir_all(&root_with_subdir_link).unwrap();
+        std::os::unix::fs::symlink(&external_dir, root_with_subdir_link.join("linked_sub"))
+            .unwrap();
+        let sub_err = cmd_sync_with_options(
+            &args,
+            "s3://vault-sync-sec/docs/",
+            &root_with_subdir_link.display().to_string(),
+            opts,
+            &state,
+        )
+        .unwrap_err();
+        assert_eq!(
+            sub_err.code,
+            S3nomiErrorCode::FilesystemSecurity,
+            "unexpected download subdir error: {sub_err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&external_dir_file).unwrap(),
+            b"untouched-dir-target"
+        );
+
+        // Symlinked leaf file inside a real sync root fails during --delete enumeration.
+        let root_with_leaf_link = sandbox.join("dst_leaf_link");
+        std::fs::create_dir_all(&root_with_leaf_link).unwrap();
+        std::os::unix::fs::symlink(
+            &external_leaf_file,
+            root_with_leaf_link.join("linked_leaf.txt"),
+        )
+        .unwrap();
+        let leaf_err = cmd_sync_with_options(
+            &args,
+            "s3://vault-sync-sec/docs/",
+            &root_with_leaf_link.display().to_string(),
+            opts,
+            &state,
+        )
+        .unwrap_err();
+        assert_eq!(
+            leaf_err.code,
+            S3nomiErrorCode::FilesystemSecurity,
+            "unexpected download leaf error: {leaf_err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&external_leaf_file).unwrap(),
+            b"untouched-leaf-target"
+        );
+
+        // Symlinked sync root itself is rejected before enumeration.
+        let root_link = sandbox.join("dst_root_link");
+        std::os::unix::fs::symlink(&external_dir, &root_link).unwrap();
+        let root_err = cmd_sync_with_options(
+            &args,
+            "s3://vault-sync-sec/docs/",
+            &root_link.display().to_string(),
+            opts,
+            &state,
+        )
+        .unwrap_err();
+        assert_eq!(
+            root_err.code,
+            S3nomiErrorCode::FilesystemSecurity,
+            "unexpected download root error: {root_err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&external_dir_file).unwrap(),
+            b"untouched-dir-target"
+        );
+        assert_eq!(srv.user_mutations(), Vec::<(String, String)>::new());
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
 }

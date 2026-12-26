@@ -318,13 +318,20 @@ void main() {
           throwsA(predicate((e) => e.toString().contains('RequestTimeout'))),
         );
 
-        // 2. Switching to normal mode succeeds in default Fast Mode with autonomi://mock-datamap/
+        // 2. Switching to normal mode succeeds in default Fast Mode with canonical self_encryption DataMap JSON
         timeoutServer.setMode(timeout: false);
         final recoveredMeta = await session1.uploadObject(
           key: 'no-std-http/Cargo.toml',
           rawBytes: utf8.encode('[package]\nname = "no-std-http"\n'),
         );
-        expect(recoveredMeta.dataMap, startsWith('autonomi://mock-datamap/'));
+        expect(recoveredMeta.dataMap, startsWith('autonomi://{'));
+        final recoveredDm = jsonDecode(
+          recoveredMeta.dataMap.substring('autonomi://'.length),
+        ) as Map<String, dynamic>;
+        expect(
+          (recoveredDm['chunk_identifiers'] as List<dynamic>).length,
+          greaterThanOrEqualTo(3),
+        );
 
         // 3. Sync mode spools under timeout and resolves via manifest when normal mode resumes
         timeoutServer.setMode(timeout: true);
@@ -341,12 +348,17 @@ void main() {
           session1.applyDatamapUpdates(updates: updates),
           greaterThanOrEqualTo(BigInt.one),
         );
+        final resolvedDmUri = session1
+            .listObjects()
+            .firstWhere((o) => o.key == 'no-std-http/src/lib.rs')
+            .dataMap;
+        expect(resolvedDmUri, startsWith('autonomi://{'));
+        final resolvedDm = jsonDecode(
+          resolvedDmUri.substring('autonomi://'.length),
+        ) as Map<String, dynamic>;
         expect(
-          session1
-              .listObjects()
-              .firstWhere((o) => o.key == 'no-std-http/src/lib.rs')
-              .dataMap,
-          startsWith('autonomi://mock-datamap/'),
+          (resolvedDm['chunk_identifiers'] as List<dynamic>).length,
+          greaterThanOrEqualTo(3),
         );
 
         // 4. Engine control commands: init_fixture & configure_engine preserve persistentBuckets across reset()

@@ -225,7 +225,8 @@ void main() {
       );
 
       expect(meta.key, equals('no-std-http/Cargo.toml'));
-      expect(meta.dataMap, startsWith('autonomi://mock-datamap/'));
+      expect(meta.dataMap, startsWith('autonomi://{'));
+      expect(meta.dataMap, contains('"chunk_identifiers"'));
       expect(
         session.listObjects().any((o) => o.key == 'no-std-http/Cargo.toml'),
         isTrue,
@@ -263,9 +264,10 @@ void main() {
       expect(updates, isNotEmpty);
       final applied = session.applyDatamapUpdates(updates: updates);
       expect(applied, equals(BigInt.one));
+      expect(session.listObjects().single.dataMap, startsWith('autonomi://{'));
       expect(
         session.listObjects().single.dataMap,
-        startsWith('autonomi://mock-datamap/'),
+        contains('"chunk_identifiers"'),
       );
     });
 
@@ -339,7 +341,9 @@ void main() {
         expect(find.text('On Disk (Spooled)'), findsNothing);
         expect(
           session.listObjects().every(
-            (o) => o.dataMap.startsWith('autonomi://mock-datamap/'),
+            (o) =>
+                o.dataMap.startsWith('autonomi://{') &&
+                o.dataMap.contains('"chunk_identifiers"'),
           ),
           isTrue,
         );

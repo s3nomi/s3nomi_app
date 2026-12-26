@@ -14,9 +14,149 @@ pub enum PrivateAclDisposition {
     NonPersistentAclVolume,
 }
 
+/// Win32 `FILE_ATTRIBUTE_DIRECTORY` flag set on directories, NTFS directory junctions, and
+/// Windows directory symlinks (`mklink /D`).
+pub const WIN32_FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+
+/// Win32 `FILE_ATTRIBUTE_REPARSE_POINT` flag set on symlinks, NTFS directory junctions
+/// (`IO_REPARSE_TAG_MOUNT_POINT`), and other reparse points.
+pub const WIN32_FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+/// Win32 process creation flag suppressing console window flashes on GUI subprocess launches.
+pub const WIN32_CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Standard Windows ACE type constants from `<winnt.h>`.
+pub const WIN32_ACCESS_ALLOWED_ACE_TYPE: u8 = 0x00;
+pub const WIN32_ACCESS_DENIED_ACE_TYPE: u8 = 0x01;
+pub const WIN32_SYSTEM_AUDIT_ACE_TYPE: u8 = 0x02;
+pub const WIN32_SYSTEM_ALARM_ACE_TYPE: u8 = 0x03;
+pub const WIN32_ACCESS_ALLOWED_COMPOUND_ACE_TYPE: u8 = 0x04;
+pub const WIN32_ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 0x05;
+pub const WIN32_ACCESS_DENIED_OBJECT_ACE_TYPE: u8 = 0x06;
+pub const WIN32_SYSTEM_AUDIT_OBJECT_ACE_TYPE: u8 = 0x07;
+pub const WIN32_SYSTEM_ALARM_OBJECT_ACE_TYPE: u8 = 0x08;
+pub const WIN32_ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 0x09;
+pub const WIN32_ACCESS_DENIED_CALLBACK_ACE_TYPE: u8 = 0x0A;
+pub const WIN32_ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 0x0B;
+pub const WIN32_ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u8 = 0x0C;
+pub const WIN32_SYSTEM_AUDIT_CALLBACK_ACE_TYPE: u8 = 0x0D;
+pub const WIN32_SYSTEM_ALARM_CALLBACK_ACE_TYPE: u8 = 0x0E;
+pub const WIN32_SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE: u8 = 0x0F;
+pub const WIN32_SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE: u8 = 0x10;
+pub const WIN32_SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+pub const WIN32_SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE: u8 = 0x12;
+pub const WIN32_SYSTEM_SCOPED_POLICY_ID_ACE_TYPE: u8 = 0x13;
+pub const WIN32_SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE: u8 = 0x14;
+pub const WIN32_SYSTEM_ACCESS_FILTER_ACE_TYPE: u8 = 0x15;
+
+/// Pure classifier returning `true` when Win32 `file_attributes` carries
+/// `FILE_ATTRIBUTE_DIRECTORY` (`0x10`).
+///
+/// On Windows, `std::fs::Metadata::file_type().is_dir()` returns `false` for directory symlinks
+/// (`FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY`), so callers removing reparse
+/// entries must inspect the raw Win32 attributes to choose `RemoveDirectoryW` vs `DeleteFileW`.
+#[inline]
+pub const fn is_windows_directory_attr(file_attributes: u32) -> bool {
+    (file_attributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) != 0
+}
+
+/// Pure classifier returning `true` when Win32 `file_attributes` carries
+/// `FILE_ATTRIBUTE_REPARSE_POINT` (`0x400`, covering NTFS directory junctions and mount points)
+/// or `is_symlink` is `true`.
+#[inline]
+pub const fn is_windows_reparse_point_attr(file_attributes: u32, is_symlink: bool) -> bool {
+    is_symlink || (file_attributes & WIN32_FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+/// Pure policy decision for volumes lacking persistent OS ACLs (`FAT32` / `exFAT`).
+pub fn resolve_non_persistent_acl_policy(
+    allow_non_persistent_acl: bool,
+) -> Result<PrivateAclDisposition, &'static str> {
+    if allow_non_persistent_acl {
+        Ok(PrivateAclDisposition::NonPersistentAclVolume)
+    } else {
+        Err("volume does not support persistent NTFS/ReFS ACLs (FAT32/exFAT)")
+    }
+}
+
+/// Classification of a Win32 DACL `ACE_HEADER.AceType` for fail-closed owner-only verification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Win32AceClassification {
+    /// Standard `ACCESS_ALLOWED_ACE_TYPE` (`0x00`): caller must inspect the access mask and SID.
+    StandardAccessAllowed,
+    /// Known deny/audit/label ACE type that does not grant unauthorized object access.
+    NonGrantingSafe,
+    /// Callback, object, callback-object, compound, or unrecognized ACE type — fail closed.
+    RejectUnsafeOrUnknownGrant { ace_type: u8 },
+}
+
+/// Pure fail-closed classifier for Win32 DACL ACE header types.
+///
+/// Only standard `ACCESS_ALLOWED_ACE_TYPE` (`0x00`) is parsed as an allow grant, and only known
+/// non-granting deny/audit/label types are skipped. Conditional/object/compound allow ACEs
+/// (`0x04`, `0x05`, `0x09`, `0x0B`) and any unknown ACE type are rejected unconditionally.
+#[inline]
+pub const fn classify_win32_ace_type(ace_type: u8) -> Win32AceClassification {
+    match ace_type {
+        WIN32_ACCESS_ALLOWED_ACE_TYPE => Win32AceClassification::StandardAccessAllowed,
+        WIN32_ACCESS_DENIED_ACE_TYPE
+        | WIN32_SYSTEM_AUDIT_ACE_TYPE
+        | WIN32_SYSTEM_ALARM_ACE_TYPE
+        | WIN32_ACCESS_DENIED_OBJECT_ACE_TYPE
+        | WIN32_SYSTEM_AUDIT_OBJECT_ACE_TYPE
+        | WIN32_SYSTEM_ALARM_OBJECT_ACE_TYPE
+        | WIN32_ACCESS_DENIED_CALLBACK_ACE_TYPE
+        | WIN32_ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE
+        | WIN32_SYSTEM_AUDIT_CALLBACK_ACE_TYPE
+        | WIN32_SYSTEM_ALARM_CALLBACK_ACE_TYPE
+        | WIN32_SYSTEM_AUDIT_CALLBACK_OBJECT_ACE_TYPE
+        | WIN32_SYSTEM_ALARM_CALLBACK_OBJECT_ACE_TYPE
+        | WIN32_SYSTEM_MANDATORY_LABEL_ACE_TYPE
+        | WIN32_SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE
+        | WIN32_SYSTEM_SCOPED_POLICY_ID_ACE_TYPE
+        | WIN32_SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE
+        | WIN32_SYSTEM_ACCESS_FILTER_ACE_TYPE => Win32AceClassification::NonGrantingSafe,
+        other => Win32AceClassification::RejectUnsafeOrUnknownGrant { ace_type: other },
+    }
+}
+
+/// Pure evaluation helper for a parsed Win32 ACE entry under owner-only DACL enforcement.
+pub fn evaluate_win32_ace_entry(
+    ace_type: u8,
+    ace_size: usize,
+    min_standard_allow_size: usize,
+    mask: u32,
+    is_allowed_principal: bool,
+    forbidden_mask: u32,
+) -> Result<(), String> {
+    match classify_win32_ace_type(ace_type) {
+        Win32AceClassification::NonGrantingSafe => Ok(()),
+        Win32AceClassification::RejectUnsafeOrUnknownGrant { ace_type } => Err(format!(
+            "unsupported or unsafe NTFS allow ACE type 0x{ace_type:02x}"
+        )),
+        Win32AceClassification::StandardAccessAllowed => {
+            if ace_size < min_standard_allow_size {
+                return Err(format!(
+                    "truncated standard NTFS allow ACE (size {ace_size} < {min_standard_allow_size})"
+                ));
+            }
+            if !is_allowed_principal && (mask & forbidden_mask) != 0 {
+                return Err(format!(
+                    "unauthorized NTFS access mask 0x{mask:08x} granted to a non-owner principal"
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::PrivateAclDisposition;
+    use super::{
+        classify_win32_ace_type, evaluate_win32_ace_entry, is_windows_directory_attr,
+        is_windows_reparse_point_attr, resolve_non_persistent_acl_policy, PrivateAclDisposition,
+        Win32AceClassification, WIN32_FILE_ATTRIBUTE_DIRECTORY, WIN32_FILE_ATTRIBUTE_REPARSE_POINT,
+    };
     use crate::errors::S3nomiError;
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
@@ -44,10 +184,13 @@ mod imp {
     pub const GENERIC_WRITE: u32 = 0x4000_0000;
     pub const GENERIC_READ: u32 = 0x8000_0000;
 
+    /// `FILE_SHARE_READ | FILE_SHARE_WRITE` (withholding `FILE_SHARE_DELETE` so NTFS refuses
+    /// concurrent delete or rename swaps while the handle remains open).
+    pub const FILE_SHARE_READ_WRITE: u32 = 0x0000_0003;
     pub const FILE_SHARE_ALL: u32 = 0x0000_0007;
     pub const OPEN_EXISTING: u32 = 3;
-    pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
-    pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    pub const FILE_ATTRIBUTE_DIRECTORY: u32 = WIN32_FILE_ATTRIBUTE_DIRECTORY;
+    pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = WIN32_FILE_ATTRIBUTE_REPARSE_POINT;
     pub const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x0000_2000;
     pub const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -98,7 +241,6 @@ mod imp {
     const CONTAINER_INHERIT_ACE: u32 = 0x2;
 
     const ACL_SIZE_INFORMATION_CLASS: i32 = 2;
-    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 
     const FORBIDDEN_NON_OWNER_ACCESS_MASK: u32 = FILE_READ_DATA
         | FILE_WRITE_DATA
@@ -393,7 +535,7 @@ mod imp {
 
         #[inline]
         pub fn is_directory(&self) -> bool {
-            (self.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+            is_windows_directory_attr(self.attributes)
         }
     }
 
@@ -496,8 +638,7 @@ mod imp {
     #[inline]
     pub fn is_windows_reparse_point_metadata(meta: &std::fs::Metadata) -> bool {
         use std::os::windows::fs::MetadataExt;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        is_windows_reparse_point_attr(meta.file_attributes(), meta.file_type().is_symlink())
     }
 
     /// Opens an existing file or directory handle safely without following reparse points
@@ -732,12 +873,17 @@ mod imp {
 
         let disposition = match query_volume_acl_disposition(handle, label) {
             Ok(PrivateAclDisposition::NonPersistentAclVolume) => {
-                if allow_non_persistent_acl {
-                    return Ok(PrivateAclDisposition::NonPersistentAclVolume);
+                match resolve_non_persistent_acl_policy(allow_non_persistent_acl) {
+                    Ok(PrivateAclDisposition::NonPersistentAclVolume) => {
+                        return Ok(PrivateAclDisposition::NonPersistentAclVolume);
+                    }
+                    Ok(PrivateAclDisposition::Enforced) => PrivateAclDisposition::Enforced,
+                    Err(reason) => {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Security error: '{label}' {reason}"
+                        )));
+                    }
                 }
-                return Err(S3nomiError::filesystem_security(format!(
-                    "Security error: volume holding '{label}' does not support persistent NTFS/ReFS ACLs (FAT32/exFAT)"
-                )));
             }
             Ok(PrivateAclDisposition::Enforced) => PrivateAclDisposition::Enforced,
             Err(e) => {
@@ -965,11 +1111,26 @@ mod imp {
                 )));
             }
             let header = unsafe { &*(raw_ace.cast::<AceHeader>()) };
-            if header.ace_type != ACCESS_ALLOWED_ACE_TYPE {
-                continue;
+            match classify_win32_ace_type(header.ace_type) {
+                Win32AceClassification::NonGrantingSafe => continue,
+                Win32AceClassification::RejectUnsafeOrUnknownGrant { ace_type } => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Security error: '{label}' contains unsupported or unsafe NTFS allow ACE type 0x{ace_type:02x} in ACE #{idx}"
+                    )));
+                }
+                Win32AceClassification::StandardAccessAllowed => {}
             }
-            if (header.ace_size as usize) < std::mem::size_of::<AccessAllowedAce>() {
-                continue;
+            let ace_struct_size = std::mem::size_of::<AccessAllowedAce>();
+            // A Win32 SID header is 8 bytes (Revision, SubAuthorityCount, 6-byte IdentifierAuthority)
+            // whereas `AccessAllowedAce::sid_start` only reserves 4 bytes, so require `+ 4` bytes
+            // before calling `IsValidSid` and verify the full `GetLengthSid` fits inside `ace_size`.
+            let min_size = ace_struct_size + 4;
+            let sid_offset = ace_struct_size - std::mem::size_of::<u32>();
+            let ace_size = header.ace_size as usize;
+            if ace_size < min_size {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Security error: '{label}' contains a truncated NTFS allow ACE #{idx}"
+                )));
             }
             let ace = unsafe { &*(raw_ace.cast::<AccessAllowedAce>()) };
             if ace.mask == 0 {
@@ -981,14 +1142,26 @@ mod imp {
                     "Security error: '{label}' contains an invalid SID in NTFS ACE #{idx}"
                 )));
             }
+            let sid_len = unsafe { GetLengthSid(ace_sid) } as usize;
+            if sid_len < 8 || sid_offset.saturating_add(sid_len) > ace_size {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Security error: '{label}' contains a truncated or out-of-bounds SID in NTFS ACE #{idx}"
+                )));
+            }
             let allowed_principal = sids_equal(ace_sid, owner_sid)
                 || sids_equal(ace_sid, current_user.as_psid())
                 || sids_equal(ace_sid, local_system.as_psid())
                 || sids_equal(ace_sid, builtin_admins.as_psid());
-            if !allowed_principal && (ace.mask & FORBIDDEN_NON_OWNER_ACCESS_MASK) != 0 {
+            if let Err(reason) = evaluate_win32_ace_entry(
+                header.ace_type,
+                header.ace_size as usize,
+                min_size,
+                ace.mask,
+                allowed_principal,
+                FORBIDDEN_NON_OWNER_ACCESS_MASK,
+            ) {
                 return Err(S3nomiError::filesystem_security(format!(
-                    "Security error: '{label}' grants unauthorized NTFS access (mask 0x{:08x}) to a non-owner principal in ACE #{idx}",
-                    ace.mask
+                    "Security error: '{label}' {reason} in ACE #{idx}"
                 )));
             }
         }
@@ -1059,3 +1232,175 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reparse_point_attribute_classifier_flags_junctions_and_symlinks() {
+        // NTFS directory junction sets FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT
+        // while Rust's is_symlink() returns false.
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+        assert!(is_windows_reparse_point_attr(
+            WIN32_FILE_ATTRIBUTE_DIRECTORY | WIN32_FILE_ATTRIBUTE_REPARSE_POINT,
+            false
+        ));
+        assert!(is_windows_reparse_point_attr(
+            WIN32_FILE_ATTRIBUTE_REPARSE_POINT,
+            false
+        ));
+        assert!(is_windows_reparse_point_attr(FILE_ATTRIBUTE_NORMAL, true));
+        assert!(!is_windows_reparse_point_attr(
+            WIN32_FILE_ATTRIBUTE_DIRECTORY,
+            false
+        ));
+        assert!(!is_windows_reparse_point_attr(FILE_ATTRIBUTE_NORMAL, false));
+    }
+
+    #[test]
+    fn windows_directory_attribute_classifier_distinguishes_dir_reparse_from_file_reparse() {
+        const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+        // Directory junctions and directory symlinks (`mklink /D`) carry 0x410.
+        assert!(is_windows_directory_attr(
+            WIN32_FILE_ATTRIBUTE_REPARSE_POINT | WIN32_FILE_ATTRIBUTE_DIRECTORY
+        ));
+        assert!(is_windows_directory_attr(0x0410));
+        assert!(is_windows_directory_attr(WIN32_FILE_ATTRIBUTE_DIRECTORY));
+
+        // File symlinks (`0x420` or `0x400`) and regular files must classify as file removal targets.
+        assert!(!is_windows_directory_attr(
+            WIN32_FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_ARCHIVE
+        ));
+        assert!(!is_windows_directory_attr(0x0420));
+        assert!(!is_windows_directory_attr(
+            WIN32_FILE_ATTRIBUTE_REPARSE_POINT
+        ));
+        assert!(!is_windows_directory_attr(FILE_ATTRIBUTE_NORMAL));
+        assert!(!is_windows_directory_attr(FILE_ATTRIBUTE_ARCHIVE));
+    }
+
+    #[test]
+    fn ace_type_classifier_rejects_callback_object_compound_and_unknown_allow_aces() {
+        assert_eq!(
+            classify_win32_ace_type(WIN32_ACCESS_ALLOWED_ACE_TYPE),
+            Win32AceClassification::StandardAccessAllowed
+        );
+        for safe_non_grant in [
+            WIN32_ACCESS_DENIED_ACE_TYPE,
+            WIN32_SYSTEM_AUDIT_ACE_TYPE,
+            WIN32_SYSTEM_ALARM_ACE_TYPE,
+            WIN32_ACCESS_DENIED_OBJECT_ACE_TYPE,
+            WIN32_SYSTEM_AUDIT_OBJECT_ACE_TYPE,
+            WIN32_SYSTEM_ALARM_OBJECT_ACE_TYPE,
+            WIN32_ACCESS_DENIED_CALLBACK_ACE_TYPE,
+            WIN32_ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE,
+            WIN32_SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+            WIN32_SYSTEM_RESOURCE_ATTRIBUTE_ACE_TYPE,
+            WIN32_SYSTEM_SCOPED_POLICY_ID_ACE_TYPE,
+            WIN32_SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE,
+            WIN32_SYSTEM_ACCESS_FILTER_ACE_TYPE,
+        ] {
+            assert_eq!(
+                classify_win32_ace_type(safe_non_grant),
+                Win32AceClassification::NonGrantingSafe,
+                "expected ACE type 0x{safe_non_grant:02x} to classify as non-granting safe"
+            );
+        }
+
+        for rejected in [
+            WIN32_ACCESS_ALLOWED_COMPOUND_ACE_TYPE,
+            WIN32_ACCESS_ALLOWED_OBJECT_ACE_TYPE,
+            WIN32_ACCESS_ALLOWED_CALLBACK_ACE_TYPE,
+            WIN32_ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE,
+            0x16,
+            0xFE,
+            0xFF,
+        ] {
+            assert_eq!(
+                classify_win32_ace_type(rejected),
+                Win32AceClassification::RejectUnsafeOrUnknownGrant { ace_type: rejected },
+                "expected ACE type 0x{rejected:02x} to fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn ace_entry_evaluator_rejects_non_owner_forbidden_grants_and_truncated_entries() {
+        const MIN_STD_ACE_SIZE: usize = 12;
+        const READ_DATA_MASK: u32 = 0x0000_0001;
+        const FORBIDDEN_MASK: u32 = 0xD00D_0007;
+
+        assert!(evaluate_win32_ace_entry(
+            WIN32_ACCESS_ALLOWED_ACE_TYPE,
+            MIN_STD_ACE_SIZE,
+            MIN_STD_ACE_SIZE,
+            FORBIDDEN_MASK,
+            true,
+            FORBIDDEN_MASK,
+        )
+        .is_ok());
+
+        assert!(evaluate_win32_ace_entry(
+            WIN32_ACCESS_ALLOWED_ACE_TYPE,
+            MIN_STD_ACE_SIZE,
+            MIN_STD_ACE_SIZE,
+            READ_DATA_MASK,
+            false,
+            FORBIDDEN_MASK,
+        )
+        .is_err());
+
+        // Non-forbidden metadata-only bit (e.g. READ_ATTRIBUTES 0x80) for non-owner is allowed.
+        assert!(evaluate_win32_ace_entry(
+            WIN32_ACCESS_ALLOWED_ACE_TYPE,
+            MIN_STD_ACE_SIZE,
+            MIN_STD_ACE_SIZE,
+            0x0000_0080,
+            false,
+            FORBIDDEN_MASK,
+        )
+        .is_ok());
+
+        // Truncated standard allow ACE fails closed.
+        assert!(evaluate_win32_ace_entry(
+            WIN32_ACCESS_ALLOWED_ACE_TYPE,
+            MIN_STD_ACE_SIZE - 1,
+            MIN_STD_ACE_SIZE,
+            READ_DATA_MASK,
+            true,
+            FORBIDDEN_MASK,
+        )
+        .is_err());
+
+        // Callback, object, and callback-object allow ACEs fail closed even for allowed principals.
+        for ace_type in [
+            WIN32_ACCESS_ALLOWED_OBJECT_ACE_TYPE,
+            WIN32_ACCESS_ALLOWED_CALLBACK_ACE_TYPE,
+            WIN32_ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE,
+            WIN32_ACCESS_ALLOWED_COMPOUND_ACE_TYPE,
+        ] {
+            assert!(evaluate_win32_ace_entry(
+                ace_type,
+                MIN_STD_ACE_SIZE + 16,
+                MIN_STD_ACE_SIZE,
+                READ_DATA_MASK,
+                false,
+                FORBIDDEN_MASK,
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn non_persistent_acl_policy_fails_closed_when_disallowed_and_warns_when_allowed() {
+        assert_eq!(
+            resolve_non_persistent_acl_policy(true),
+            Ok(PrivateAclDisposition::NonPersistentAclVolume)
+        );
+        assert!(resolve_non_persistent_acl_policy(false).is_err());
+    }
+}

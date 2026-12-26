@@ -30,7 +30,17 @@
 
     if (!s) return;
 
+    let alreadyReloaded = false;
+    try {
+      alreadyReloaded =
+        globalScope.sessionStorage.getItem(RELOAD_SESSION_KEY) === '1';
+    } catch (_) {}
+
     const reloadOnce = () => {
+      if (alreadyReloaded) {
+        return;
+      }
+      alreadyReloaded = true;
       try {
         if (globalScope.sessionStorage.getItem(RELOAD_SESSION_KEY) === '1') {
           return;
@@ -78,6 +88,14 @@
         return;
       }
       if (reqUrl.origin !== globalScope.location.origin) {
+        return;
+      }
+      if (
+        reqUrl.pathname === '/share.html' ||
+        reqUrl.pathname === '/share.js' ||
+        reqUrl.pathname.startsWith('/s/') ||
+        reqUrl.pathname.startsWith('/_s3nomi/shares/')
+      ) {
         return;
       }
       event.respondWith(

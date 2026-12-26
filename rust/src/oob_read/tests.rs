@@ -151,13 +151,15 @@ fn test_client_pool_constants_config_and_bootstrap_resolution() {
         assert_eq!(OOB_ADAPTIVE_MAX_FETCH, 4);
     }
 
-    let mainnet_cfg = build_oob_client_config(false);
+    let mainnet_cfg = build_oob_client_config(false, true);
     assert!(!mainnet_cfg.allow_loopback);
+    assert!(mainnet_cfg.ipv6);
     assert_eq!(mainnet_cfg.adaptive.max.fetch, OOB_ADAPTIVE_MAX_FETCH);
     assert!(mainnet_cfg.adaptive.min_concurrency <= OOB_ADAPTIVE_MAX_FETCH);
 
-    let devnet_cfg = build_oob_client_config(true);
+    let devnet_cfg = build_oob_client_config(true, false);
     assert!(devnet_cfg.allow_loopback);
+    assert!(!devnet_cfg.ipv6);
     assert_eq!(devnet_cfg.adaptive.max.fetch, OOB_ADAPTIVE_MAX_FETCH);
 
     assert_eq!(
@@ -197,8 +199,11 @@ fn test_client_pool_constants_config_and_bootstrap_resolution() {
     let pool = OobClientPool::new();
     assert_eq!(pool.pooled_client_count(), 0);
     assert_eq!(pool.scrub_chunk_caches(), 0);
+    assert_eq!(pool.evict_incompatible_ipv6(false), 0);
+    assert_eq!(pool.evict_incompatible_ipv6(true), 0);
     assert_eq!(pool.evict_and_retire_all(), 0);
     assert_eq!(scrub_oob_chunk_caches(), 0);
+    assert_eq!(evict_incompatible_ipv6_oob_clients(false), 0);
 }
 
 #[test]
@@ -1948,4 +1953,575 @@ fn non_default_port_excludes_unscoped_host_devnet_manifest() {
         ),
         vec![explicit]
     );
+}
+
+#[test]
+fn build_oob_client_config_sets_explicit_ipv6_flag() {
+    let dual_stack = build_oob_client_config(false, true);
+    assert!(dual_stack.ipv6);
+    assert!(!dual_stack.allow_loopback);
+
+    let ipv4_only_mainnet = build_oob_client_config(false, false);
+    assert!(!ipv4_only_mainnet.ipv6);
+    assert!(!ipv4_only_mainnet.allow_loopback);
+
+    let ipv4_only_devnet = build_oob_client_config(true, false);
+    assert!(!ipv4_only_devnet.ipv6);
+    assert!(ipv4_only_devnet.allow_loopback);
+}
+
+#[test]
+fn tunnel_interface_classifier_recognizes_vpn_devices_and_excludes_physical_nics() {
+    for iface in [
+        "tun0",
+        "tun1",
+        "wg0",
+        "wg-mullvad",
+        "tap0",
+        "ppp0",
+        "tailscale0",
+        "proton0",
+        "nordlynx",
+        "mullvad0",
+        "utun0",
+        "utun4",
+        "ipsec0",
+        "WireGuard Tunnel",
+        "Wintun Userspace Tunnel",
+        "TAP-Windows Adapter V9",
+        "OpenVPN Data Channel Offload",
+    ] {
+        assert!(
+            is_tunnel_interface_name(iface),
+            "expected tunnel interface classification for '{iface}'"
+        );
+    }
+
+    for physical in [
+        "",
+        "   ",
+        "eth0",
+        "ens33",
+        "enp0s3",
+        "eno1",
+        "en0",
+        "wlan0",
+        "wlp2s0",
+        "rmnet_data0",
+        "pdp_ip0",
+        "lo",
+        "lo0",
+        "docker0",
+        "br-abcdef",
+        "veth1234",
+        "Ethernet",
+        "Wi-Fi",
+    ] {
+        assert!(
+            !is_tunnel_interface_name(physical),
+            "unexpected tunnel interface classification for '{physical}'"
+        );
+    }
+}
+
+#[test]
+fn linux_sysfs_arphrd_type_classifies_tunnel_link_types() {
+    assert!(parse_linux_sysfs_arphrd_type("65534\n"));
+    assert!(parse_linux_sysfs_arphrd_type("512"));
+    assert!(parse_linux_sysfs_arphrd_type("65535"));
+
+    assert!(!parse_linux_sysfs_arphrd_type("1\n"));
+    assert!(!parse_linux_sysfs_arphrd_type("772"));
+    assert!(!parse_linux_sysfs_arphrd_type("519"));
+    assert!(!parse_linux_sysfs_arphrd_type("530"));
+    assert!(!parse_linux_sysfs_arphrd_type("not-a-number"));
+}
+
+#[test]
+fn windows_adapter_classifier_matches_tunnel_types_and_descriptions() {
+    assert!(is_likely_windows_tunnel_adapter(
+        "if0",
+        "Corp Adapter",
+        Some(131)
+    ));
+    assert!(is_likely_windows_tunnel_adapter("if0", "Dial-Up", Some(23)));
+    assert!(is_likely_windows_tunnel_adapter(
+        "if0",
+        "Virtual NIC",
+        Some(53)
+    ));
+    assert!(is_likely_windows_tunnel_adapter(
+        "Ethernet 2",
+        "WireGuard Tunnel",
+        Some(6)
+    ));
+    assert!(!is_likely_windows_tunnel_adapter(
+        "Ethernet",
+        "Intel(R) Ethernet Connection",
+        Some(6)
+    ));
+    assert!(!is_likely_windows_tunnel_adapter(
+        "Wi-Fi",
+        "MediaTek Wi-Fi 6",
+        Some(71)
+    ));
+}
+
+#[test]
+fn parse_env_bool_flag_accepts_truthy_tokens_and_rejects_others() {
+    for truthy in ["1", "true", "TRUE", "True", "yes", "YES", "on", " ON "] {
+        assert!(
+            parse_env_bool_flag(Some(truthy)),
+            "expected truthy parse for '{truthy}'"
+        );
+    }
+    for falsy in [
+        None,
+        Some(""),
+        Some("  "),
+        Some("0"),
+        Some("false"),
+        Some("no"),
+        Some("off"),
+        Some("2"),
+    ] {
+        assert!(
+            !parse_env_bool_flag(falsy),
+            "expected falsy parse for {falsy:?}"
+        );
+    }
+}
+
+#[test]
+fn ipv4_tunnel_with_native_global_ipv6_disables_dual_stack_socket() {
+    let asymmetric_linux = OutboundRouteProbe {
+        ipv4_egress: Some(OutboundEgress {
+            local_ip: "10.64.0.2".parse().unwrap(),
+            interface_name: Some("wg0".to_string()),
+            is_tunnel_hint: true,
+        }),
+        ipv6_egress: Some(OutboundEgress {
+            local_ip: "2001:db8::42".parse().unwrap(),
+            interface_name: Some("enp0s3".to_string()),
+            is_tunnel_hint: false,
+        }),
+    };
+    assert!(detect_ipv4_tunnel_ipv6_asymmetry(&asymmetric_linux));
+    assert!(!resolve_effective_oob_ipv6_from_policy(
+        false,
+        None,
+        &asymmetric_linux
+    ));
+
+    let asymmetric_macos = OutboundRouteProbe {
+        ipv4_egress: Some(OutboundEgress {
+            local_ip: "10.8.0.6".parse().unwrap(),
+            interface_name: Some("utun3".to_string()),
+            is_tunnel_hint: false,
+        }),
+        ipv6_egress: Some(OutboundEgress {
+            local_ip: "2606:4700::99".parse().unwrap(),
+            interface_name: Some("en0".to_string()),
+            is_tunnel_hint: false,
+        }),
+    };
+    assert!(detect_ipv4_tunnel_ipv6_asymmetry(&asymmetric_macos));
+    assert!(!resolve_effective_oob_ipv6_from_policy(
+        false,
+        None,
+        &asymmetric_macos
+    ));
+}
+
+#[test]
+fn dual_stack_tunnel_and_non_vpn_hosts_preserve_ipv6_enabled() {
+    let dual_stack_tunnel = OutboundRouteProbe {
+        ipv4_egress: Some(OutboundEgress {
+            local_ip: "10.64.0.2".parse().unwrap(),
+            interface_name: Some("wg0".to_string()),
+            is_tunnel_hint: true,
+        }),
+        ipv6_egress: Some(OutboundEgress {
+            local_ip: "2001:db8::2".parse().unwrap(),
+            interface_name: Some("wg0".to_string()),
+            is_tunnel_hint: true,
+        }),
+    };
+    assert!(!detect_ipv4_tunnel_ipv6_asymmetry(&dual_stack_tunnel));
+    assert!(resolve_effective_oob_ipv6_from_policy(
+        false,
+        None,
+        &dual_stack_tunnel
+    ));
+
+    let non_vpn_dual_stack = OutboundRouteProbe {
+        ipv4_egress: Some(OutboundEgress {
+            local_ip: "192.168.1.50".parse().unwrap(),
+            interface_name: Some("wlan0".to_string()),
+            is_tunnel_hint: false,
+        }),
+        ipv6_egress: Some(OutboundEgress {
+            local_ip: "2001:db8::50".parse().unwrap(),
+            interface_name: Some("wlan0".to_string()),
+            is_tunnel_hint: false,
+        }),
+    };
+    assert!(!detect_ipv4_tunnel_ipv6_asymmetry(&non_vpn_dual_stack));
+    assert!(resolve_effective_oob_ipv6_from_policy(
+        false,
+        None,
+        &non_vpn_dual_stack
+    ));
+}
+
+#[test]
+fn ipv4_tunnel_without_global_ipv6_route_preserves_ipv6_enabled() {
+    let no_v6 = OutboundRouteProbe {
+        ipv4_egress: Some(OutboundEgress {
+            local_ip: "10.8.0.2".parse().unwrap(),
+            interface_name: Some("tun0".to_string()),
+            is_tunnel_hint: true,
+        }),
+        ipv6_egress: None,
+    };
+    assert!(!detect_ipv4_tunnel_ipv6_asymmetry(&no_v6));
+    assert!(resolve_effective_oob_ipv6_from_policy(false, None, &no_v6));
+
+    let link_local_v6 = OutboundRouteProbe {
+        ipv4_egress: Some(OutboundEgress {
+            local_ip: "10.8.0.2".parse().unwrap(),
+            interface_name: Some("tun0".to_string()),
+            is_tunnel_hint: true,
+        }),
+        ipv6_egress: Some(OutboundEgress {
+            local_ip: "fe80::1".parse().unwrap(),
+            interface_name: Some("eth0".to_string()),
+            is_tunnel_hint: false,
+        }),
+    };
+    assert!(!detect_ipv4_tunnel_ipv6_asymmetry(&link_local_v6));
+    assert!(resolve_effective_oob_ipv6_from_policy(
+        false,
+        None,
+        &link_local_v6
+    ));
+}
+
+#[test]
+fn explicit_and_env_ipv4_only_override_symmetric_route_probe() {
+    let non_vpn = OutboundRouteProbe {
+        ipv4_egress: Some(OutboundEgress {
+            local_ip: "192.168.1.5".parse().unwrap(),
+            interface_name: Some("eth0".to_string()),
+            is_tunnel_hint: false,
+        }),
+        ipv6_egress: Some(OutboundEgress {
+            local_ip: "2001:db8::5".parse().unwrap(),
+            interface_name: Some("eth0".to_string()),
+            is_tunnel_hint: false,
+        }),
+    };
+
+    assert!(!resolve_effective_oob_ipv6_from_policy(
+        true, None, &non_vpn
+    ));
+    assert!(!resolve_effective_oob_ipv6_from_policy(
+        false,
+        Some("1"),
+        &non_vpn
+    ));
+    assert!(!resolve_effective_oob_ipv6_from_policy(
+        false,
+        Some("true"),
+        &non_vpn
+    ));
+    assert!(resolve_effective_oob_ipv6_from_policy(
+        false,
+        Some("0"),
+        &non_vpn
+    ));
+}
+
+#[test]
+fn filter_bootstrap_seeds_strips_ipv6_multiaddrs_when_ipv4_only() {
+    let v4 =
+        ant_core::network_defaults::parse_quic_seed("/ip4/198.51.100.10/udp/12000/quic").unwrap();
+    let v6 =
+        ant_core::network_defaults::parse_quic_seed("/ip6/2001:db8::10/udp/12000/quic").unwrap();
+    let v4_mapped =
+        ant_core::network_defaults::parse_quic_seed("/ip6/::ffff:198.51.100.11/udp/12000/quic")
+            .unwrap();
+
+    let kept =
+        filter_bootstrap_seeds_for_ipv6(vec![v4.clone(), v6.clone(), v4_mapped.clone()], false);
+    assert_eq!(kept, vec![v4.clone()]);
+
+    let kept_dual = filter_bootstrap_seeds_for_ipv6(vec![v4.clone(), v6.clone()], true);
+    assert_eq!(kept_dual, vec![v4, v6]);
+}
+
+#[test]
+fn custom_seed_resolution_rejects_ipv6_only_seeds_in_ipv4_only_mode() {
+    let source = OobBootstrapSource::CustomSeeds(vec![
+        "/ip6/2001:db8::1/udp/12000/quic".to_string(),
+        "/ip6/2001:db8::2/udp/12001/quic".to_string(),
+    ]);
+    let err = resolve_oob_bootstrap_peers_for_ipv6(&source, false).unwrap_err();
+    assert_eq!(err.code, S3nomiErrorCode::InvalidEndpoint);
+    assert!(err.message.contains("/ip6/"));
+}
+
+#[test]
+fn custom_seed_resolution_filters_ipv6_from_mixed_seeds_in_ipv4_only_mode() {
+    let source = OobBootstrapSource::CustomSeeds(vec![
+        "/ip6/2001:db8::1/udp/12000/quic".to_string(),
+        "/ip4/198.51.100.20/udp/12001/quic".to_string(),
+    ]);
+    let (peers, allow_loopback) = resolve_oob_bootstrap_peers_for_ipv6(&source, false).unwrap();
+    assert!(!allow_loopback);
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].to_string(), "/ip4/198.51.100.20/udp/12001/quic");
+}
+
+#[test]
+fn custom_seed_resolution_keeps_ipv6_seeds_in_dual_stack_mode() {
+    let source =
+        OobBootstrapSource::CustomSeeds(vec!["/ip6/2001:db8::1/udp/12000/quic".to_string()]);
+    let (peers, allow_loopback) = resolve_oob_bootstrap_peers_for_ipv6(&source, true).unwrap();
+    assert!(!allow_loopback);
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].to_string(), "/ip6/2001:db8::1/udp/12000/quic");
+}
+
+#[test]
+fn pool_get_or_connect_rejects_ipv6_only_custom_seeds_before_dialing() {
+    let pool = OobClientPool::new();
+    let source =
+        OobBootstrapSource::CustomSeeds(vec!["/ip6/2001:db8::99/udp/12000/quic".to_string()]);
+    let err = match block_on_oob(pool.get_or_connect_with_ipv6(&source, false)) {
+        Ok(_) => panic!("expected InvalidEndpoint for IPv6-only custom seeds"),
+        Err(err) => err,
+    };
+    assert_eq!(err.code, S3nomiErrorCode::InvalidEndpoint);
+    assert_eq!(pool.pooled_client_count(), 0);
+}
+
+#[test]
+fn pool_eviction_removes_only_entries_with_incompatible_ipv6_policy() {
+    let mut entries: HashMap<(OobBootstrapSource, bool), &'static str> = HashMap::new();
+    entries.insert((OobBootstrapSource::Mainnet, true), "mainnet-dual-stack");
+    entries.insert((OobBootstrapSource::Mainnet, false), "mainnet-v4-only");
+    entries.insert(
+        (
+            OobBootstrapSource::LocalDevnet {
+                port_hint: Some(8080),
+            },
+            true,
+        ),
+        "devnet-dual-stack",
+    );
+
+    let evicted_dual = client_pool::drain_incompatible_ipv6_entries(&mut entries, false);
+    assert_eq!(evicted_dual.len(), 2);
+    assert!(evicted_dual.contains(&"mainnet-dual-stack"));
+    assert!(evicted_dual.contains(&"devnet-dual-stack"));
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries.get(&(OobBootstrapSource::Mainnet, false)),
+        Some(&"mainnet-v4-only")
+    );
+
+    let evicted_v4 = client_pool::drain_incompatible_ipv6_entries(&mut entries, true);
+    assert_eq!(evicted_v4, vec!["mainnet-v4-only"]);
+    assert!(entries.is_empty());
+}
+
+#[test]
+fn global_ipv4_only_toggle_enforces_ipv4_only_resolution_and_rejects_ipv6_seeds() {
+    struct RestoreGlobalIpv4Only;
+    impl Drop for RestoreGlobalIpv4Only {
+        fn drop(&mut self) {
+            let _ = set_oob_ipv4_only_global(false);
+        }
+    }
+
+    assert!(!set_oob_ipv4_only_global(true));
+    let _restore = RestoreGlobalIpv4Only;
+    assert!(oob_ipv4_only_explicit_global());
+    assert!(!resolve_effective_oob_ipv6());
+
+    let source =
+        OobBootstrapSource::CustomSeeds(vec!["/ip6/2001:db8::77/udp/12000/quic".to_string()]);
+    let err = resolve_oob_bootstrap_peers(&source).unwrap_err();
+    assert_eq!(err.code, S3nomiErrorCode::InvalidEndpoint);
+}
+
+#[test]
+fn windows_mib_ifrow_layout_and_metadata_decoding_classifies_tunnel_and_physical_adapters() {
+    assert_eq!(std::mem::size_of::<client_pool::WinSockAddrIn>(), 16);
+    assert_eq!(std::mem::size_of::<client_pool::WinSockAddrIn6>(), 28);
+    assert_eq!(std::mem::size_of::<client_pool::MibIfRow>(), 860);
+
+    fn write_utf16(dst: &mut [u16; 256], s: &str) {
+        for (slot, unit) in dst.iter_mut().zip(s.encode_utf16()) {
+            *slot = unit;
+        }
+    }
+
+    fn write_descr(row: &mut client_pool::MibIfRow, s: &str) {
+        let bytes = s.as_bytes();
+        let n = bytes.len().min(row.bDescr.len());
+        row.bDescr[..n].copy_from_slice(&bytes[..n]);
+        row.dwDescrLen = n as u32;
+    }
+
+    // Synthetic WireGuard / Wintun adapter (`IF_TYPE_PROP_VIRTUAL = 53`).
+    let mut wg = client_pool::MibIfRow::zeroed();
+    wg.dwIndex = 12;
+    wg.dwType = 53;
+    write_utf16(&mut wg.wszName, r"\DEVICE\TCPIP_{WIREGUARD-GUID}");
+    write_descr(&mut wg, "WireGuard Tunnel\0trailing-ignored");
+    assert_eq!(
+        client_pool::decode_windows_mib_ifrow_metadata(&wg),
+        (Some("WireGuard Tunnel".to_string()), true)
+    );
+
+    // Synthetic `IF_TYPE_TUNNEL` (`131`) with generic name/description.
+    let mut tun = client_pool::MibIfRow::zeroed();
+    tun.dwType = 131;
+    write_descr(&mut tun, "Corp Adapter");
+    assert_eq!(
+        client_pool::decode_windows_mib_ifrow_metadata(&tun),
+        (Some("Corp Adapter".to_string()), true)
+    );
+
+    // Synthetic `IF_TYPE_PPP` (`23`) with oversized `dwDescrLen` clamped safely to 256.
+    let mut ppp = client_pool::MibIfRow::zeroed();
+    ppp.dwType = 23;
+    write_utf16(&mut ppp.wszName, "Dial-Up Link");
+    ppp.bDescr.fill(b'A');
+    ppp.dwDescrLen = u32::MAX;
+    let (ppp_name, ppp_is_tunnel) = client_pool::decode_windows_mib_ifrow_metadata(&ppp);
+    assert!(ppp_is_tunnel);
+    assert_eq!(ppp_name.as_deref().map(str::len), Some(256));
+
+    // Synthetic TAP-Windows adapter identified solely via `wszName` with `dwType = 6` (Ethernet).
+    let mut tap = client_pool::MibIfRow::zeroed();
+    tap.dwType = 6;
+    write_utf16(&mut tap.wszName, "TAP-Windows Adapter V9");
+    assert_eq!(
+        client_pool::decode_windows_mib_ifrow_metadata(&tap),
+        (Some("TAP-Windows Adapter V9".to_string()), true)
+    );
+
+    // Synthetic physical Intel Ethernet adapter (`IF_TYPE_ETHERNET_CSMACD = 6`).
+    let mut eth = client_pool::MibIfRow::zeroed();
+    eth.dwType = 6;
+    write_utf16(&mut eth.wszName, r"\DEVICE\TCPIP_{ETH-GUID}");
+    write_descr(&mut eth, "Intel(R) Ethernet Connection");
+    assert_eq!(
+        client_pool::decode_windows_mib_ifrow_metadata(&eth),
+        (Some("Intel(R) Ethernet Connection".to_string()), false)
+    );
+}
+
+#[test]
+fn post_connect_policy_revalidation_retires_dual_stack_after_concurrent_ipv4_only_flip() {
+    use client_pool::{revalidate_post_connect_ipv6_policy, PostConnectPolicyDecision};
+
+    // Concurrent explicit IPv4-only flip retires an in-flight dual-stack connect for both dynamic
+    // and explicit-ipv6 callers so it cannot survive or overwrite `(source, false)`.
+    assert_eq!(
+        revalidate_post_connect_ipv6_policy(true, true, true, false),
+        PostConnectPolicyDecision::RetireAndRetryIpv4Only
+    );
+    assert_eq!(
+        revalidate_post_connect_ipv6_policy(true, false, true, true),
+        PostConnectPolicyDecision::RetireAndRetryIpv4Only
+    );
+
+    // Concurrent route-asymmetry flip retires an in-flight dynamic dual-stack connect, while a
+    // caller that explicitly requested dual-stack keeps it if explicit IPv4-only remained false.
+    assert_eq!(
+        revalidate_post_connect_ipv6_policy(true, true, false, false),
+        PostConnectPolicyDecision::RetireAndRetryIpv4Only
+    );
+    assert_eq!(
+        revalidate_post_connect_ipv6_policy(true, false, false, false),
+        PostConnectPolicyDecision::Accept
+    );
+
+    // Dual-stack stays accepted when policy remains dual-stack, and IPv4-only is always accepted.
+    assert_eq!(
+        revalidate_post_connect_ipv6_policy(true, true, false, true),
+        PostConnectPolicyDecision::Accept
+    );
+    assert_eq!(
+        revalidate_post_connect_ipv6_policy(false, true, true, false),
+        PostConnectPolicyDecision::Accept
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn linux_sysfs_tunnel_classification_rejects_symlink_leaf_files() {
+    use std::os::unix::fs::symlink;
+
+    let dir = make_temp_test_dir("sysfs_nofollow");
+    let external_type = dir.join("external_type");
+    std::fs::write(&external_type, "65534\n").unwrap();
+    let external_tun_flags = dir.join("external_tun_flags");
+    std::fs::write(&external_tun_flags, "0x101\n").unwrap();
+
+    // Symlinked `type` pointing at ARPHRD_NONE (65534) must be rejected by O_NOFOLLOW.
+    let sym_type_dir = dir.join("iface_sym_type");
+    std::fs::create_dir(&sym_type_dir).unwrap();
+    symlink(&external_type, sym_type_dir.join("type")).unwrap();
+    assert!(!client_pool::classify_linux_sysfs_tunnel_in_dir(
+        &sym_type_dir
+    ));
+
+    // Symlinked `tun_flags` must be rejected by symlink_metadata + O_NOFOLLOW.
+    let sym_tun_dir = dir.join("iface_sym_tun");
+    std::fs::create_dir(&sym_tun_dir).unwrap();
+    symlink(&external_tun_flags, sym_tun_dir.join("tun_flags")).unwrap();
+    assert!(!client_pool::classify_linux_sysfs_tunnel_in_dir(
+        &sym_tun_dir
+    ));
+
+    // Regular `type` = 65534 and regular `tun_flags` classify as tunnel interfaces.
+    let reg_type_dir = dir.join("iface_reg_type");
+    std::fs::create_dir(&reg_type_dir).unwrap();
+    std::fs::write(reg_type_dir.join("type"), "65534\n").unwrap();
+    assert!(client_pool::classify_linux_sysfs_tunnel_in_dir(
+        &reg_type_dir
+    ));
+
+    let reg_tun_dir = dir.join("iface_reg_tun");
+    std::fs::create_dir(&reg_tun_dir).unwrap();
+    std::fs::write(reg_tun_dir.join("tun_flags"), "0x101\n").unwrap();
+    assert!(client_pool::classify_linux_sysfs_tunnel_in_dir(
+        &reg_tun_dir
+    ));
+
+    // Regular Ethernet `type` = 1 without `tun_flags` does not classify as tunnel.
+    let reg_eth_dir = dir.join("iface_reg_eth");
+    std::fs::create_dir(&reg_eth_dir).unwrap();
+    std::fs::write(reg_eth_dir.join("type"), "1\n").unwrap();
+    assert!(!client_pool::classify_linux_sysfs_tunnel_in_dir(
+        &reg_eth_dir
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn live_route_symmetry_probe_executes_without_panicking() {
+    let probe = probe_outbound_route_symmetry();
+    if let Some(v6) = probe.ipv6_egress {
+        assert!(matches!(v6.local_ip, std::net::IpAddr::V6(_)));
+    }
+    if let Some(v4) = probe.ipv4_egress {
+        assert!(matches!(v4.local_ip, std::net::IpAddr::V4(_)));
+    }
 }

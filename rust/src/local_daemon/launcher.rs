@@ -277,7 +277,7 @@ pub fn prepare_sandbox_dirs(
     };
 
     if !had_existing_db {
-        let _ = std::fs::remove_dir_all(&req.srv_dir);
+        let _ = crate::fs_security::remove_dir_all_no_follow(&req.srv_dir);
     } else {
         let _ = std::fs::remove_file(&req.pid_path);
         if reused_existing_credentials.is_none() {
@@ -310,16 +310,21 @@ pub fn provision_or_load_credentials(
     }
 
     let run_onboard = || {
-        std::process::Command::new(onboard_bin)
-            .arg("--db")
+        let mut cmd = std::process::Command::new(onboard_bin);
+        cmd.arg("--db")
             .arg(&req.db_path)
             .arg("--tenant")
             .arg(&req.tenant)
             .arg("--bucket")
             .arg(&req.bucket)
             .arg("--quota-gb")
-            .arg("20")
-            .output()
+            .arg("20");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(crate::fs_security::win32_security::WIN32_CREATE_NO_WINDOW);
+        }
+        cmd.output()
     };
 
     let mut onboard_output = run_onboard()
@@ -331,7 +336,7 @@ pub fn provision_or_load_credentials(
         // and retry onboarding against a clean Fjall database.
         onboard_output.stdout.zeroize();
         onboard_output.stderr.zeroize();
-        let _ = std::fs::remove_dir_all(&req.srv_dir);
+        let _ = crate::fs_security::remove_dir_all_no_follow(&req.srv_dir);
         ensure_secure_server_dir(&req.srv_dir)?;
         ensure_secure_server_dir(&req.spool_dir)?;
         onboard_output = run_onboard()
@@ -420,6 +425,11 @@ pub fn spawn_gateway_process(
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::fs_security::win32_security::WIN32_CREATE_NO_WINDOW);
     }
 
     let mut child = cmd

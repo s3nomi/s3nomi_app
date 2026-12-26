@@ -105,12 +105,27 @@ void main() {
     suiteLabel: 'Dual-Target Wire Contract Differential Audit (S3MockEngine)',
   );
 
-  test('S3MockEngine enforces 512B plaintext header-smuggling guard and preserves non-breaking default ctor for legacy mock callers', () async {
-    // 1. Default ctor keeps enforceZeroKnowledgeInspection == false unless explicitly enabled.
-    final legacyEngine = S3MockEngine(
-      initialPersistentBuckets: const <String>{'legacy-bkt'},
+  Uint8List makeHighEntropyBytes(int len, {int seed = 0x13572468}) {
+    final out = Uint8List(len);
+    var state = seed & 0xFFFFFFFF;
+    for (var i = 0; i < len; i++) {
+      // xorshift32 produces statistically uniform bytes that pass Shannon/chi-square/unique-byte checks.
+      state ^= (state << 13) & 0xFFFFFFFF;
+      state ^= (state >>> 17) & 0xFFFFFFFF;
+      state ^= (state << 5) & 0xFFFFFFFF;
+      out[i] = (state >>> 24) & 0xFF;
+    }
+    return out;
+  }
+
+  test('S3MockEngine enables full-stream zero-knowledge inspection by default and enforces BLAKE3 multipart ETags', () async {
+    // Default constructor has enforceZeroKnowledgeInspection == true.
+    final defaultEngine = S3MockEngine(
+      initialPersistentBuckets: const <String>{'strict-bkt'},
       verifySigV4: false,
     );
+    expect(defaultEngine.enforceZeroKnowledgeInspection, isTrue);
+
     final smuggled = Uint8List(1024);
     final asciiPrefix = utf8.encode(
       '{"secret":"plaintext header attempting 512B skip smuggling"}'.padRight(
@@ -119,44 +134,31 @@ void main() {
       ),
     );
     smuggled.setRange(0, 512, asciiPrefix);
-    for (var i = 512; i < 1024; i++) {
-      smuggled[i] = (i * 199 + 31) & 0xFF;
-    }
+    smuggled.setRange(512, 1024, makeHighEntropyBytes(512, seed: 0x24681357));
 
-    final strictEngine = S3MockEngine(
-      initialPersistentBuckets: const <String>{'strict-bkt'},
-      verifySigV4: false,
-      enforceZeroKnowledgeInspection: true,
-    );
-    final strictSrv = await S3MockHttpServer.bind(engine: strictEngine);
-    final legacySrv = await S3MockHttpServer.bind(engine: legacyEngine);
+    final strictSrv = await S3MockHttpServer.bind(engine: defaultEngine);
     final client = HttpClient();
     addTearDown(() async {
       client.close(force: true);
       await strictSrv.close();
-      await legacySrv.close();
     });
 
-    final strictReq = await client.putUrl(
-      Uri.parse(
-        'http://${strictSrv.address.address}:${strictSrv.port}/strict-bkt/smuggle.bin',
-      ),
+    final smuggleReq = await client.putUrl(
+      Uri.parse('${strictSrv.endpoint}/strict-bkt/smuggle.bin'),
     );
-    strictReq.add(smuggled);
-    final strictResp = await strictReq.close();
-    final strictBody = await utf8.decodeStream(strictResp);
-    expect(strictResp.statusCode, equals(403));
-    expect(strictBody, contains('<Code>AccessDenied</Code>'));
+    smuggleReq.add(smuggled);
+    final smuggleResp = await smuggleReq.close();
+    final smuggleBody = await utf8.decodeStream(smuggleResp);
+    expect(smuggleResp.statusCode, equals(403));
+    expect(smuggleBody, contains('<Code>AccessDenied</Code>'));
 
-    final legacyReq = await client.putUrl(
-      Uri.parse(
-        'http://${legacySrv.address.address}:${legacySrv.port}/legacy-bkt/fixture.bin',
-      ),
+    final plaintextReq = await client.putUrl(
+      Uri.parse('${strictSrv.endpoint}/strict-bkt/plaintext.bin'),
     );
-    legacyReq.add(Uint8List.fromList(List<int>.filled(64, 0x42)));
-    final legacyResp = await legacyReq.close();
-    await legacyResp.drain<void>();
-    expect(legacyResp.statusCode, equals(200));
+    plaintextReq.add(Uint8List.fromList(List<int>.filled(64, 0x42)));
+    final plaintextResp = await plaintextReq.close();
+    await plaintextResp.drain<void>();
+    expect(plaintextResp.statusCode, equals(403));
 
     // Quick S3NomiSession sanity check against the strict mock engine endpoint.
     final sess = S3NomiSession(
@@ -172,36 +174,47 @@ void main() {
     addTearDown(sess.dispose);
     expect((await sess.verifyAndConnect()).isConnected, isTrue);
 
-    // 2. Leading 256 KiB inspection cap: high-entropy 256 KiB head followed by low-entropy tail passes.
-    final overCap = Uint8List(300 * 1024);
-    for (var i = 0; i < 262144; i++) {
-      overCap[i] = ((i * 179 + (i >> 5) * 43 + 11) ^ (i >> 11)) & 0xFF;
-    }
-    final overCapReq = await client.putUrl(
-      Uri.parse(
-        'http://${strictSrv.address.address}:${strictSrv.port}/strict-bkt/over_cap.bin',
-      ),
+    // Full-stream inspection rejects high-entropy 256 KiB head followed by low-entropy tail.
+    final overCapLowTail = Uint8List(300 * 1024);
+    overCapLowTail.setRange(
+      0,
+      262144,
+      makeHighEntropyBytes(262144, seed: 0x31415926),
     );
-    overCapReq.add(overCap);
+    final overCapReq = await client.putUrl(
+      Uri.parse('${strictSrv.endpoint}/strict-bkt/over_cap_low_tail.bin'),
+    );
+    overCapReq.add(overCapLowTail);
     final overCapResp = await overCapReq.close();
     await overCapResp.drain<void>();
-    expect(overCapResp.statusCode, equals(200));
+    expect(overCapResp.statusCode, equals(403));
 
-    // 3. CopyObject decodes percent-encoded segments (after stripping ?versionId=) properly.
-    final srcPlusReq = await client.putUrl(
-      Uri.parse(
-        'http://${strictSrv.address.address}:${strictSrv.port}/strict-bkt/dir/a%2Bb%20c.bin',
-      ),
+    // Valid high-entropy 300 KiB stream succeeds and returns real 64-hex BLAKE3 ETag.
+    final validCipher = makeHighEntropyBytes(300 * 1024, seed: 0x27182818);
+    final validReq = await client.putUrl(
+      Uri.parse('${strictSrv.endpoint}/strict-bkt/valid_cipher.bin'),
     );
-    srcPlusReq.add(overCap.sublist(0, 1024));
+    validReq.add(validCipher);
+    final validResp = await validReq.close();
+    await validResp.drain<void>();
+    expect(validResp.statusCode, equals(200));
+    expect(
+      validResp.headers.value('etag'),
+      equals('"${S3MockEngine.blake3Hex(validCipher)}"'),
+    );
+
+    // CopyObject decodes percent-encoded segments (after stripping ?versionId=) properly.
+    final srcSample = validCipher.sublist(0, 1024);
+    final srcPlusReq = await client.putUrl(
+      Uri.parse('${strictSrv.endpoint}/strict-bkt/dir/a%2Bb%20c.bin'),
+    );
+    srcPlusReq.add(srcSample);
     final srcPlusResp = await srcPlusReq.close();
     await srcPlusResp.drain<void>();
     expect(srcPlusResp.statusCode, equals(200));
 
     final copyPlusReq = await client.putUrl(
-      Uri.parse(
-        'http://${strictSrv.address.address}:${strictSrv.port}/strict-bkt/dir/copied.bin',
-      ),
+      Uri.parse('${strictSrv.endpoint}/strict-bkt/dir/copied.bin'),
     );
     copyPlusReq.headers.set(
       'x-amz-copy-source',
@@ -211,11 +224,9 @@ void main() {
     await copyPlusResp.drain<void>();
     expect(copyPlusResp.statusCode, equals(200));
 
-    // 4. CompleteMultipartUpload rejects mismatched Part ETag with 400 InvalidPart.
+    // CompleteMultipartUpload rejects mismatched Part ETag with 400 InvalidPart.
     final initMpu = await client.postUrl(
-      Uri.parse(
-        'http://${strictSrv.address.address}:${strictSrv.port}/strict-bkt/mpu_bad_etag.bin?uploads=',
-      ),
+      Uri.parse('${strictSrv.endpoint}/strict-bkt/mpu_bad_etag.bin?uploads='),
     );
     final initResp = await initMpu.close();
     final initBody = await utf8.decodeStream(initResp);
@@ -224,17 +235,17 @@ void main() {
         .group(1)!;
     final upPart = await client.putUrl(
       Uri.parse(
-        'http://${strictSrv.address.address}:${strictSrv.port}/strict-bkt/mpu_bad_etag.bin?partNumber=1&uploadId=$uid',
+        '${strictSrv.endpoint}/strict-bkt/mpu_bad_etag.bin?partNumber=1&uploadId=$uid',
       ),
     );
-    upPart.add(overCap.sublist(0, 1024));
+    upPart.add(srcSample);
     final upPartResp = await upPart.close();
     await upPartResp.drain<void>();
     expect(upPartResp.statusCode, equals(200));
 
     final badComp = await client.postUrl(
       Uri.parse(
-        'http://${strictSrv.address.address}:${strictSrv.port}/strict-bkt/mpu_bad_etag.bin?uploadId=$uid',
+        '${strictSrv.endpoint}/strict-bkt/mpu_bad_etag.bin?uploadId=$uid',
       ),
     );
     badComp.write(
@@ -422,7 +433,7 @@ void main() {
       final baseTime = DateTime.fromMillisecondsSinceEpoch(baseMs, isUtc: true);
 
       // PUT replay -> 403 XML; re-signing with a distinct amz-sdk-invocation-id succeeds.
-      final putBody = utf8.encode('opaque-ciphertext-bytes');
+      final putBody = makeHighEntropyBytes(128, seed: 0x05060708);
       final putHdrs1 = buildSignedHeaders(
         method: 'PUT',
         host: host,
@@ -774,7 +785,7 @@ void main() {
         await srv.close();
       });
       final host = '${srv.address.address}:${srv.port}';
-      final payload = utf8.encode('signed-body');
+      final payload = makeHighEntropyBytes(128, seed: 0x11112222);
 
       // +901s and -901s clock skew fail with 403 RequestTimeTooSkewed on S3 routes.
       for (final offsetSecs in const <int>[901, -901]) {
@@ -1052,7 +1063,7 @@ void main() {
         await srv.close();
       });
       final host = '${srv.address.address}:${srv.port}';
-      final payload = utf8.encode('tenant-a-secret-envelope');
+      final payload = makeHighEntropyBytes(128, seed: 0x33334444);
 
       // Failed writes by Tenant A on an unowned bucket must NOT claim ownership.
       final failedIfMatch = await sendHttp(
@@ -1099,7 +1110,6 @@ void main() {
       );
       expect(failedCopy.status, equals(404));
 
-      engine.enforceZeroKnowledgeInspection = true;
       final failedZk = await sendHttp(
         client,
         endpoint: srv.endpoint,
@@ -1120,7 +1130,6 @@ void main() {
         ),
       );
       expect(failedZk.status, equals(403));
-      engine.enforceZeroKnowledgeInspection = false;
 
       // Because none of those writes committed, Tenant B can still claim `unclaimed-bkt`.
       final bClaimUnclaimed = await sendHttp(
@@ -1619,7 +1628,7 @@ void main() {
         await srv.close();
       });
       final host = '${srv.address.address}:${srv.port}';
-      final payload = utf8.encode('tenant-a-ephemeral-object');
+      final payload = makeHighEntropyBytes(128, seed: 0x55556666);
 
       // 1. Tenant A uploads an object, initiates an in-flight multipart upload, sets versioning,
       //    and adds a spooled entry on `sticky-bkt`.
@@ -1855,7 +1864,7 @@ void main() {
         await srv.close();
       });
       final host = '${srv.address.address}:${srv.port}';
-      final partBytes = utf8.encode('tenant-a-part-bytes');
+      final partBytes = makeHighEntropyBytes(128, seed: 0x77778888);
 
       // Tenant A initiates an active multipart upload on `tenant-a-mpu-bkt/doc.bin`.
       final initA = await sendHttp(
@@ -1997,7 +2006,7 @@ void main() {
         invId: 'inv-probe-del-miss',
       );
       expect(delProbeA, equals(delProbeMiss));
-      expect(delProbeA, equals(204));
+      expect(delProbeA, equals(404));
 
       // Tenant A's multipart upload remains completely intact and usable.
       expect(engine.multipartUploadMeta.containsKey(tenantAUploadId), isTrue);
@@ -2024,6 +2033,1251 @@ void main() {
         ),
       );
       expect(tenantAUploadPart.status, equals(200));
+    });
+
+    test('rejects plaintext magic and ASCII prose injected in the trailing 60 KiB remainder beyond the last full 64 KiB window on PutObject and UploadPart', () async {
+      final engine = S3MockEngine(
+        initialPersistentBuckets: const <String>{'tail-scan-bkt'},
+        verifySigV4: false,
+      );
+      final srv = await S3MockHttpServer.bind(engine: engine);
+      final client = HttpClient();
+      addTearDown(() async {
+        client.close(force: true);
+        await srv.close();
+      });
+
+      const totalLen = 65536 + 65000; // 130,536 B
+      const injectOffset = 70000;
+      final samples = <String, String>{
+        'pem':
+            '-----BEGIN RSA PRIVATE KEY-----\n'
+            'MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MhgHcTz6sE2I2yQ',
+        'pdf': '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        'prose': 'This is unencrypted English prose hidden inside the trailing remainder window after the first 64 KiB block.',
+      };
+
+      for (final entry in samples.entries) {
+        final payload = makeHighEntropyBytes(totalLen, seed: 0x51A2B3C4);
+        final rawInject = utf8.encode(entry.value);
+        final injected = Uint8List(1024);
+        for (var i = 0; i < injected.length; i++) {
+          injected[i] = rawInject[i % rawInject.length];
+        }
+        payload.setRange(
+          injectOffset,
+          injectOffset + injected.length,
+          injected,
+        );
+
+        // PutObject must reject with 403 AccessDenied.
+        final putResp = await sendHttp(
+          client,
+          endpoint: srv.endpoint,
+          method: 'PUT',
+          pathAndQuery: '/tail-scan-bkt/tail_${entry.key}.bin',
+          body: payload,
+        );
+        expect(putResp.status, equals(403), reason: 'PutObject ${entry.key}');
+        expect(
+          putResp.body,
+          contains('<Code>AccessDenied</Code>'),
+          reason: 'PutObject ${entry.key}',
+        );
+
+        // UploadPart(partNumber: 2) must reject with 403 AccessDenied.
+        final initResp = await sendHttp(
+          client,
+          endpoint: srv.endpoint,
+          method: 'POST',
+          pathAndQuery: '/tail-scan-bkt/mpu_${entry.key}.bin?uploads=',
+        );
+        expect(initResp.status, equals(200), reason: 'InitMPU ${entry.key}');
+        final uploadId = RegExp(r'<UploadId>([^<]+)</UploadId>')
+            .firstMatch(initResp.body)!
+            .group(1)!;
+        final partResp = await sendHttp(
+          client,
+          endpoint: srv.endpoint,
+          method: 'PUT',
+          pathAndQuery:
+              '/tail-scan-bkt/mpu_${entry.key}.bin?partNumber=2&uploadId=$uploadId',
+          body: payload,
+        );
+        expect(
+          partResp.status,
+          equals(403),
+          reason: 'UploadPart(2) ${entry.key}',
+        );
+        expect(
+          partResp.body,
+          contains('<Code>AccessDenied</Code>'),
+          reason: 'UploadPart(2) ${entry.key}',
+        );
+      }
+
+      // Magic signature straddling the 64 KiB boundary (65,530..65,541) is also rejected.
+      final seamPayload = makeHighEntropyBytes(totalLen, seed: 0x62B3C4D5);
+      final seamMagic = utf8.encode('-----BEGIN ');
+      seamPayload.setRange(65530, 65530 + seamMagic.length, seamMagic);
+      final seamResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'PUT',
+        pathAndQuery: '/tail-scan-bkt/seam_magic.bin',
+        body: seamPayload,
+      );
+      expect(seamResp.status, equals(403));
+      expect(seamResp.body, contains('<Code>AccessDenied</Code>'));
+    });
+
+    test('isolates statutory notices per tenant, omits tenant_id from wire JSON, enforces deactivation header on share minting, and preserves takedown reason_code on status', () async {
+      final baseMs = DateTime.utc(2026, 12, 1, 10, 0, 0).millisecondsSinceEpoch;
+      final engine = S3MockEngine(
+        initialPersistentBuckets: const <String>{'t1-bkt'},
+        verifySigV4: true,
+        sharesEligible: true,
+        adminBearerToken: 'adm-iso-2026',
+      )..mockNowMsOverride = baseMs;
+      final srv = await S3MockHttpServer.bind(engine: engine);
+      final client = HttpClient();
+      addTearDown(() async {
+        client.close(force: true);
+        await srv.close();
+      });
+      final host = '${srv.address.address}:${srv.port}';
+      final baseTime = DateTime.fromMillisecondsSinceEpoch(baseMs, isUtc: true);
+
+      // Tenant A (ak1) mints a share.
+      final idTok = Uint8List.fromList(List<int>.generate(24, (i) => i + 101));
+      final revTok = Uint8List.fromList(List<int>.generate(32, (i) => i + 131));
+      final shareId = S3MockEngine.deriveShareIdFromToken(idTok);
+      final capsule = Uint8List(64)
+        ..[0] = 0x53
+        ..[1] = 0x33
+        ..[2] = 0x53
+        ..[3] = 0x01;
+      for (var i = 4; i < capsule.length; i++) {
+        capsule[i] = (i * 23) & 0xFF;
+      }
+      final createBody = utf8.encode(
+        jsonEncode(<String, Object?>{
+          'capsule_id_token_b64': base64Url.encode(idTok).replaceAll('=', ''),
+          'revoke_verifier_b64': S3MockEngine.deriveShareRevokeVerifierB64(
+            revTok,
+          ),
+          'capsule_b64': base64Url.encode(capsule).replaceAll('=', ''),
+          'ttl_secs': 600,
+        }),
+      );
+      final createResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares',
+        body: createBody,
+        headers: buildSignedHeaders(
+          method: 'POST',
+          host: host,
+          rawPath: '/_s3nomi/shares',
+          body: createBody,
+          accessKey: 'ak1',
+          secretKey: 'sk1',
+          timestampUtc: baseTime,
+        ),
+      );
+      expect(createResp.status, equals(201));
+
+      // Admin takes down Tenant A's share with reason 'malware'.
+      final tdResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/admin/shares/$shareId/takedown',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'reason': 'malware',
+            'notice_ref': 'MAL-2026-009',
+            'tenant_id': 'tenant-1',
+            'strike_threshold': 3,
+          }),
+        ),
+        headers: const <String, String>{
+          'authorization': 'Bearer adm-iso-2026',
+          'content-type': 'application/json',
+        },
+      );
+      expect(tdResp.status, equals(200));
+
+      // POST /_s3nomi/shares/status returns stored reason_code ('malware'), not hardcoded 'dmca'.
+      final statusResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares/status',
+        body: utf8.encode(
+          jsonEncode(<String, Object?>{
+            'probes': <Map<String, Object?>>[
+              <String, Object?>{
+                'share_id': shareId,
+                'revoke_token_b64': base64Url
+                    .encode(revTok)
+                    .replaceAll('=', ''),
+              },
+            ],
+          }),
+        ),
+        headers: const <String, String>{'content-type': 'application/json'},
+      );
+      expect(statusResp.status, equals(200));
+      final statusBody = jsonDecode(statusResp.body) as Map<String, dynamic>;
+      final statusItem =
+          (statusBody['results'] as List<dynamic>).single
+              as Map<String, dynamic>;
+      expect(statusItem['status'], equals('admin_disabled'));
+      expect(statusItem['reason_code'], equals('malware'));
+
+      // Tenant A sees the notice without 'tenant_id' or '_owner_tenant' on the wire.
+      final aNoticesResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'GET',
+        pathAndQuery: '/_s3nomi/notices',
+        headers: buildSignedHeaders(
+          method: 'GET',
+          host: host,
+          rawPath: '/_s3nomi/notices',
+          body: const <int>[],
+          accessKey: 'ak1',
+          secretKey: 'sk1',
+          timestampUtc: baseTime,
+        ),
+      );
+      expect(aNoticesResp.status, equals(200));
+      expect(aNoticesResp.headers['x-s3nomi-pending-notices'], equals('1'));
+      final aNoticesBody =
+          jsonDecode(aNoticesResp.body) as Map<String, dynamic>;
+      expect(aNoticesBody['pending_notices'], equals(1));
+      final aNotice =
+          (aNoticesBody['notices'] as List<dynamic>).single
+              as Map<String, dynamic>;
+      expect(aNotice.containsKey('tenant_id'), isFalse);
+      expect(aNotice.containsKey('_owner_tenant'), isFalse);
+      final noticeId = aNotice['notice_id'] as String;
+
+      // Tenant B (ak2) sees 0 notices, no pending header, and gets 404 attempting to ack Tenant A's notice.
+      final bNoticesResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'GET',
+        pathAndQuery: '/_s3nomi/notices',
+        headers: buildSignedHeaders(
+          method: 'GET',
+          host: host,
+          rawPath: '/_s3nomi/notices',
+          body: const <int>[],
+          accessKey: 'ak2',
+          secretKey: 'sk2',
+          timestampUtc: baseTime,
+        ),
+      );
+      expect(bNoticesResp.status, equals(200));
+      expect(
+        bNoticesResp.headers.containsKey('x-s3nomi-pending-notices'),
+        isFalse,
+      );
+      final bNoticesBody =
+          jsonDecode(bNoticesResp.body) as Map<String, dynamic>;
+      expect(bNoticesBody['pending_notices'], equals(0));
+      expect(bNoticesBody['notices'], isEmpty);
+
+      final bAckResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/notices/$noticeId/ack',
+        headers: buildSignedHeaders(
+          method: 'POST',
+          host: host,
+          rawPath: '/_s3nomi/notices/$noticeId/ack',
+          body: const <int>[],
+          accessKey: 'ak2',
+          secretKey: 'sk2',
+          timestampUtc: baseTime,
+        ),
+      );
+      expect(bAckResp.status, equals(404));
+      final bAckBody = jsonDecode(bAckResp.body) as Map<String, dynamic>;
+      expect(bAckBody['error'], isA<String>());
+
+      // Tenant A can still ack its own notice.
+      final aAckResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/notices/$noticeId/ack',
+        headers: buildSignedHeaders(
+          method: 'POST',
+          host: host,
+          rawPath: '/_s3nomi/notices/$noticeId/ack',
+          body: const <int>[],
+          accessKey: 'ak1',
+          secretKey: 'sk1',
+          timestampUtc: baseTime,
+        ),
+      );
+      expect(aAckResp.status, equals(200));
+
+      // Deactivation via tenantDeactivationReasons blocks POST /_s3nomi/shares with header.
+      engine.tenantDeactivationReasons['tenant-2'] = 'payment_revoked';
+      final bMintBody = utf8.encode(validShareJson(77));
+      final bMintResp = await sendHttp(
+        client,
+        endpoint: srv.endpoint,
+        method: 'POST',
+        pathAndQuery: '/_s3nomi/shares',
+        body: bMintBody,
+        headers: buildSignedHeaders(
+          method: 'POST',
+          host: host,
+          rawPath: '/_s3nomi/shares',
+          body: bMintBody,
+          accessKey: 'ak2',
+          secretKey: 'sk2',
+          timestampUtc: baseTime,
+        ),
+      );
+      expect(bMintResp.status, equals(403));
+      expect(
+        bMintResp.headers['x-s3nomi-deactivation-reason'],
+        equals('payment_revoked'),
+      );
+    });
+  });
+
+  group('Default-on zero-knowledge inspection, BLAKE3 multipart rules, and control-plane wire parity', () {
+    test('rejects hollow-interior 2 MiB payloads, low-entropy 64 KiB tails on PutObject and UploadPart(partNumber: 2), and SSE headers', () async {
+      final engine = S3MockEngine(
+        initialPersistentBuckets: const <String>{'zk-parity-bkt'},
+        verifySigV4: false,
+      );
+      final srv = await S3MockHttpServer.bind(engine: engine);
+      final client = HttpClient();
+      addTearDown(() async {
+        client.close(force: true);
+        await srv.close();
+      });
+
+      // 1. Hollow-interior 2 MiB payload (high-entropy head & tail, plaintext 64 KiB interior) -> 403.
+      final hollow = makeHighEntropyBytes(2 * 1024 * 1024, seed: 0x0A0B0C0D);
+      hollow.fillRange(512 * 1024, 576 * 1024, 0x41);
+      final hollowReq = await client.putUrl(
+        Uri.parse('${srv.endpoint}/zk-parity-bkt/hollow.bin'),
+      );
+      hollowReq.add(hollow);
+      final hollowResp = await hollowReq.close();
+      await hollowResp.drain<void>();
+      expect(hollowResp.statusCode, equals(403));
+
+      // 2. Low-entropy 64 KiB tail on PutObject -> 403.
+      final lowTail = makeHighEntropyBytes(512 * 1024, seed: 0x1A2B3C4D);
+      lowTail.fillRange(lowTail.length - 65536, lowTail.length, 0x00);
+      final lowTailReq = await client.putUrl(
+        Uri.parse('${srv.endpoint}/zk-parity-bkt/low_tail.bin'),
+      );
+      lowTailReq.add(lowTail);
+      final lowTailResp = await lowTailReq.close();
+      await lowTailResp.drain<void>();
+      expect(lowTailResp.statusCode, equals(403));
+
+      // 3. Low-entropy 64 KiB tail on UploadPart(partNumber: 2) -> 403.
+      final initReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/zk-parity-bkt/mpu_tail.bin?uploads='),
+      );
+      final initResp = await initReq.close();
+      final initXml = await utf8.decodeStream(initResp);
+      final uid = RegExp(r'<UploadId>([^<]+)</UploadId>')
+          .firstMatch(initXml)!
+          .group(1)!;
+      final part2Req = await client.putUrl(
+        Uri.parse(
+          '${srv.endpoint}/zk-parity-bkt/mpu_tail.bin?partNumber=2&uploadId=$uid',
+        ),
+      );
+      part2Req.add(lowTail);
+      final part2Resp = await part2Req.close();
+      await part2Resp.drain<void>();
+      expect(part2Resp.statusCode, equals(403));
+
+      // 4. SSE headers rejected with 400 InvalidArgument.
+      final goodBytes = makeHighEntropyBytes(256, seed: 0x99887766);
+      final sseReq = await client.putUrl(
+        Uri.parse('${srv.endpoint}/zk-parity-bkt/sse.bin'),
+      );
+      sseReq.headers.set('x-amz-server-side-encryption', 'AES256');
+      sseReq.add(goodBytes);
+      final sseResp = await sseReq.close();
+      final sseBody = await utf8.decodeStream(sseResp);
+      expect(sseResp.statusCode, equals(400));
+      expect(sseBody, contains('<Code>InvalidArgument</Code>'));
+    });
+
+    test('enforces 5 MiB EntityTooSmall, part-number bounds, InvalidPartOrder, ListParts, NoSuchUpload, metadata scoping, BLAKE3 multipart ETags, and canonical DataMap JSON', () async {
+      final engine = S3MockEngine(
+        initialPersistentBuckets: const <String>{'mpu-parity-bkt'},
+        verifySigV4: false,
+      );
+      final srv = await S3MockHttpServer.bind(engine: engine);
+      final client = HttpClient();
+      addTearDown(() async {
+        client.close(force: true);
+        await srv.close();
+      });
+
+      // Initiate multipart upload with custom metadata.
+      final initReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/mpu-parity-bkt/archive.bin?uploads='),
+      );
+      initReq.headers.set('x-amz-meta-origin', 'init-only');
+      initReq.headers.set('x-s3nomi-sync', 'true');
+      final initResp = await initReq.close();
+      final initXml = await utf8.decodeStream(initResp);
+      expect(initResp.statusCode, equals(200));
+      final uid = RegExp(r'<UploadId>([^<]+)</UploadId>')
+          .firstMatch(initXml)!
+          .group(1)!;
+
+      // Out-of-bounds partNumber rejected with 400 InvalidArgument.
+      final badPnReq = await client.putUrl(
+        Uri.parse(
+          '${srv.endpoint}/mpu-parity-bkt/archive.bin?partNumber=10001&uploadId=$uid',
+        ),
+      );
+      badPnReq.add(makeHighEntropyBytes(128, seed: 0x01));
+      final badPnResp = await badPnReq.close();
+      await badPnResp.drain<void>();
+      expect(badPnResp.statusCode, equals(400));
+
+      // Upload small Part 1 (1 KiB) + Part 2 (1 KiB) ignoring UploadPart custom metadata.
+      final smallPart1 = makeHighEntropyBytes(1024, seed: 0x10101010);
+      final smallPart2 = makeHighEntropyBytes(1024, seed: 0x20202020);
+      final up1SmallReq = await client.putUrl(
+        Uri.parse(
+          '${srv.endpoint}/mpu-parity-bkt/archive.bin?partNumber=1&uploadId=$uid',
+        ),
+      );
+      up1SmallReq.headers.set('x-amz-meta-ignored', 'from-part');
+      up1SmallReq.add(smallPart1);
+      final up1SmallResp = await up1SmallReq.close();
+      await up1SmallResp.drain<void>();
+      expect(up1SmallResp.statusCode, equals(200));
+      final p1SmallEtag = up1SmallResp.headers.value('etag')!;
+      expect(p1SmallEtag, equals('"${S3MockEngine.blake3Hex(smallPart1)}"'));
+
+      final up2SmallReq = await client.putUrl(
+        Uri.parse(
+          '${srv.endpoint}/mpu-parity-bkt/archive.bin?partNumber=2&uploadId=$uid',
+        ),
+      );
+      up2SmallReq.add(smallPart2);
+      final up2SmallResp = await up2SmallReq.close();
+      await up2SmallResp.drain<void>();
+      expect(up2SmallResp.statusCode, equals(200));
+      final p2SmallEtag = up2SmallResp.headers.value('etag')!;
+
+      // InvalidPartOrder when completing [2, 1].
+      final badOrderReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/mpu-parity-bkt/archive.bin?uploadId=$uid'),
+      );
+      badOrderReq.write(
+        '<CompleteMultipartUpload>'
+        '<Part><PartNumber>2</PartNumber><ETag>$p2SmallEtag</ETag></Part>'
+        '<Part><PartNumber>1</PartNumber><ETag>$p1SmallEtag</ETag></Part>'
+        '</CompleteMultipartUpload>',
+      );
+      final badOrderResp = await badOrderReq.close();
+      final badOrderBody = await utf8.decodeStream(badOrderResp);
+      expect(badOrderResp.statusCode, equals(400));
+      expect(badOrderBody, contains('<Code>InvalidPartOrder</Code>'));
+
+      // Non-final part < 5 MiB rejected with 400 EntityTooSmall.
+      final tooSmallReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/mpu-parity-bkt/archive.bin?uploadId=$uid'),
+      );
+      tooSmallReq.write(
+        '<CompleteMultipartUpload>'
+        '<Part><PartNumber>1</PartNumber><ETag>$p1SmallEtag</ETag></Part>'
+        '<Part><PartNumber>2</PartNumber><ETag>$p2SmallEtag</ETag></Part>'
+        '</CompleteMultipartUpload>',
+      );
+      final tooSmallResp = await tooSmallReq.close();
+      final tooSmallBody = await utf8.decodeStream(tooSmallResp);
+      expect(tooSmallResp.statusCode, equals(400));
+      expect(tooSmallBody, contains('<Code>EntityTooSmall</Code>'));
+
+      // Replace Part 1 with >= 5 MiB high-entropy payload and complete.
+      final bigPart1 = makeHighEntropyBytes(5 * 1024 * 1024, seed: 0x30303030);
+      final up1BigReq = await client.putUrl(
+        Uri.parse(
+          '${srv.endpoint}/mpu-parity-bkt/archive.bin?partNumber=1&uploadId=$uid',
+        ),
+      );
+      up1BigReq.add(bigPart1);
+      final up1BigResp = await up1BigReq.close();
+      await up1BigResp.drain<void>();
+      expect(up1BigResp.statusCode, equals(200));
+      final p1BigHex = S3MockEngine.blake3Hex(bigPart1);
+      expect(up1BigResp.headers.value('etag'), equals('"$p1BigHex"'));
+
+      // ListParts pagination returns real BLAKE3 ETags.
+      final listP1Req = await client.getUrl(
+        Uri.parse(
+          '${srv.endpoint}/mpu-parity-bkt/archive.bin?uploadId=$uid&max-parts=1',
+        ),
+      );
+      final listP1Resp = await listP1Req.close();
+      final listP1Xml = await utf8.decodeStream(listP1Resp);
+      expect(listP1Resp.statusCode, equals(200));
+      expect(listP1Xml, contains('<IsTruncated>true</IsTruncated>'));
+      expect(
+        listP1Xml,
+        contains('<NextPartNumberMarker>1</NextPartNumberMarker>'),
+      );
+      expect(listP1Xml, contains('<ETag>"$p1BigHex"</ETag>'));
+
+      // CompleteMultipartUpload ignores x-amz-meta-* on Complete request.
+      final compReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/mpu-parity-bkt/archive.bin?uploadId=$uid'),
+      );
+      compReq.headers.set('x-s3nomi-sync', 'true');
+      compReq.headers.set('x-amz-meta-complete-ignored', 'nope');
+      compReq.write(
+        '<CompleteMultipartUpload>'
+        '<Part><PartNumber>1</PartNumber><ETag>"$p1BigHex"</ETag></Part>'
+        '<Part><PartNumber>2</PartNumber><ETag>$p2SmallEtag</ETag></Part>'
+        '</CompleteMultipartUpload>',
+      );
+      final compResp = await compReq.close();
+      final compXml = await utf8.decodeStream(compResp);
+      expect(compResp.statusCode, equals(200));
+
+      final p2Hex = S3MockEngine.blake3Hex(smallPart2);
+      final concatRaw = BytesBuilder(copy: false);
+      for (final h in <String>[p1BigHex, p2Hex]) {
+        for (var i = 0; i < 64; i += 2) {
+          concatRaw.addByte(int.parse(h.substring(i, i + 2), radix: 16));
+        }
+      }
+      final expectedMpuEtag =
+          '"${S3MockEngine.blake3Hex(concatRaw.takeBytes())}-2"';
+      expect(compResp.headers.value('etag'), equals(expectedMpuEtag));
+      expect(compXml, contains('<ETag>$expectedMpuEtag</ETag>'));
+
+      // Canonical self_encryption::DataMap JSON with >= 3 chunks matching total size.
+      final dmHeader = compResp.headers.value('x-amz-meta-datamap')!;
+      expect(dmHeader, startsWith('autonomi://{'));
+      final dm = jsonDecode(
+        dmHeader.substring('autonomi://'.length),
+      ) as Map<String, dynamic>;
+      final chunks = dm['chunk_identifiers'] as List<dynamic>;
+      expect(chunks.length, greaterThanOrEqualTo(3));
+      expect(dm['child'], isNull);
+      final totalSrcSize = chunks.fold<int>(
+        0,
+        (sum, c) => sum + ((c as Map<String, dynamic>)['src_size'] as int),
+      );
+      expect(totalSrcSize, equals(bigPart1.length + smallPart2.length));
+
+      // HEAD exposes only CreateMultipartUpload custom metadata.
+      final headReq = await client.openUrl(
+        'HEAD',
+        Uri.parse('${srv.endpoint}/mpu-parity-bkt/archive.bin'),
+      );
+      final headResp = await headReq.close();
+      await headResp.drain<void>();
+      expect(headResp.headers.value('x-amz-meta-origin'), equals('init-only'));
+      expect(headResp.headers.value('x-amz-meta-ignored'), isNull);
+      expect(headResp.headers.value('x-amz-meta-complete-ignored'), isNull);
+
+      // Completed uploadId returns 404 NoSuchUpload on subsequent GET/PUT/DELETE.
+      final afterListReq = await client.getUrl(
+        Uri.parse('${srv.endpoint}/mpu-parity-bkt/archive.bin?uploadId=$uid'),
+      );
+      final afterListResp = await afterListReq.close();
+      final afterListBody = await utf8.decodeStream(afterListResp);
+      expect(afterListResp.statusCode, equals(404));
+      expect(afterListBody, contains('<Code>NoSuchUpload</Code>'));
+    });
+
+    test('enforces coarsened shares, security headers, 5-route eligibility, cumulative 64 MiB rescue 429, deactivation modes, and loopback admin routes', () async {
+      final fixedNowMs = DateTime.utc(
+        2026,
+        12,
+        1,
+        14,
+        23,
+        17,
+        456,
+      ).millisecondsSinceEpoch;
+      final engine = S3MockEngine(
+        initialPersistentBuckets: const <String>{'ctrl-bkt'},
+        verifySigV4: false,
+        sharesEligible: true,
+        adminBearerToken: 'adm-secret-2026',
+      )..mockNowMsOverride = fixedNowMs;
+      final srv = await S3MockHttpServer.bind(engine: engine);
+      final client = HttpClient();
+      addTearDown(() async {
+        client.close(force: true);
+        await srv.close();
+      });
+
+      // 1. Exact 5-route x-s3nomi-shares-eligible: true scoping on active 2xx responses only.
+      final cipherObj = makeHighEntropyBytes(256, seed: 0x44556677);
+      final putReq = await client.putUrl(
+        Uri.parse('${srv.endpoint}/ctrl-bkt/obj.bin'),
+      );
+      putReq.add(cipherObj);
+      final putResp = await putReq.close();
+      await putResp.drain<void>();
+      expect(putResp.statusCode, equals(200));
+      expect(putResp.headers.value('x-s3nomi-shares-eligible'), isNull);
+
+      final eligibleRoutes = <(String, String)>[
+        ('GET', '/'),
+        ('GET', '/ctrl-bkt?list-type=2'),
+        ('HEAD', '/ctrl-bkt'),
+        ('HEAD', '/ctrl-bkt/obj.bin'),
+        ('GET', '/_s3nomi/manifest/ctrl-bkt'),
+        ('HEAD', '/_s3nomi/manifest/ctrl-bkt'),
+      ];
+      for (final (method, path) in eligibleRoutes) {
+        final req = await client.openUrl(
+          method,
+          Uri.parse('${srv.endpoint}$path'),
+        );
+        final resp = await req.close();
+        final body = await resp.fold<List<int>>(
+          <int>[],
+          (acc, chunk) => acc..addAll(chunk),
+        );
+        expect(resp.statusCode, equals(200), reason: '$method $path');
+        expect(
+          resp.headers.value('x-s3nomi-shares-eligible'),
+          equals('true'),
+          reason: '$method $path must emit x-s3nomi-shares-eligible',
+        );
+        if (method == 'HEAD') {
+          expect(body, isEmpty, reason: '$method $path must return empty body');
+        }
+      }
+
+      final ineligibleRoutes = <(String, String, int)>[
+        ('GET', '/ctrl-bkt?location=', 200),
+        ('GET', '/ctrl-bkt?uploads=', 200),
+        ('GET', '/ctrl-bkt?versioning=', 200),
+        ('GET', '/ctrl-bkt/obj.bin', 200),
+        ('HEAD', '/missing-bkt', 404),
+        ('GET', '/missing-bkt?list-type=2', 404),
+        ('HEAD', '/ctrl-bkt/missing.bin', 404),
+        ('GET', '/_s3nomi/manifest/missing-bkt', 404),
+        ('HEAD', '/_s3nomi/manifest/missing-bkt', 404),
+      ];
+      for (final (method, path, expectedStatus) in ineligibleRoutes) {
+        final req = await client.openUrl(
+          method,
+          Uri.parse('${srv.endpoint}$path'),
+        );
+        final resp = await req.close();
+        await resp.drain<void>();
+        expect(
+          resp.statusCode,
+          equals(expectedStatus),
+          reason: '$method $path',
+        );
+        expect(
+          resp.headers.value('x-s3nomi-shares-eligible'),
+          isNull,
+          reason: '$method $path must omit x-s3nomi-shares-eligible',
+        );
+      }
+
+      // Lapsed natural expiry suppresses x-s3nomi-shares-eligible even on 200 manifest rescue and 403 S3 routes.
+      engine.setLapsedNaturalExpiryMode(true);
+      for (final (method, path, expectedStatus) in <(String, String, int)>[
+        ('GET', '/', 403),
+        ('GET', '/ctrl-bkt?list-type=2', 403),
+        ('HEAD', '/ctrl-bkt', 403),
+        ('GET', '/_s3nomi/manifest/ctrl-bkt', 200),
+        ('HEAD', '/_s3nomi/manifest/ctrl-bkt', 200),
+      ]) {
+        final req = await client.openUrl(
+          method,
+          Uri.parse('${srv.endpoint}$path'),
+        );
+        final resp = await req.close();
+        await resp.drain<void>();
+        expect(
+          resp.statusCode,
+          equals(expectedStatus),
+          reason: 'lapsed $method $path',
+        );
+        expect(
+          resp.headers.value('x-s3nomi-shares-eligible'),
+          isNull,
+          reason: 'lapsed $method $path must omit x-s3nomi-shares-eligible',
+        );
+      }
+      engine.setLapsedNaturalExpiryMode(false);
+
+      // 2. Coarsened /_s3nomi/shares with default 2592000s TTL, omitted created_at_ms, security headers, and capsule zero-wipe.
+      final idTok = Uint8List.fromList(List<int>.generate(24, (i) => i + 10));
+      final revTok = Uint8List.fromList(List<int>.generate(32, (i) => i + 40));
+      final capsule = Uint8List.fromList(<int>[
+        0x53,
+        0x33,
+        0x53,
+        0x01,
+        ...List<int>.filled(60, 0xAB),
+      ]);
+      final expectedShareId = S3MockEngine.deriveShareIdFromToken(idTok);
+      final createReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/shares'),
+      );
+      createReq.headers.contentType = ContentType.json;
+      createReq.write(
+        jsonEncode(<String, Object?>{
+          'capsule_id_token_b64': base64Url.encode(idTok).replaceAll('=', ''),
+          'revoke_verifier_b64': S3MockEngine.deriveShareRevokeVerifierB64(
+            revTok,
+          ),
+          'capsule_b64': base64Url.encode(capsule).replaceAll('=', ''),
+          'max_opens': 1,
+        }),
+      );
+      final createResp = await createReq.close();
+      final createBody = jsonDecode(
+        await utf8.decodeStream(createResp),
+      ) as Map<String, dynamic>;
+      expect(createResp.statusCode, equals(201));
+      expect(
+        createResp.headers.value('x-content-type-options'),
+        equals('nosniff'),
+      );
+      expect(createResp.headers.value('cache-control'), equals('no-store'));
+      expect(createBody.containsKey('created_at_ms'), isFalse);
+      expect(
+        createBody['expires_at_ms'],
+        equals(S3MockEngine.coarsenExpiryMs(fixedNowMs, 2592000)),
+      );
+      expect((createBody['expires_at_ms'] as int) % 3600000, equals(0));
+
+      // Duplicate share ID collision returns 409 JSON with 'error' field.
+      final dupReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/shares'),
+      );
+      dupReq.headers.contentType = ContentType.json;
+      dupReq.write(
+        jsonEncode(<String, Object?>{
+          'capsule_id_token_b64': base64Url.encode(idTok).replaceAll('=', ''),
+          'revoke_verifier_b64': S3MockEngine.deriveShareRevokeVerifierB64(
+            revTok,
+          ),
+          'capsule_b64': base64Url.encode(capsule).replaceAll('=', ''),
+          'max_opens': 1,
+        }),
+      );
+      final dupResp = await dupReq.close();
+      final dupBody =
+          jsonDecode(await utf8.decodeStream(dupResp)) as Map<String, dynamic>;
+      expect(dupResp.statusCode, equals(409));
+      expect(dupBody['error'], equals('Share ID collision'));
+      expect(dupBody['code'], equals('ShareAlreadyExists'));
+
+      // Invalid share_id rejected with 400 JSON envelope + security headers.
+      final badIdReq = await client.getUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/shares/sh_invalid'),
+      );
+      final badIdResp = await badIdReq.close();
+      final badIdBody = jsonDecode(
+        await utf8.decodeStream(badIdResp),
+      ) as Map<String, dynamic>;
+      expect(badIdResp.statusCode, equals(400));
+      expect(badIdBody['error'], isA<String>());
+      expect(
+        badIdResp.headers.value('x-content-type-options'),
+        equals('nosniff'),
+      );
+
+      // Final open returns 200 and zero-wipes stored capsule bytes in RAM.
+      final openReq = await client.getUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/shares/$expectedShareId'),
+      );
+      final openResp = await openReq.close();
+      await openResp.drain<void>();
+      expect(openResp.statusCode, equals(200));
+      expect(
+        engine.shares[expectedShareId]!.sealedBytes.every((b) => b == 0),
+        isTrue,
+      );
+
+      // 3. Loopback Bearer admin routes: takedown records notice & returns 451 on HEAD/GET.
+      final idTok2 = Uint8List.fromList(List<int>.generate(24, (i) => i + 80));
+      final shareId2 = S3MockEngine.deriveShareIdFromToken(idTok2);
+      final c2Req = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/shares'),
+      );
+      c2Req.headers.contentType = ContentType.json;
+      c2Req.write(
+        jsonEncode(<String, Object?>{
+          'capsule_id_token_b64': base64Url.encode(idTok2).replaceAll('=', ''),
+          'revoke_verifier_b64': S3MockEngine.deriveShareRevokeVerifierB64(
+            revTok,
+          ),
+          'capsule_b64': base64Url.encode(capsule).replaceAll('=', ''),
+          'ttl_secs': 300,
+        }),
+      );
+      final c2Resp = await c2Req.close();
+      final c2Body =
+          jsonDecode(await utf8.decodeStream(c2Resp)) as Map<String, dynamic>;
+      expect(c2Resp.statusCode, equals(201));
+      expect((c2Body['expires_at_ms'] as int) % 60000, equals(0));
+
+      final unauthAdminReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/shares/$shareId2/takedown'),
+      );
+      unauthAdminReq.write('{}');
+      final unauthAdminResp = await unauthAdminReq.close();
+      await unauthAdminResp.drain<void>();
+      expect(unauthAdminResp.statusCode, equals(401));
+
+      // Metrics bearer token must never authorize admin routes when adminBearerToken is unset.
+      engine.adminBearerToken = null;
+      engine.activeMetricsToken = 'metrics-only-secret';
+      final metricsFallbackReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/shares/$shareId2/takedown'),
+      );
+      metricsFallbackReq.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer metrics-only-secret',
+      );
+      metricsFallbackReq.write('{}');
+      final metricsFallbackResp = await metricsFallbackReq.close();
+      await metricsFallbackResp.drain<void>();
+      expect(metricsFallbackResp.statusCode, equals(401));
+
+      // reset() restores the constructor-supplied adminBearerToken.
+      engine.reset();
+      expect(engine.adminBearerToken, equals('adm-secret-2026'));
+      engine.mockNowMsOverride = fixedNowMs;
+      engine.sharesEligible = true;
+      final reCreateReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/shares'),
+      );
+      reCreateReq.headers.contentType = ContentType.json;
+      reCreateReq.write(
+        jsonEncode(<String, Object?>{
+          'capsule_id_token_b64': base64Url.encode(idTok2).replaceAll('=', ''),
+          'revoke_verifier_b64': S3MockEngine.deriveShareRevokeVerifierB64(
+            revTok,
+          ),
+          'capsule_b64': base64Url.encode(capsule).replaceAll('=', ''),
+          'ttl_secs': 300,
+        }),
+      );
+      final reCreateResp = await reCreateReq.close();
+      await reCreateResp.drain<void>();
+      expect(reCreateResp.statusCode, equals(201));
+
+      // Invalid takedown payloads return 400 JSON with 'error'.
+      for (final badPayload in <Map<String, Object?>>[
+        <String, Object?>{'notice_ref': 'DMCA-1'},
+        <String, Object?>{'reason': 'dmca_512c', 'notice_ref': 'DMCA-1'},
+        <String, Object?>{'reason': 'dmca'},
+        <String, Object?>{'reason': 'dmca', 'notice_ref': '   '},
+        <String, Object?>{'reason': 'dmca', 'notice_ref': 'x' * 257},
+      ]) {
+        final badTdReq = await client.postUrl(
+          Uri.parse('${srv.endpoint}/_s3nomi/admin/shares/$shareId2/takedown'),
+        );
+        badTdReq.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer adm-secret-2026',
+        );
+        badTdReq.headers.contentType = ContentType.json;
+        badTdReq.write(jsonEncode(badPayload));
+        final badTdResp = await badTdReq.close();
+        final badTdBody = jsonDecode(
+          await utf8.decodeStream(badTdResp),
+        ) as Map<String, dynamic>;
+        expect(badTdResp.statusCode, equals(400), reason: '$badPayload');
+        expect(badTdBody['error'], isA<String>(), reason: '$badPayload');
+      }
+
+      // Malformed/double-encoded share_id path segments fail closed with 400 JSON (never 500 or double-decoded).
+      final doubleEncodedId = shareId2.replaceFirst('sh_', 'sh%255F');
+      for (final badPathId in <String>['%25', doubleEncodedId]) {
+        final badIdReq = await client.postUrl(
+          Uri.parse('${srv.endpoint}/_s3nomi/admin/shares/$badPathId/takedown'),
+        );
+        badIdReq.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer adm-secret-2026',
+        );
+        badIdReq.headers.contentType = ContentType.json;
+        badIdReq.write(
+          jsonEncode(<String, Object?>{'reason': 'dmca', 'notice_ref': 'REF'}),
+        );
+        final badIdResp = await badIdReq.close();
+        await badIdResp.drain<void>();
+        expect(badIdResp.statusCode, equals(400), reason: badPathId);
+      }
+
+      final tdReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/shares/$shareId2/takedown'),
+      );
+      tdReq.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer adm-secret-2026',
+      );
+      tdReq.headers.contentType = ContentType.json;
+      tdReq.write(
+        jsonEncode(<String, Object?>{
+          'reason': 'dmca',
+          'notice_ref': 'DMCA-2026-001',
+          'tenant_id': 'test-tenant',
+        }),
+      );
+      final tdResp = await tdReq.close();
+      final tdBody =
+          jsonDecode(await utf8.decodeStream(tdResp)) as Map<String, dynamic>;
+      expect(tdResp.statusCode, equals(200));
+      expect(tdBody['share_id'], equals(shareId2));
+      expect(tdBody['status'], equals('admin_disabled'));
+      expect(tdBody['reason_code'], equals('dmca'));
+      expect(tdBody['sealed_issuer_box_hex'], isA<String>());
+      expect(tdBody['strike_applied'], isTrue);
+      expect(tdBody['takedown_strikes'], equals(1));
+      expect(tdBody['account_suspended'], isFalse);
+      expect(
+        tdBody['restore_eligible_after_ms'],
+        equals(fixedNowMs + 14 * 86400000),
+      );
+
+      // Replaying takedown is idempotent and does not emit a second strike or notice.
+      final tdReplayReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/shares/$shareId2/takedown'),
+      );
+      tdReplayReq.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer adm-secret-2026',
+      );
+      tdReplayReq.headers.contentType = ContentType.json;
+      tdReplayReq.write(
+        jsonEncode(<String, Object?>{
+          'reason': 'dmca',
+          'notice_ref': 'DMCA-2026-001',
+          'tenant_id': 'test-tenant',
+        }),
+      );
+      final tdReplayResp = await tdReplayReq.close();
+      final tdReplayBody = jsonDecode(
+        await utf8.decodeStream(tdReplayResp),
+      ) as Map<String, dynamic>;
+      expect(tdReplayResp.statusCode, equals(200));
+      expect(tdReplayBody['status'], equals('admin_disabled'));
+      expect(tdReplayBody['strike_applied'], isTrue);
+      expect(tdReplayBody['takedown_strikes'], isNull);
+
+      for (final method in const <String>['HEAD', 'GET']) {
+        final req = await client.openUrl(
+          method,
+          Uri.parse('${srv.endpoint}/_s3nomi/shares/$shareId2'),
+        );
+        final resp = await req.close();
+        await resp.drain<void>();
+        expect(resp.statusCode, equals(451));
+      }
+
+      // Statutory notice emitted in wrapped GET /_s3nomi/notices.
+      final noticesReq = await client.getUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/notices'),
+      );
+      final noticesResp = await noticesReq.close();
+      final noticesBody = jsonDecode(
+        await utf8.decodeStream(noticesResp),
+      ) as Map<String, dynamic>;
+      expect(noticesResp.statusCode, equals(200));
+      expect(noticesBody['pending_notices'], equals(1));
+      final noticesList = noticesBody['notices'] as List<dynamic>;
+      final matchingNotice = noticesList
+          .cast<Map<String, dynamic>>()
+          .firstWhere((n) => n['share_id'] == shareId2);
+      expect(matchingNotice.containsKey('tenant_id'), isFalse);
+      expect(matchingNotice.containsKey('_owner_tenant'), isFalse);
+
+      // Admin onboard & release-witness/publish succeed.
+      final onboardReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/onboard'),
+      );
+      onboardReq.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer adm-secret-2026',
+      );
+      onboardReq.headers.contentType = ContentType.json;
+      onboardReq.write(
+        jsonEncode(<String, Object?>{
+          'tenant_id': 'onboarded-t',
+          'access_key': 'ak-onb',
+          'secret_key': 'sk-onb',
+          'bucket': 'onb-bkt',
+        }),
+      );
+      final onboardResp = await onboardReq.close();
+      await onboardResp.drain<void>();
+      expect(onboardResp.statusCode, equals(200));
+      expect(engine.knownTenants, contains('onboarded-t'));
+
+      final rwReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/release-witness/publish'),
+      );
+      rwReq.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer adm-secret-2026',
+      );
+      rwReq.headers.contentType = ContentType.json;
+      rwReq.write(
+        jsonEncode(<String, Object?>{
+          'pointer_address': 'aabbccdd',
+          'monotonic_seq': 7,
+        }),
+      );
+      final rwResp = await rwReq.close();
+      await rwResp.drain<void>();
+      expect(rwResp.statusCode, equals(200));
+      expect(engine.publishedReleaseWitness?['monotonic_seq'], equals(7));
+
+      // Forwarded headers on loopback admin routes fail closed with 403.
+      for (final fwdHdr in const <String>[
+        'x-forwarded-for',
+        'x-real-ip',
+        'forwarded',
+      ]) {
+        final fwdReq = await client.postUrl(
+          Uri.parse('${srv.endpoint}/_s3nomi/admin/release-witness/publish'),
+        );
+        fwdReq.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer adm-secret-2026',
+        );
+        fwdReq.headers.set(fwdHdr, '203.0.113.9');
+        fwdReq.write('{"pointer_address":"aa","monotonic_seq":8}');
+        final fwdResp = await fwdReq.close();
+        await fwdResp.drain<void>();
+        expect(fwdResp.statusCode, equals(403), reason: fwdHdr);
+      }
+
+      // Admin tenant/suspend never downgrades to lapsed_natural_expiry, and onboard refuses suspended_abuse.
+      final suspReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/tenant/suspend'),
+      );
+      suspReq.headers.set(
+        HttpHeaders.authorizationHeader,
+        'bearer   adm-secret-2026  ',
+      );
+      suspReq.headers.contentType = ContentType.json;
+      suspReq.write(
+        jsonEncode(<String, Object?>{
+          'tenant_id': 'onboarded-t',
+          'is_active': false,
+          'reason': 'lapsed_natural_expiry',
+        }),
+      );
+      final suspResp = await suspReq.close();
+      final suspBody =
+          jsonDecode(await utf8.decodeStream(suspResp)) as Map<String, dynamic>;
+      expect(suspResp.statusCode, equals(200));
+      expect(suspBody['deactivation_reason'], equals('suspended_abuse'));
+
+      final blockedOnboardReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/onboard'),
+      );
+      blockedOnboardReq.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer adm-secret-2026',
+      );
+      blockedOnboardReq.headers.contentType = ContentType.json;
+      blockedOnboardReq.write(
+        jsonEncode(<String, Object?>{'tenant_id': 'onboarded-t'}),
+      );
+      final blockedOnboardResp = await blockedOnboardReq.close();
+      await blockedOnboardResp.drain<void>();
+      expect(blockedOnboardResp.statusCode, equals(403));
+
+      // Legacy reason-less deactivatedTenants entries also fail closed on onboard.
+      engine.deactivatedTenants.add('legacy-susp');
+      final legacyBlockedReq = await client.postUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/admin/onboard'),
+      );
+      legacyBlockedReq.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer adm-secret-2026',
+      );
+      legacyBlockedReq.headers.contentType = ContentType.json;
+      legacyBlockedReq.write(
+        jsonEncode(<String, Object?>{'tenant_id': 'legacy-susp'}),
+      );
+      final legacyBlockedResp = await legacyBlockedReq.close();
+      await legacyBlockedResp.drain<void>();
+      expect(legacyBlockedResp.statusCode, equals(403));
+      expect(engine.deactivatedTenants, contains('legacy-susp'));
+
+      // Official BLAKE3 test_vectors.json (cyclic 0..250 input) & minimal 48 B S3N\x03 header check.
+      Uint8List blake3Pattern(int len) =>
+          Uint8List.fromList(List<int>.generate(len, (i) => i % 251));
+      expect(
+        S3MockEngine.blake3Hex(blake3Pattern(0)),
+        equals(
+          'af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262',
+        ),
+      );
+      expect(
+        S3MockEngine.blake3Hex(blake3Pattern(3)),
+        equals(
+          'e1be4d7a8ab5560aa4199eea339849ba8e293d55ca0a81006726d184519e647f',
+        ),
+      );
+      expect(
+        S3MockEngine.blake3Hex(blake3Pattern(1024)),
+        equals(
+          '42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7',
+        ),
+      );
+      expect(
+        S3MockEngine.blake3Hex(blake3Pattern(1025)),
+        equals(
+          'd00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444',
+        ),
+      );
+      expect(
+        S3MockEngine.blake3Hex(blake3Pattern(2049)),
+        equals(
+          '5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030',
+        ),
+      );
+      final minV3Envelope = Uint8List(48);
+      minV3Envelope.setRange(0, 8, const <int>[
+        0x53,
+        0x33,
+        0x4E,
+        0x03,
+        0x01,
+        23,
+        0,
+        0,
+      ]);
+      minV3Envelope.setRange(8, 48, makeHighEntropyBytes(40, seed: 0x77777777));
+      expect(S3MockZkInspector.inspectPayload(minV3Envelope).ok, isTrue);
+
+      // 4. Cumulative 64 MiB manifest rescue 429 cap & reset.
+      final bigManifest = '["${'x' * (33 * 1024 * 1024)}"]';
+      engine.manifestOverrides['ctrl-bkt'] = bigManifest;
+      engine.setLapsedNaturalExpiryMode(true);
+      final m1Req = await client.getUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/manifest/ctrl-bkt'),
+      );
+      final m1Resp = await m1Req.close();
+      await m1Resp.drain<void>();
+      expect(m1Resp.statusCode, equals(200));
+
+      final m2Req = await client.getUrl(
+        Uri.parse('${srv.endpoint}/_s3nomi/manifest/ctrl-bkt'),
+      );
+      final m2Resp = await m2Req.close();
+      await m2Resp.drain<void>();
+      expect(m2Resp.statusCode, equals(429));
+      expect(
+        m2Resp.headers.value('x-s3nomi-deactivation-reason'),
+        equals('lapsed_natural_expiry'),
+      );
+
+      // reset() clears cumulative rescue byte accounting.
+      engine.reset();
+      expect(engine.manifestRescueBytesByTenant, isEmpty);
+
+      // 5. payment_revoked & suspended_abuse reject even /_s3nomi/manifest/* with 403.
+      for (final reason in const <String>[
+        'payment_revoked',
+        'suspended_abuse',
+      ]) {
+        final e2 =
+            S3MockEngine(
+              initialPersistentBuckets: const <String>{'deact-bkt'},
+              verifySigV4: true,
+            )..handleControlCommand(
+              'set_tenant_deactivation',
+              <String, Object?>{'tenant': 'tenant-1', 'reason': reason},
+            );
+        final s2 = await S3MockHttpServer.bind(engine: e2);
+        try {
+          final now = DateTime.now().toUtc();
+          String two(int n) => n.toString().padLeft(2, '0');
+          final dateStamp =
+              '${now.year.toString().padLeft(4, '0')}${two(now.month)}${two(now.day)}';
+          final amzDate =
+              '${dateStamp}T${two(now.hour)}${two(now.minute)}${two(now.second)}Z';
+          final host = '${s2.address.address}:${s2.port}';
+          final payloadHash = sha256.convert(const <int>[]).toString();
+          final canonHeaders =
+              'host:$host\nx-amz-content-sha256:$payloadHash\nx-amz-date:$amzDate\n';
+          const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+          final canonReq =
+              'GET\n/_s3nomi/manifest/deact-bkt\n\n$canonHeaders\n$signedHeaders\n$payloadHash';
+          final scope = '$dateStamp/us-east-1/s3/aws4_request';
+          final sts =
+              'AWS4-HMAC-SHA256\n$amzDate\n$scope\n${sha256.convert(utf8.encode(canonReq))}';
+          final kDate = Hmac(
+            sha256,
+            utf8.encode('AWS4sk1'),
+          ).convert(utf8.encode(dateStamp)).bytes;
+          final kRegion = Hmac(
+            sha256,
+            kDate,
+          ).convert(utf8.encode('us-east-1')).bytes;
+          final kService = Hmac(
+            sha256,
+            kRegion,
+          ).convert(utf8.encode('s3')).bytes;
+          final kSigning = Hmac(
+            sha256,
+            kService,
+          ).convert(utf8.encode('aws4_request')).bytes;
+          final sig = Hmac(
+            sha256,
+            kSigning,
+          ).convert(utf8.encode(sts)).toString();
+
+          final manReq = await client.getUrl(
+            Uri.parse('${s2.endpoint}/_s3nomi/manifest/deact-bkt'),
+          );
+          manReq.headers.set('x-amz-date', amzDate);
+          manReq.headers.set('x-amz-content-sha256', payloadHash);
+          manReq.headers.set(
+            'authorization',
+            'AWS4-HMAC-SHA256 Credential=ak1/$scope, SignedHeaders=$signedHeaders, Signature=$sig',
+          );
+          final manResp = await manReq.close();
+          await manResp.drain<void>();
+          expect(manResp.statusCode, equals(403), reason: reason);
+          expect(
+            manResp.headers.value('x-s3nomi-deactivation-reason'),
+            equals(reason),
+          );
+        } finally {
+          await s2.close();
+        }
+      }
     });
   });
 }

@@ -388,7 +388,12 @@ fn route_mock_request(
     }
 
     if path == "/_s3nomi/notices" {
-        let payload = serde_json::json!({ "notices": store.notices }).to_string();
+        let pending = store.notices.iter().filter(|n| !n.acknowledged).count();
+        let payload = serde_json::json!({
+            "pending_notices": pending,
+            "notices": store.notices,
+        })
+        .to_string();
         base_hdrs.push(("Content-Type".into(), "application/json".into()));
         return (200, base_hdrs, payload.into_bytes());
     }
@@ -408,7 +413,11 @@ fn route_mock_request(
             if let Some(ref reason) = store.deactivation_reason {
                 hdrs.push(("x-s3nomi-deactivation-reason".into(), reason.clone()));
             }
-            let body = serde_json::json!({ "pending_notices": new_pending }).to_string();
+            let body = serde_json::json!({
+                "status": "acknowledged",
+                "notice_id": nid,
+            })
+            .to_string();
             return (200, hdrs, body.into_bytes());
         }
     }

@@ -905,3 +905,101 @@ fn test_seal_v3_in_place_8mib_boundary_fuzz_sample() {
         assert_eq!(opened.as_slice(), plaintext.as_slice());
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 32,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn prop_tenant_datamap_seal_roundtrips_and_rejects_wrong_key_and_bitflips(
+        master_key in any::<[u8; 32]>().prop_filter("non-zero master key", |k| *k != [0u8; 32]),
+        flip_key_byte in 0usize..32,
+        chunk_count in 0usize..=4,
+        seed in any::<u8>(),
+        use_uri_prefix in any::<bool>(),
+        tamper_idx_seed in any::<usize>(),
+        tamper_mask in 1u8..=u8::MAX,
+    ) {
+        let mut wrong_key = master_key;
+        wrong_key[flip_key_byte] ^= 0x01;
+        prop_assume!(wrong_key != [0u8; 32]);
+
+        let chunks: Vec<serde_json::Value> = (0..chunk_count)
+            .map(|i| {
+                serde_json::json!({
+                    "index": i as u64,
+                    "dst_hash": hex::encode([seed.wrapping_add(i as u8); 32]),
+                    "src_hash": hex::encode([seed.wrapping_mul(3).wrapping_add(i as u8); 32]),
+                    "src_size": 1024u64 + (i as u64) * 128,
+                })
+            })
+            .collect();
+        let dm_json = serde_json::json!({
+            "chunk_identifiers": chunks,
+            "child": Option::<usize>::None,
+        })
+        .to_string();
+
+        let kp = derive_tenant_datamap_keypair_v1(&master_key)
+            .expect("valid non-zero master key derives keypair");
+        let sealed = seal_tenant_datamap_v1(kp.pubkey(), &dm_json)
+            .expect("valid DataMap JSON seals cleanly");
+        let input = if use_uri_prefix {
+            format!("{TENANT_SEALED_DATAMAP_URI_PREFIX}{}", sealed.as_str())
+        } else {
+            sealed.as_str().to_owned()
+        };
+
+        prop_assert!(is_tenant_sealed_datamap_uri(&input));
+        let opened = open_tenant_sealed_datamap_v1(&master_key, &input)
+            .expect("owner master key unseals");
+        prop_assert_eq!(opened.as_str(), dm_json.as_str());
+        let opened_kp = kp.open_sealed_datamap(&input)
+            .expect("pre-derived keypair unseals");
+        prop_assert_eq!(opened_kp.as_str(), dm_json.as_str());
+
+        // Distinct master key must never unseal.
+        prop_assert!(open_tenant_sealed_datamap_v1(&wrong_key, &input).is_err());
+
+        // Single-byte mutation anywhere inside the sealed envelope must fail closed.
+        let b64 = sealed.strip_prefix(TENANT_SEALED_DATAMAP_PREFIX).unwrap();
+        let mut wire = crate::share_links::decode_base64url_nopad_bounded(
+            b64,
+            MAX_TENANT_SEALED_DATAMAP_BYTES,
+        )
+        .unwrap()
+        .to_vec();
+        let idx = tamper_idx_seed % wire.len();
+        wire[idx] ^= tamper_mask;
+        let tampered = format!(
+            "{TENANT_SEALED_DATAMAP_PREFIX}{}",
+            crate::share_links::encode_base64url_nopad(&wire)
+                .unwrap()
+                .as_str()
+        );
+        prop_assert!(open_tenant_sealed_datamap_v1(&master_key, &tampered).is_err());
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn prop_tenant_datamap_decoder_rejects_arbitrary_strings_without_panicking(
+        candidate in ".*",
+    ) {
+        let master_key = [0x29u8; 32];
+        let _ = is_tenant_sealed_datamap_raw(&candidate);
+        let _ = is_tenant_sealed_datamap_uri(&candidate);
+        let _ = strip_tenant_sealed_datamap_uri(&candidate);
+        let _ = decode_tenant_datamap_pubkey_b64(&candidate);
+        prop_assert!(open_tenant_sealed_datamap_v1(&master_key, &candidate).is_err());
+    }
+}

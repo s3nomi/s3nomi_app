@@ -63,17 +63,21 @@ const ALLOWED_CORS_HEADERS_LIST = [
   'x-amz-meta-x-amz-key-v2',
   'x-amz-meta-s3n-bind',
   'x-s3nomi-sync',
-  'x-amz-meta-sync',
   'x-s3nomi-standalone',
   'x-s3nomi-versioning-mode',
+  'x-s3nomi-share-revoke-token',
+  'x-amz-copy-source',
+  'x-amz-metadata-directive',
+  'x-amz-meta-standalone',
   'amz-sdk-invocation-id',
 ];
 const ALLOWED_CORS_HEADER_SET = new Set(ALLOWED_CORS_HEADERS_LIST);
 const ALLOWED_CORS_ALLOW_HEADERS =
   'Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, ' +
   'If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, ' +
-  'x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-amz-meta-sync, x-s3nomi-standalone, x-s3nomi-versioning-mode, ' +
-  'amz-sdk-invocation-id';
+  'x-amz-meta-x-amz-key-v2, x-amz-meta-s3n-bind, x-s3nomi-sync, x-s3nomi-standalone, ' +
+  'x-s3nomi-versioning-mode, x-s3nomi-share-revoke-token, x-amz-copy-source, ' +
+  'x-amz-metadata-directive, x-amz-meta-standalone, amz-sdk-invocation-id';
 
 const STRICT_HARNESS_CSP =
   "default-src 'self'; " +
@@ -1050,6 +1054,54 @@ async function startWebOriginServer({ webRoot, mode, forceStubBootstrap = false 
           applyBaseHeaders({ 'Content-Type': 'application/javascript; charset=utf-8' }),
         );
         res.end('window.__s3nomiStubBootstrapped = (window.__s3nomiStubBootstrapped || 0) + 1;\n');
+        return;
+      }
+    }
+
+    if (mode === 'share-oob-mock') {
+      if (reqPath === '/pkg-oob/s3nomi_oob_wasm.js') {
+        const wrapper = [
+          "import initReal, * as real from '/__real_oob/s3nomi_oob_wasm.js';",
+          'export default initReal;',
+          'export const openSealedShareCapsule = real.openSealedShareCapsule;',
+          'export const s3nomi_oob_get_rust_content_hash = real.s3nomi_oob_get_rust_content_hash;',
+          'export const scrubOobWebrtcCaches = real.scrubOobWebrtcCaches;',
+          'export const validateShareSdpAndIce = real.validateShareSdpAndIce;',
+          'export function closeShareCapsule(h) {',
+          '  window.__e2eClosedHandles = (window.__e2eClosedHandles || 0) + 1;',
+          '  return real.closeShareCapsule(h);',
+          '}',
+          'export async function probeShareWebrtcReachability() {',
+          '  return window.__e2eOobProbeOk !== false;',
+          '}',
+          'export async function streamSharedObject(_h, onChunk) {',
+          '  window.__e2eStreamCalls = (window.__e2eStreamCalls || 0) + 1;',
+          '  const plan = window.__e2eOobStreamPlan || [];',
+          "  const step = plan.length > 0 ? plan.shift() : 'ok';",
+          "  if (step === 'transient-error') throw new Error('transient WebRTC peer drop');",
+          "  if (step === 'aead-error') throw new Error('[s3nomi:aeadDecryptionFailed] bad tag');",
+          '  await onChunk(new Uint8Array([0x53, 0x33, 0x4e, 0x33, 0x21]));',
+          '}',
+          '',
+        ].join('\n');
+        res.writeHead(
+          200,
+          applyBaseHeaders({ 'Content-Type': 'application/javascript; charset=utf-8' }),
+        );
+        res.end(wrapper);
+        return;
+      }
+      if (reqPath === '/__real_oob/s3nomi_oob_wasm.js') {
+        const realPath = path.join(webRoot, 'pkg-oob', 's3nomi_oob_wasm.js');
+        const realBody = fs.readFileSync(realPath);
+        res.writeHead(
+          200,
+          applyBaseHeaders({
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Content-Length': String(realBody.length),
+          }),
+        );
+        res.end(realBody);
         return;
       }
     }
@@ -2281,6 +2333,49 @@ async function runSuiteA({ driver, originA, originB, originC, originD }) {
     );
   }
 
+  // Verify mini-coi.js wraps regular app assets with COOP/COEP while bypassing share routes.
+  const miniCoiBypassResult = await driver.evalAsync(`async () => {
+    const check = async (p) => {
+      const r = await fetch(p, { cache: 'no-store' });
+      return {
+        path: p,
+        status: r.status,
+        coop: r.headers.get('cross-origin-opener-policy'),
+        coep: r.headers.get('cross-origin-embedder-policy'),
+      };
+    };
+    return {
+      appManifest: await check('/manifest.json'),
+      shareHtml: await check('/share.html'),
+      shareJs: await check('/share.js'),
+      shareRoute: await check('/s/sh_coibypass_probe'),
+      shareApi: await check('/_s3nomi/shares/sh_coibypass_probe'),
+    };
+  }`);
+  assert.equal(
+    miniCoiBypassResult.appManifest.coop,
+    'same-origin',
+    'mini-coi.js must wrap regular app assets with Cross-Origin-Opener-Policy: same-origin',
+  );
+  assert.equal(
+    miniCoiBypassResult.appManifest.coep,
+    'require-corp',
+    'mini-coi.js must wrap regular app assets with Cross-Origin-Embedder-Policy: require-corp',
+  );
+  for (const key of ['shareHtml', 'shareJs', 'shareRoute', 'shareApi']) {
+    const entry = miniCoiBypassResult[key];
+    assert.equal(
+      entry.coop,
+      null,
+      `mini-coi.js must bypass ${entry.path} without wrapping Cross-Origin-Opener-Policy`,
+    );
+    assert.equal(
+      entry.coep,
+      null,
+      `mini-coi.js must bypass ${entry.path} without wrapping Cross-Origin-Embedder-Policy`,
+    );
+  }
+
   // (a.3) Origin D (Immediate SW register rejection -> immediate #s3nomi-coi-diagnostic banner)
   await driver.navigate(`${originD.origin}/index.html`);
   await waitForPageState(
@@ -2322,6 +2417,24 @@ async function runSuiteA({ driver, originA, originB, originC, originD }) {
     `document.getElementById('s3nomi-coi-diagnostic') === null`,
     3000,
     'Dismiss button removing #s3nomi-coi-diagnostic banner',
+  );
+
+  // Verify coi_bootstrap.js clears __s3nomi_coi_reloaded once consumed on the non-COI fallback path.
+  await driver.evalSync(`(() => { sessionStorage.setItem('__s3nomi_coi_reloaded', '1'); return true; })()`);
+  await driver.navigate(`${originD.origin}/index.html`);
+  await waitForPageState(
+    driver,
+    `Boolean(document.getElementById('s3nomi-coi-diagnostic'))`,
+    5000,
+    'Origin D #s3nomi-coi-diagnostic banner with pre-set __s3nomi_coi_reloaded',
+  );
+  const consumedReloadFlag = await driver.evalSync(
+    `sessionStorage.getItem('__s3nomi_coi_reloaded')`,
+  );
+  assert.equal(
+    consumedReloadFlag,
+    null,
+    'coi_bootstrap.js must clear __s3nomi_coi_reloaded once consumed on the non-COI fallback path',
   );
 
   // (a.4) Origin C (/mini-coi.js 404 completely missing -> 8000ms COI_SW_FALLBACK_TIMEOUT_MS fallback)
@@ -3534,6 +3647,68 @@ async function runSuiteB({ driver, originA, s3Mock, contract }) {
     optionsReqs.every((r) => r.headers.origin === originA.origin),
     `Expected all CORS OPTIONS preflight Origin headers to match ${originA.origin}`,
   );
+
+  // Verify mutating/share/copy CORS preflight allows the full Caddyfile header set and rejects stale headers.
+  const sendPreflight = (requestHeaders) =>
+    new Promise((resolve, reject) => {
+      const targetUrl = new URL('/e2e-bucket/cors-preflight-check', s3Mock.endpoint);
+      const req = http.request(
+        {
+          hostname: targetUrl.hostname,
+          port: targetUrl.port,
+          path: targetUrl.pathname,
+          method: 'OPTIONS',
+          headers: {
+            Origin: originA.origin,
+            'Access-Control-Request-Method': 'PUT',
+            'Access-Control-Request-Headers': requestHeaders,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode,
+              allowHeaders: String(res.headers['access-control-allow-headers'] || ''),
+              body: Buffer.concat(chunks).toString('utf8'),
+            }),
+          );
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+  const allowedPreflight = await sendPreflight(
+    'amz-sdk-invocation-id, x-s3nomi-share-revoke-token, x-amz-copy-source, x-amz-metadata-directive, x-amz-meta-standalone',
+  );
+  assert.equal(
+    allowedPreflight.status,
+    204,
+    `Expected mutating/share/copy CORS preflight to succeed with 204, got ${allowedPreflight.status}: ${allowedPreflight.body}`,
+  );
+  const returnedAllowSet = new Set(
+    allowedPreflight.allowHeaders
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  assert.deepEqual(
+    returnedAllowSet,
+    ALLOWED_CORS_HEADER_SET,
+    'CORS preflight Access-Control-Allow-Headers must match exact 21-header allowlist',
+  );
+  assert.equal(
+    returnedAllowSet.has('x-amz-meta-sync'),
+    false,
+    'Stale x-amz-meta-sync must not appear in Access-Control-Allow-Headers',
+  );
+  const rejectedPreflight = await sendPreflight('x-amz-meta-sync');
+  assert.equal(
+    rejectedPreflight.status,
+    403,
+    `Expected stale x-amz-meta-sync preflight to be rejected with 403, got ${rejectedPreflight.status}`,
+  );
   const putCanary = s3Mock.recordedRequests.find(
     (r) => r.method === 'PUT' && r.path === '/e2e-bucket/.s3nomi-vault-canary.v3',
   );
@@ -4353,6 +4528,245 @@ async function runSuiteD({ driver, originA }) {
   };
 }
 
+async function runShareRecoverySuite({ driver, originShareMock }) {
+  const countShareGets = (sid) =>
+    originShareMock.stats.shareRawRequests.filter(
+      (r) => r.method === 'GET' && r.path === `/_s3nomi/shares/${sid}`,
+    ).length;
+
+  const makeShare = (prefix, displayFilename, maxOpens = 1) => {
+    const capsuleKey = crypto.randomBytes(32);
+    const fragmentToken = encodeBase64UrlNoPad(capsuleKey);
+    const shareId = `sh_${prefix}_${encodeBase64UrlNoPad(crypto.randomBytes(12))}`;
+    const sealed = sealShareCapsuleV1Node({
+      shareId,
+      capsuleKey,
+      nonce: crypto.randomBytes(12),
+      mode: 'v3Subkey',
+      fileLength: 65536,
+      plaintextSize: 65488,
+      expiresAtUnixMs: Date.now() + 3600_000,
+      displayFilename,
+      datamapUri: SAMPLE_VALID_DATAMAP_URI,
+    });
+    originShareMock.stats.mockShares.set(shareId, {
+      status: 200,
+      contentType: 'application/octet-stream',
+      body: sealed,
+      maxOpens,
+      openCount: 0,
+    });
+    return { shareId, fragmentToken };
+  };
+
+  // 1. No-picker fallback (Firefox/WebKit): recoverable stream error retains handle `h` so retry
+  //    completes with GET count == 1 and leaves a visible <a download> anchor with real filename.
+  const blobShare = makeShare('blobretry', 'quarterly-report.pdf', 1);
+  await driver.navigate(`${originShareMock.origin}/s/${blobShare.shareId}#${blobShare.fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(blobShare.shareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready'`,
+    15000,
+    'blob retry share ready state',
+  );
+  await driver.evalSync(`(() => {
+    window.showSaveFilePicker = undefined;
+    window.__e2eOobProbeOk = true;
+    window.__e2eOobStreamPlan = ['transient-error', 'ok'];
+    window.__e2eStreamCalls = 0;
+    window.__e2eClosedHandles = 0;
+    document.getElementById('db')?.click();
+    return true;
+  })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('status-body')?.textContent?.includes('1 open')`,
+    15000,
+    'single-open memory-cap confirmation before GET',
+  );
+  assert.equal(countShareGets(blobShare.shareId), 0, 'Confirmation step must not burn max_opens=1');
+
+  await driver.evalSync(`(() => { document.getElementById('db')?.click(); return true; })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('share-main')?.dataset?.shareState === 'error' && window.__e2eStreamCalls === 1`,
+    15000,
+    'transient WebRTC error after capsule unseal',
+  );
+  const afterTransientErr = await driver.evalSync(`(() => ({
+    rpHidden: document.getElementById('rp')?.hidden,
+    dbDisabled: document.getElementById('db')?.disabled,
+    fname: document.getElementById('meta-filename-val')?.textContent || '',
+    closedHandles: window.__e2eClosedHandles || 0,
+  }))()`);
+  assert.equal(countShareGets(blobShare.shareId), 1, 'First unseal must issue exactly one GET');
+  assert.equal(afterTransientErr.rpHidden, false, 'Retry panel must remain visible after recoverable error');
+  assert.equal(afterTransientErr.dbDisabled, false, 'Retry button must be re-enabled after recoverable error');
+  assert.equal(afterTransientErr.fname, 'quarterly-report.pdf', 'Decoded filename must be displayed');
+  assert.equal(afterTransientErr.closedHandles, 0, 'Recoverable stream error must preserve capsule handle in RAM');
+
+  // Retry uses retained handle `h` without issuing a second GET.
+  await driver.evalSync(`(() => { document.getElementById('db')?.click(); return true; })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('share-main')?.dataset?.shareState === 'complete' && window.__e2eStreamCalls === 2`,
+    15000,
+    'blob retry completion using retained handle',
+  );
+  const blobComplete = await driver.evalSync(`(() => {
+    const a = document.getElementById('sa');
+    const sb = document.getElementById('sb');
+    const db = document.getElementById('db');
+    return {
+      anchorExists: Boolean(a),
+      anchorInStatusCard: Boolean(a && sb && sb.contains(a)),
+      downloadAttr: a?.getAttribute('download') || '',
+      href: a?.getAttribute('href') || '',
+      visible: Boolean(a && !a.hidden && a.getBoundingClientRect().height >= 48),
+      dbHidden: Boolean(db?.hidden),
+      closedHandles: window.__e2eClosedHandles || 0,
+    };
+  })()`);
+  assert.equal(countShareGets(blobShare.shareId), 1, 'Retry after recoverable error must NOT issue a second GET');
+  assert.equal(blobComplete.anchorExists, true, 'Completion card must render persistent <a download> anchor');
+  assert.equal(blobComplete.anchorInStatusCard, true, 'Persistent <a download> anchor must live inside completion card');
+  assert.equal(blobComplete.downloadAttr, 'quarterly-report.pdf', 'Anchor download attribute must use decoded displayFilename');
+  assert.notEqual(blobComplete.downloadAttr, 'shared-object.bin', 'Anchor must never fall back to shared-object.bin when displayFilename exists');
+  assert.ok(blobComplete.href.startsWith('blob:'), `Expected blob: href on persistent save anchor, got ${blobComplete.href}`);
+  assert.equal(blobComplete.visible, true, 'Persistent save anchor must be visible with >=48px target height');
+  assert.equal(blobComplete.dbHidden, true, 'Single-open completion must hide #db so tapping cannot clobber #sa');
+  assert.equal(blobComplete.closedHandles, 1, 'Handle must close cleanly after completion');
+
+  // Clicking #db even programmatically after Blob completion must reuse #sa without issuing a 2nd GET (which would 410).
+  const afterExtraDbClick = await driver.evalSync(`(() => {
+    let saClicks = 0;
+    const a = document.getElementById('sa');
+    if (a) a.addEventListener('click', e => { e.preventDefault(); saClicks++; }, { once: true });
+    document.getElementById('db')?.click();
+    return {
+      saClicks,
+      state: document.getElementById('share-main')?.dataset?.shareState || '',
+      sbHidden: Boolean(document.getElementById('sb')?.hidden),
+    };
+  })()`);
+  assert.equal(countShareGets(blobShare.shareId), 1, 'Post-completion #db click must not issue a 2nd GET');
+  assert.equal(afterExtraDbClick.saClicks, 1, 'Post-completion #db click must delegate to persistent #sa anchor');
+  assert.equal(afterExtraDbClick.state, 'complete', 'Post-completion #db click must preserve complete state');
+  assert.equal(afterExtraDbClick.sbHidden, false, 'Post-completion #db click must never hide #sb or #sa');
+
+  // 2. Chromium showSaveFilePicker path: post-GET picker uses real displayFilename, preserves handle
+  //    on NotAllowedError (expired user activation), and streams to disk on retry with GET count == 1.
+  const pickerShare = makeShare('pickerretry', 'invoice-2026.pdf', 1);
+  await driver.navigate(`${originShareMock.origin}/s/${pickerShare.shareId}#${pickerShare.fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(pickerShare.shareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready'`,
+    15000,
+    'picker share ready state',
+  );
+  await driver.evalSync(`(() => {
+    window.__e2ePickerNames = [];
+    window.__e2eWrittenBytes = 0;
+    window.__e2eWriterClosed = false;
+    window.__e2eOobProbeOk = true;
+    window.__e2eOobStreamPlan = ['ok'];
+    window.__e2eStreamCalls = 0;
+    window.__e2eClosedHandles = 0;
+    window.showSaveFilePicker = async (opts) => {
+      window.__e2ePickerNames.push(opts?.suggestedName || '');
+      if (window.__e2ePickerNames.length === 1) {
+        throw new DOMException('User activation expired', 'NotAllowedError');
+      }
+      return {
+        async createWritable() {
+          return {
+            async write(chunk) { window.__e2eWrittenBytes += chunk.byteLength; },
+            async close() { window.__e2eWriterClosed = true; },
+            async abort() {},
+          };
+        },
+      };
+    };
+    document.getElementById('db')?.click();
+    return true;
+  })()`);
+  await waitForPageState(
+    driver,
+    `(window.__e2ePickerNames || []).length === 1 && document.getElementById('share-main')?.dataset?.shareState === 'ready'`,
+    15000,
+    'expired-activation save confirmation state',
+  );
+  const afterActivationExpired = await driver.evalSync(`(() => ({
+    pickerNames: window.__e2ePickerNames,
+    fname: document.getElementById('meta-filename-val')?.textContent || '',
+    closedHandles: window.__e2eClosedHandles || 0,
+    statusBody: document.getElementById('status-body')?.textContent || '',
+  }))()`);
+  assert.deepEqual(afterActivationExpired.pickerNames, ['invoice-2026.pdf'], 'showSaveFilePicker must receive real displayFilename on first call');
+  assert.equal(afterActivationExpired.fname, 'invoice-2026.pdf');
+  assert.equal(afterActivationExpired.closedHandles, 0, 'NotAllowedError must preserve capsule handle in RAM');
+  assert.equal(countShareGets(pickerShare.shareId), 1, 'First click must issue exactly one GET');
+
+  await driver.evalSync(`(() => { document.getElementById('db')?.click(); return true; })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('share-main')?.dataset?.shareState === 'complete' && window.__e2eWriterClosed === true`,
+    15000,
+    'picker streaming completion on fresh user activation',
+  );
+  const pickerComplete = await driver.evalSync(`(() => ({
+    pickerNames: window.__e2ePickerNames,
+    writtenBytes: window.__e2eWrittenBytes,
+    writerClosed: window.__e2eWriterClosed,
+    closedHandles: window.__e2eClosedHandles || 0,
+  }))()`);
+  assert.deepEqual(pickerComplete.pickerNames, ['invoice-2026.pdf', 'invoice-2026.pdf']);
+  assert.equal(pickerComplete.writtenBytes, 5);
+  assert.equal(pickerComplete.writerClosed, true);
+  assert.equal(pickerComplete.closedHandles, 1);
+  assert.equal(countShareGets(pickerShare.shareId), 1, 'Fresh-activation retry must NOT issue a second GET');
+
+  // 3. Fatal capsule/AEAD corruption closes handle immediately and hides retry panel.
+  const corruptShare = makeShare('aeadfail', 'corrupt-report.pdf', 1);
+  await driver.navigate(`${originShareMock.origin}/s/${corruptShare.shareId}#${corruptShare.fragmentToken}`);
+  await waitForPageState(
+    driver,
+    `location.pathname.includes(${JSON.stringify(corruptShare.shareId)}) && document.getElementById('share-main')?.dataset?.shareState === 'ready'`,
+    15000,
+    'corrupt stream share ready state',
+  );
+  await driver.evalSync(`(() => {
+    window.showSaveFilePicker = async (opts) => ({
+      async createWritable() {
+        return { async write() {}, async close() {}, async abort() {} };
+      },
+    });
+    window.__e2eOobProbeOk = true;
+    window.__e2eOobStreamPlan = ['aead-error'];
+    window.__e2eClosedHandles = 0;
+    document.getElementById('db')?.click();
+    return true;
+  })()`);
+  await waitForPageState(
+    driver,
+    `document.getElementById('share-main')?.dataset?.shareState === 'invalid'`,
+    15000,
+    'fatal AEAD error closes capsule handle',
+  );
+  const afterFatal = await driver.evalSync(`(() => ({
+    rpHidden: document.getElementById('rp')?.hidden,
+    closedHandles: window.__e2eClosedHandles || 0,
+  }))()`);
+  assert.equal(afterFatal.rpHidden, true, 'Fatal AEAD error must hide retry panel');
+  assert.equal(afterFatal.closedHandles, 1, 'Fatal AEAD error must close capsule handle immediately');
+
+  return {
+    blobFilename: blobComplete.downloadAttr,
+    pickerFilename: pickerComplete.pickerNames[0],
+    fatalClosedHandles: afterFatal.closedHandles,
+  };
+}
+
 async function main() {
   const t0 = Date.now();
   const { browser, webRoot, verbose } = parseArgs(process.argv.slice(2));
@@ -4383,6 +4797,11 @@ async function main() {
     mode: 'coi-sw-reject',
     forceStubBootstrap: true,
   });
+  const originShareMock = await startWebOriginServer({
+    webRoot,
+    mode: 'share-oob-mock',
+    forceStubBootstrap: true,
+  });
   const s3Mock = await startCorsS3MockServer({ allowedOrigin: originA.origin });
 
   const driver =
@@ -4398,6 +4817,7 @@ async function main() {
       originB.close().catch(() => {}),
       originC.close().catch(() => {}),
       originD.close().catch(() => {}),
+      originShareMock.close().catch(() => {}),
       s3Mock.close().catch(() => {}),
     ]);
   };
@@ -4431,6 +4851,10 @@ async function main() {
     const suiteDRes = await runSuiteD({ driver, originA });
     const suiteDMs = Date.now() - td;
 
+    const ts = Date.now();
+    const shareRecoveryRes = await runShareRecoverySuite({ driver, originShareMock });
+    const shareRecoveryMs = Date.now() - ts;
+
     const totalMs = Date.now() - t0;
     console.log(
       JSON.stringify({
@@ -4445,6 +4869,8 @@ async function main() {
         suiteC: suiteCRes,
         suiteD_ms: suiteDMs,
         suiteD: suiteDRes,
+        shareRecovery_ms: shareRecoveryMs,
+        shareRecovery: shareRecoveryRes,
         total_ms: totalMs,
       }),
     );

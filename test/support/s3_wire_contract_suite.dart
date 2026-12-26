@@ -2175,8 +2175,11 @@ void runSharedS3nomiWireContractSuite(
         );
         if (liveNotices.status == 200) {
           final parsed = jsonDecode(liveNotices.bodyText);
-          expect(parsed, isA<List<dynamic>>());
-          for (final rawItem in (parsed as List<dynamic>)) {
+          expect(parsed, isA<Map<String, dynamic>>());
+          final wrapped = parsed as Map<String, dynamic>;
+          expect(wrapped['pending_notices'], isA<int>());
+          expect(wrapped['notices'], isA<List<dynamic>>());
+          for (final rawItem in (wrapped['notices'] as List<dynamic>)) {
             expect(rawItem, isA<Map<String, dynamic>>());
             final item = rawItem as Map<String, dynamic>;
             expect(item['notice_id'], isA<String>());
@@ -2252,19 +2255,25 @@ void runSharedS3nomiWireContractSuite(
         path: '/_s3nomi/notices',
       );
       expect(listNotices.status, equals(200), reason: listNotices.bodyText);
-      final decodedNotices = jsonDecode(listNotices.bodyText) as List<dynamic>;
+      final wrappedNotices =
+          jsonDecode(listNotices.bodyText) as Map<String, dynamic>;
+      expect(wrappedNotices['pending_notices'], equals(1));
+      final decodedNotices = wrappedNotices['notices'] as List<dynamic>;
       expect(decodedNotices.length, equals(1));
       expect(
         (decodedNotices.first as Map<String, dynamic>)['notice_id'],
         equals('ntc-dmca-414'),
       );
 
-      // Acknowledge notice -> header drops to absent/0.
+      // Acknowledge notice -> canonical ack body & header drops to absent/0.
       final ackResp = await wire.send(
         method: 'POST',
         path: '/_s3nomi/notices/ntc-dmca-414/ack',
       );
       expect(ackResp.status, equals(200), reason: ackResp.bodyText);
+      final ackBody = jsonDecode(ackResp.bodyText) as Map<String, dynamic>;
+      expect(ackBody['status'], equals('acknowledged'));
+      expect(ackBody['notice_id'], equals('ntc-dmca-414'));
 
       final listAfterAck = await wire.send(
         method: 'GET',

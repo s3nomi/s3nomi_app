@@ -945,3 +945,420 @@ fn test_bip39_english_wordlist_sha256_and_official_256bit_vectors() {
         S3nomiErrorCode::MissingVaultKey
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn seal_raw_bytes_as_s3dm1_for_test(
+    recipient_pk: &[u8; TENANT_DATAMAP_PUBKEY_BYTES],
+    raw_plaintext: &[u8],
+) -> String {
+    use chacha20poly1305::aead::{Aead, KeyInit};
+    use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+    use fips203::traits::{Encaps, SerDes};
+
+    struct TestRng;
+    impl fips203::RngCore for TestRng {
+        fn next_u32(&mut self) -> u32 {
+            let mut b = [0u8; 4];
+            self.fill_bytes(&mut b);
+            u32::from_le_bytes(b)
+        }
+        fn next_u64(&mut self) -> u64 {
+            let mut b = [0u8; 8];
+            self.fill_bytes(&mut b);
+            u64::from_le_bytes(b)
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            getrandom::getrandom(dest).expect("getrandom");
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), fips203::RngError> {
+            getrandom::getrandom(dest).map_err(|e| {
+                let code =
+                    std::num::NonZeroU32::new(e.code().get()).unwrap_or(std::num::NonZeroU32::MIN);
+                fips203::RngError::from(code)
+            })
+        }
+    }
+    impl fips203::CryptoRng for TestRng {}
+
+    let (recipient_x_pk, ek) = validate_tenant_datamap_pubkey(recipient_pk).unwrap();
+    let mut recipient_ek_bytes = [0u8; TENANT_DATAMAP_MLKEM768_EK_LEN];
+    recipient_ek_bytes.copy_from_slice(&recipient_pk[TENANT_DATAMAP_X25519_KEY_LEN..]);
+
+    let mut eph_sk = [0u8; 32];
+    getrandom::getrandom(&mut eph_sk).unwrap();
+    let eph_pk = x25519_dalek::x25519(eph_sk, x25519_dalek::X25519_BASEPOINT_BYTES);
+    let ss_x = x25519_dalek::x25519(eph_sk, recipient_x_pk);
+    let (ssk, ct) = ek.try_encaps_with_rng(&mut TestRng).unwrap();
+    let ss_m = ssk.into_bytes();
+    let ct_bytes = ct.into_bytes();
+
+    let ek_hash = blake3::hash(&recipient_ek_bytes);
+    let mut kdf = blake3::Hasher::new_derive_key(TENANT_DATAMAP_SEAL_DOMAIN);
+    kdf.update(&ss_m);
+    kdf.update(&ss_x);
+    kdf.update(&ct_bytes);
+    kdf.update(&eph_pk);
+    kdf.update(&recipient_x_pk);
+    kdf.update(ek_hash.as_bytes());
+    let box_key = *kdf.finalize().as_bytes();
+
+    let cipher = ChaCha20Poly1305::new((&box_key).into());
+    let ciphertext = cipher
+        .encrypt(&Nonce::from([0u8; 12]), raw_plaintext)
+        .unwrap();
+    let mut wire = Vec::with_capacity(32 + ct_bytes.len() + ciphertext.len());
+    wire.extend_from_slice(&eph_pk);
+    wire.extend_from_slice(&ct_bytes);
+    wire.extend_from_slice(&ciphertext);
+    format!(
+        "{TENANT_SEALED_DATAMAP_PREFIX}{}",
+        crate::share_links::encode_base64url_nopad(&wire)
+            .unwrap()
+            .as_str()
+    )
+}
+
+#[test]
+fn tenant_datamap_keypair_derivation_is_deterministic_and_debug_redacted() {
+    let master_key = [0x4Au8; 32];
+    let kp_a = derive_tenant_datamap_keypair_v1(&master_key).unwrap();
+    let kp_b = derive_tenant_datamap_keypair_v1(&master_key).unwrap();
+    let pk_only = derive_tenant_datamap_pubkey_v1(&master_key).unwrap();
+    assert_eq!(kp_a.pubkey(), kp_b.pubkey());
+    assert_eq!(*kp_a.pubkey(), pk_only);
+    assert_eq!(kp_a.pubkey().len(), TENANT_DATAMAP_PUBKEY_BYTES);
+    assert!(validate_tenant_datamap_pubkey(kp_a.pubkey()).is_ok());
+
+    let other_pk = derive_tenant_datamap_pubkey_v1(&[0x4Bu8; 32]).unwrap();
+    assert_ne!(pk_only, other_pk);
+
+    let fp = kp_a.fingerprint_hex();
+    assert_eq!(fp.len(), 32);
+    assert!(fp
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    assert_eq!(fp, tenant_datamap_pubkey_fingerprint_hex(&pk_only));
+
+    let pk_b64 = kp_a.pubkey_b64().unwrap();
+    assert_eq!(decode_tenant_datamap_pubkey_b64(&pk_b64).unwrap(), pk_only);
+
+    let dbg = format!("{kp_a:?}");
+    assert!(dbg.contains("***REDACTED***"));
+    assert!(dbg.contains(&fp));
+    assert!(!dbg.contains(&hex::encode(kp_a.x25519_pubkey())));
+}
+
+#[test]
+fn tenant_datamap_seal_round_trips_raw_and_uri_prefixed_envelopes() {
+    let master_key = [0x61u8; 32];
+    let kp = derive_tenant_datamap_keypair_v1(&master_key).unwrap();
+    let h0 = "11".repeat(32);
+    let h1 = "22".repeat(32);
+    let dm_json = format!(
+        r#"{{"chunk_identifiers":[{{"index":0,"dst_hash":"{h0}","src_hash":"{h1}","src_size":4096}}],"child":null}}"#
+    );
+
+    let sealed_a = seal_tenant_datamap_v1(kp.pubkey(), &dm_json).unwrap();
+    let sealed_b = seal_tenant_datamap_v1(kp.pubkey(), &dm_json).unwrap();
+    assert!(sealed_a.starts_with(TENANT_SEALED_DATAMAP_PREFIX));
+    assert_ne!(sealed_a.as_str(), sealed_b.as_str());
+    assert!(is_tenant_sealed_datamap_raw(&sealed_a));
+    assert!(is_tenant_sealed_datamap_uri(&sealed_a));
+    assert_eq!(
+        strip_tenant_sealed_datamap_uri(&sealed_a),
+        Some(sealed_a.as_str())
+    );
+
+    let uri = format!("{TENANT_SEALED_DATAMAP_URI_PREFIX}{}", sealed_a.as_str());
+    assert!(!is_tenant_sealed_datamap_raw(&uri));
+    assert!(is_tenant_sealed_datamap_uri(&uri));
+    assert_eq!(
+        strip_tenant_sealed_datamap_uri(&uri),
+        Some(sealed_a.as_str())
+    );
+    assert!(!is_tenant_sealed_datamap_uri(&format!(
+        "{TENANT_SEALED_DATAMAP_URI_PREFIX}{uri}"
+    )));
+
+    let opened_raw = open_tenant_sealed_datamap_v1(&master_key, &sealed_a).unwrap();
+    let opened_uri = open_tenant_sealed_datamap_v1(&master_key, &uri).unwrap();
+    let opened_kp = kp.open_sealed_datamap(&uri).unwrap();
+    assert_eq!(opened_raw.as_str(), dm_json);
+    assert_eq!(opened_uri.as_str(), dm_json);
+    assert_eq!(opened_kp.as_str(), dm_json);
+}
+
+#[test]
+fn tenant_datamap_golden_kat_vector_matches_server_wire_format() {
+    const KAT_FP: &str = "a12fdd1e6443c4e0a712182f012227b2";
+    const KAT_PK_HEAD: &str = "ed2bdd6b286c847139b2ae737a5544c9";
+    const KAT_PK_TAIL: &str = "7e2fa02906bfd531b58798286848f3ae";
+    const KAT_PK_BLAKE3: &str = "a12fdd1e6443c4e0a712182f012227b2164783fc6c7e335e06a4ff42767033df";
+    const KAT_S3DM1: &str = "s3dm1:Nj-PrFuj8eRNb6L2JowDgVxtgx99VUfaTV8D6zBfanYCJUA_6-PjAEp63ELgYdb-KDtgiQqEhdu6TNGdkZ_mcrYR1JJWRxmT9_5xcMkG5HPIKJxiDFwDUHHPMFRc5SQMIq-xh9WsfHR0GwOl9OdfJPwbHLEe3aSUSACeOVwELlp--smGzdxjvJQH96iAh2ko_jpnqYAMaDHXtKv4oewx2PB-1M4qpUQwuA7oBmjw8WRbVp9VzuQ8_LmbQsquu_SfWaa3h_eVENqS00W5lJA0rtnGi33K1elLGo4g5Ex1HIUwmKkAB9btVUQ1O3fOrxK6k1_szXxa3jbl0PadWAPBV8ZmIkYS_G7Azcsh3RgvAfF_hCWi59orzBm_QaHB4bm6uRc-hG8iFtUD5VqsQOhCwvIrBoXNbu3Mh6LXgwjus2nrJd_iHAgolzPH0RM82ufrs0cvDMF8kxrG0cKxSb73KjphLdyRXvyH5HvRh2ihNXQ8fk2RPlKH1WRl4D-kQdI6Qeq6Fs2NrokDyI5ZQgHXhQGdcyWw1HS9G4x5WPZDeFnMf96dcTm9SO2ObsWkUWjAjk6Hd5QM-0iEQoWy_RURNAUxpD4T1fVNxZsLWmjxhXwpixYlDbAhV-oh2V8_VpcS-xQWspE0cwb3PBOPpGClZZE-yM0VBqfxp4594U-f7UxBDWkT_WjtDJ-t5jA_C5StNGwdZtBm5zx3ZN5HFLR_rxbcWWBIL9s6ob2c1SzZvBg7A_dLYJoEz-e0qJ3eRHDVRadAMPXM7WqKXVRzD_6LgXfT56URgP554N0TRxN7iv58r22JbKdjxD3obMpRjuJlAmqD7aaML9RJOoXg6c1WHXgM2aEg_ZdCQdY-l1ui623pWtpulVIWHiqWHFSIc0aK8zilHO0y8zA8Uf31y3XLDkz6nbkRfYRXpE5gGZMrNP9DUYj9UcSs8fVqRWOD44DOZ202ZXmC5R_sE0mwLtFS-hO3xqn9zwWgGAg0VhRE5oYrADauNedw0uUw8eZy2-kqgZkSpiaUtubZQIKe2qvBwy6CpmlIF2Rb_RuPCF7xXvvP6bshJuzkcxtOWOgbddfK7mkQEibdd5WkTmg0bQV8lTcb9Q2pdou04UBVjzfdC_GdYU_DYdtu1LV_EFdHqM-GBV43lMyuDZSSw30ThI4o-TbBAThjCh9P8cd84OUClyXyyYAUkXvkXySsu7WsnIIyUp0rc8xecf6mLu83Mv0OK4_4zxPmtZTNu59kxuTgKhnuIP8Q8IRxqwefh_a7KsKJcDfoOUZOI-wo4PXLdXmv0gpSeiqKk5he93Q9yiko33yjkTwTTxT6qMywsV8EIYwiI0ZugSF4Q1G2ntu39lB1Ci5DFbgUWJXmCZ6TuBBuJlHMoEcFyCSScPu6L5CKCI8TjgDACcC4bAdJPpGi5oz1XEn3jqTC-EBHWZm2GbsNYiE1U-F7oOzqKTMhvPsJTrNRJziiNuCxCjlJj-kc10ni6fopuUCfQaXCH72N8woLMs_wscC05GNgHLVxhS73BqohtFed0k1NBzsxW8nxrp8g8DQHfwvZ2Nj_MhNGMrOfrx3wzrNgNQh9h-w0vdMlHIzj0hr5spzQzCsye9ZI5ovclyJTwTPiT2PvnXQyf-NAHRTgMprSY4w8d6EJTTPfMAPYoZJWELUNVfqj5CnAwf3AXivxXGVS5t2nkBt-OUamEoSBaokPGxOB3gK8eUln7wi6oh7O3Ugf0hAcwR4z_855y8dp58eRfuLTMU5qn1ZEyKOM1kidWSsmXfTFsCfRSC5vrEglfDcha58WdlgcQZlBqYnhq4hOR6fLiHq4zKqEu4AxsvKp36f4iwxMdK3e7zQ3OmVNSJNN0ffN1nwPNpmIRiMIpVosBqDcD9TZAxMkX7u9RtGQ1kiPaq9Qmq3hcM2mOsWw-gI7shAygnhs7PQY9VWEBOCGXa1QpCSsViXbqFDh612rwXGSA0PL-sseW9u2f9Kom3x0qDjWrWvAbyF5GLlrZJGNmDC1txv1vN4iRw-GP5WRhc-f3ixOii6zHxvNFt_2bdzxsNRwqnHR2u5qaueQPKi4iVKcfbez3d6ftG36bqYxja62_w0E75DEq-6S4oIzq2t17mTMDsSdPfAO0QT50uKqyu1OtwS3DxG4qofblc9lWgCEJZenxZCNwRfp_Km_l3E9fmIMB1wJA1xI5rHc57IfSSw72gXQ_rIbVgR0uhDf_BL94-rFV8x5YhrFgss87wxArdOcv5c-LbCAWmYkYQ7mMd3sXhMjqU7wYC0RlHK1hxdhWWodUlM";
+
+    let master_key = [0x33u8; 32];
+    let pk = derive_tenant_datamap_pubkey_v1(&master_key).unwrap();
+    assert_eq!(tenant_datamap_pubkey_fingerprint_hex(&pk), KAT_FP);
+    assert_eq!(hex::encode(&pk[..16]), KAT_PK_HEAD);
+    assert_eq!(hex::encode(&pk[pk.len() - 16..]), KAT_PK_TAIL);
+    assert_eq!(hex::encode(blake3::hash(&pk).as_bytes()), KAT_PK_BLAKE3);
+
+    assert!(is_tenant_sealed_datamap_raw(KAT_S3DM1));
+    let opened = open_tenant_sealed_datamap_v1(&master_key, KAT_S3DM1).unwrap();
+    let opened_uri = open_tenant_sealed_datamap_v1(
+        &master_key,
+        &format!("{TENANT_SEALED_DATAMAP_URI_PREFIX}{KAT_S3DM1}"),
+    )
+    .unwrap();
+    assert_eq!(opened.as_str(), opened_uri.as_str());
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (expected_dm, _chunks) =
+            self_encryption::encrypt(bytes::Bytes::from(vec![0x5Au8; 4096])).unwrap();
+        let parsed: self_encryption::DataMap = serde_json::from_str(&opened).unwrap();
+        assert_eq!(parsed, expected_dm);
+    }
+}
+
+#[test]
+fn tenant_datamap_rejects_zero_master_key_and_invalid_public_keys() {
+    let zero_key = [0u8; 32];
+    assert_eq!(
+        derive_tenant_datamap_pubkey_v1(&zero_key).unwrap_err().code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+    assert_eq!(
+        derive_tenant_datamap_keypair_v1(&zero_key)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+
+    let pk = derive_tenant_datamap_pubkey_v1(&[0x51u8; 32]).unwrap();
+    let empty_dm = r#"{"chunk_identifiers":[],"child":null}"#;
+
+    let mut zero_xpk = pk;
+    zero_xpk[..32].fill(0);
+    assert!(validate_tenant_datamap_pubkey(&zero_xpk).is_err());
+    assert!(seal_tenant_datamap_v1(&zero_xpk, empty_dm).is_err());
+    assert!(decode_tenant_datamap_pubkey_b64(
+        &encode_tenant_datamap_pubkey_b64(&zero_xpk).unwrap()
+    )
+    .is_err());
+
+    let mut bad_ek = pk;
+    bad_ek[32..].fill(0xFF);
+    assert!(validate_tenant_datamap_pubkey(&bad_ek).is_err());
+    assert!(seal_tenant_datamap_v1(&bad_ek, empty_dm).is_err());
+    assert!(
+        decode_tenant_datamap_pubkey_b64(&encode_tenant_datamap_pubkey_b64(&bad_ek).unwrap())
+            .is_err()
+    );
+
+    assert!(decode_tenant_datamap_pubkey_b64("AAAA").is_err());
+    let padded = format!("{}=", encode_tenant_datamap_pubkey_b64(&pk).unwrap());
+    assert!(decode_tenant_datamap_pubkey_b64(&padded).is_err());
+
+    let sealed = seal_tenant_datamap_v1(&pk, empty_dm).unwrap();
+    assert_eq!(
+        open_tenant_sealed_datamap_v1(&zero_key, &sealed)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::MissingVaultKey
+    );
+}
+
+#[test]
+fn tenant_datamap_rejects_wrong_key_tampering_low_order_points_and_bad_prefixes() {
+    let key_owner = [0x71u8; 32];
+    let key_other = [0x72u8; 32];
+    let pk_owner = derive_tenant_datamap_pubkey_v1(&key_owner).unwrap();
+    let h0 = "aa".repeat(32);
+    let h1 = "bb".repeat(32);
+    let dm_json = format!(
+        r#"{{"chunk_identifiers":[{{"index":0,"dst_hash":"{h0}","src_hash":"{h1}","src_size":512}}],"child":null}}"#
+    );
+    let sealed = seal_tenant_datamap_v1(&pk_owner, &dm_json).unwrap();
+
+    // Wrong master key must fail AEAD authentication.
+    assert_eq!(
+        open_tenant_sealed_datamap_v1(&key_other, &sealed)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::AeadDecryptionFailed
+    );
+
+    // Malformed prefixes, padding, whitespace, and short strings fail closed.
+    for bad in [
+        "",
+        "s3dm1:",
+        "s3dm1:short",
+        "enc:00112233",
+        "autonomi://{}",
+        "autonomi-sealed://enc:0011",
+    ] {
+        assert!(!is_tenant_sealed_datamap_uri(bad));
+        assert!(open_tenant_sealed_datamap_v1(&key_owner, bad).is_err());
+    }
+    let padded = format!("{}=", sealed.as_str());
+    assert!(!is_tenant_sealed_datamap_uri(&padded));
+    assert!(open_tenant_sealed_datamap_v1(&key_owner, &padded).is_err());
+
+    let raw_b64 = sealed.strip_prefix(TENANT_SEALED_DATAMAP_PREFIX).unwrap();
+    let raw = crate::share_links::decode_base64url_nopad_bounded(
+        raw_b64,
+        MAX_TENANT_SEALED_DATAMAP_BYTES,
+    )
+    .unwrap();
+
+    // Low-order ephemeral X25519 points (0, 1, both canonical order-8 points, p-1, p, p+1) must fail closed.
+    let low_order_points: [[u8; 32]; 7] = [
+        [0u8; 32],
+        {
+            let mut p = [0u8; 32];
+            p[0] = 1;
+            p
+        },
+        [
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
+        ],
+        [
+            0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83,
+            0xef, 0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd,
+            0xd0, 0x9f, 0x11, 0x57,
+        ],
+        [
+            0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ],
+        [
+            0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ],
+        [
+            0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ],
+    ];
+    for pt in low_order_points {
+        let mut mutated = raw.to_vec();
+        mutated[..32].copy_from_slice(&pt);
+        let token = format!(
+            "{TENANT_SEALED_DATAMAP_PREFIX}{}",
+            crate::share_links::encode_base64url_nopad(&mutated)
+                .unwrap()
+                .as_str()
+        );
+        assert_eq!(
+            open_tenant_sealed_datamap_v1(&key_owner, &token)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::OutOfBandCoordinateInvalid
+        );
+    }
+
+    // Tampered ML-KEM-768 ciphertext byte fails closed.
+    let mut bad_ct = raw.to_vec();
+    bad_ct[32 + 19] ^= 0x80;
+    let bad_ct_token = format!(
+        "{TENANT_SEALED_DATAMAP_PREFIX}{}",
+        crate::share_links::encode_base64url_nopad(&bad_ct)
+            .unwrap()
+            .as_str()
+    );
+    assert_eq!(
+        open_tenant_sealed_datamap_v1(&key_owner, &bad_ct_token)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::AeadDecryptionFailed
+    );
+
+    // Tampered AEAD tag byte fails closed.
+    let mut bad_tag = raw.to_vec();
+    *bad_tag.last_mut().unwrap() ^= 0x01;
+    let bad_tag_token = format!(
+        "{TENANT_SEALED_DATAMAP_PREFIX}{}",
+        crate::share_links::encode_base64url_nopad(&bad_tag)
+            .unwrap()
+            .as_str()
+    );
+    assert_eq!(
+        open_tenant_sealed_datamap_v1(&key_owner, &bad_tag_token)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::AeadDecryptionFailed
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn tenant_datamap_rejects_non_utf8_non_json_invalid_schema_and_oversized_payloads() {
+    let master_key = [0x88u8; 32];
+    let pk = derive_tenant_datamap_pubkey_v1(&master_key).unwrap();
+
+    // Non-UTF-8 plaintext sealed with valid hybrid-PQ key must fail closed.
+    let bad_utf8 = seal_raw_bytes_as_s3dm1_for_test(&pk, &[0xFF, 0xFE, 0xFD, 0xFC]);
+    assert_eq!(
+        open_tenant_sealed_datamap_v1(&master_key, &bad_utf8)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::OutOfBandCoordinateInvalid
+    );
+
+    // Valid UTF-8 non-JSON, wrong JSON schema, and invalid chunk hash hex must fail closed.
+    let bad_hash = "zz".repeat(32);
+    let invalid_hash_json = format!(
+        r#"{{"chunk_identifiers":[{{"index":0,"dst_hash":"{bad_hash}","src_hash":"{bad_hash}","src_size":1}}],"child":null}}"#
+    );
+    for payload in [
+        "not json at all",
+        r#"{"hello":"world"}"#,
+        r#"[1,2,3]"#,
+        invalid_hash_json.as_str(),
+    ] {
+        assert!(seal_tenant_datamap_v1(&pk, payload).is_err());
+        let forged = seal_raw_bytes_as_s3dm1_for_test(&pk, payload.as_bytes());
+        assert_eq!(
+            open_tenant_sealed_datamap_v1(&master_key, &forged)
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::OutOfBandCoordinateInvalid
+        );
+    }
+
+    // Oversized DataMap JSON (> 64 KiB) fails both sealing and opening.
+    let huge_infos: Vec<serde_json::Value> = (0..500)
+        .map(|i| {
+            serde_json::json!({
+                "index": i,
+                "dst_hash": hex::encode([(i & 0xff) as u8; 32]),
+                "src_hash": hex::encode([((i >> 8) & 0xff) as u8; 32]),
+                "src_size": 4096,
+            })
+        })
+        .collect();
+    let huge_json = serde_json::json!({
+        "chunk_identifiers": huge_infos,
+        "child": null,
+    })
+    .to_string();
+    assert!(huge_json.len() > MAX_TENANT_SEALED_DATAMAP_JSON_BYTES);
+    assert_eq!(
+        seal_tenant_datamap_v1(&pk, &huge_json).unwrap_err().code,
+        S3nomiErrorCode::OutOfBandCoordinateInvalid
+    );
+    let forged_huge = seal_raw_bytes_as_s3dm1_for_test(&pk, huge_json.as_bytes());
+    assert!(!is_tenant_sealed_datamap_uri(&forged_huge));
+    assert_eq!(
+        open_tenant_sealed_datamap_v1(&master_key, &forged_huge)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::OutOfBandCoordinateInvalid
+    );
+}

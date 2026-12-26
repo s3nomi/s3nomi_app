@@ -1961,3 +1961,120 @@ fn cli_sign_release_artifacts_dir_enables_update_apply_and_sign_ffi_lib_stays_is
         .expect("run self-verify missing archive");
     assert!(!sv_missing.status.success());
 }
+
+#[test]
+fn cli_help_documents_global_ipv4_only_flag() {
+    let out = Command::new(cli_bin())
+        .arg("--help")
+        .output()
+        .expect("run s3nomi-cli --help");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("--ipv4-only"),
+        "expected --ipv4-only in --help output: {stdout}"
+    );
+}
+
+#[test]
+fn cli_ipv4_only_flag_rejects_ipv6_only_custom_seed_fail_closed() {
+    let tmp = TempDirGuard::new("ipv4_only_flag_v6_seed");
+    let out = Command::new(cli_bin())
+        .args([
+            "--json",
+            "--ipv4-only",
+            "--state-dir",
+            &tmp.path().display().to_string(),
+            "--oob-seed",
+            "/ip6/2001:db8::1/udp/12000/quic",
+            "doctor",
+            "--offline",
+        ])
+        .output()
+        .expect("run s3nomi-cli --ipv4-only with ipv6-only seed");
+    assert!(
+        !out.status.success(),
+        "expected failure for IPv6-only seed under --ipv4-only"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("InvalidEndpoint"),
+        "expected InvalidEndpoint error, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("/ip6/"),
+        "expected /ip6/ diagnostic detail, got: {stderr}"
+    );
+}
+
+#[test]
+fn cli_ipv4_only_env_var_rejects_ipv6_only_custom_seed_fail_closed() {
+    let tmp = TempDirGuard::new("ipv4_only_env_v6_seed");
+    for val in ["1", "true"] {
+        let out = Command::new(cli_bin())
+            .env("S3NOMI_IPV4_ONLY", val)
+            .args([
+                "--state-dir",
+                &tmp.path().display().to_string(),
+                "--oob-seed",
+                "/ip6/2001:db8::2/udp/12000/quic",
+                "doctor",
+                "--offline",
+            ])
+            .output()
+            .expect("run s3nomi-cli with S3NOMI_IPV4_ONLY");
+        assert!(
+            !out.status.success(),
+            "expected failure for IPv6-only seed under S3NOMI_IPV4_ONLY={val}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("InvalidEndpoint"),
+            "expected InvalidEndpoint error for S3NOMI_IPV4_ONLY={val}, got: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn cli_ipv4_only_flag_allows_mixed_ipv6_and_ipv4_seeds_by_filtering_ipv6() {
+    let tmp = TempDirGuard::new("ipv4_only_mixed_seeds");
+    let out = Command::new(cli_bin())
+        .args([
+            "--ipv4-only",
+            "--state-dir",
+            &tmp.path().display().to_string(),
+            "--oob-seed",
+            "/ip6/2001:db8::1/udp/12000/quic",
+            "--oob-seed",
+            "/ip4/198.51.100.10/udp/12001/quic",
+            "doctor",
+            "--offline",
+        ])
+        .output()
+        .expect("run s3nomi-cli --ipv4-only with mixed seeds");
+    assert!(
+        out.status.success(),
+        "expected success when IPv4 seed remains after filtering IPv6: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn cli_ipv4_only_flag_accepted_after_subcommand() {
+    let tmp = TempDirGuard::new("ipv4_only_after_subcmd");
+    let out = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &tmp.path().display().to_string(),
+            "doctor",
+            "--offline",
+            "--ipv4-only",
+        ])
+        .output()
+        .expect("run s3nomi-cli doctor --offline --ipv4-only");
+    assert!(
+        out.status.success(),
+        "expected global --ipv4-only accepted after subcommand: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

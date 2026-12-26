@@ -891,8 +891,12 @@ impl MockS3Store {
                 );
             }
             if req.method == "GET" && req.path == "/_s3nomi/notices" {
-                let body = serde_json::json!({ "notices": self.notices }).to_string();
                 let pending = self.pending_notices_count();
+                let body = serde_json::json!({
+                    "pending_notices": pending,
+                    "notices": self.notices,
+                })
+                .to_string();
                 return MockHttpResponse::status(200)
                     .with_header("x-s3nomi-pending-notices", pending.to_string())
                     .with_json(body);
@@ -907,8 +911,8 @@ impl MockS3Store {
                             notice.acknowledged = true;
                             let pending = self.pending_notices_count();
                             let body = serde_json::json!({
-                                "acknowledged": true,
-                                "pending_notices": pending,
+                                "status": "acknowledged",
+                                "notice_id": clean_id,
                             })
                             .to_string();
                             return MockHttpResponse::status(200)

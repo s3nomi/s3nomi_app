@@ -20,7 +20,7 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = win32_security::FILE_FLAG_OPEN_REPARSE
 
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
-fn is_symlink_or_reparse_metadata(meta: &std::fs::Metadata) -> bool {
+pub fn is_symlink_or_reparse_metadata(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         win32_security::is_windows_reparse_point_metadata(meta)
@@ -28,6 +28,730 @@ fn is_symlink_or_reparse_metadata(meta: &std::fs::Metadata) -> bool {
     #[cfg(not(windows))]
     {
         meta.file_type().is_symlink()
+    }
+}
+
+#[cfg(unix)]
+struct UnixDirGuard(*mut libc::DIR);
+
+#[cfg(unix)]
+impl UnixDirGuard {
+    fn from_dup_fd(fd: libc::c_int) -> std::io::Result<Self> {
+        let dup_fd = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if dup_fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let dp = unsafe { libc::fdopendir(dup_fd) };
+        if dp.is_null() {
+            let err = std::io::Error::last_os_error();
+            unsafe {
+                libc::close(dup_fd);
+            }
+            return Err(err);
+        }
+        Ok(Self(dp))
+    }
+
+    fn as_ptr(&self) -> *mut libc::DIR {
+        self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UnixDirGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                libc::closedir(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn open_dir_nofollow_unix(path_c: &std::ffi::CStr) -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+
+    let raw = loop {
+        let rc = unsafe {
+            libc::open(
+                path_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if rc >= 0 {
+            break rc;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(err);
+    };
+    // SAFETY: `raw` is a freshly opened valid descriptor returned by `open`.
+    Ok(unsafe { std::fs::File::from_raw_fd(raw) })
+}
+
+#[cfg(unix)]
+fn openat_dir_nofollow_unix(
+    parent_fd: libc::c_int,
+    name_c: &std::ffi::CStr,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+
+    let raw = loop {
+        let rc = unsafe {
+            libc::openat(
+                parent_fd,
+                name_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if rc >= 0 {
+            break rc;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(err);
+    };
+    // SAFETY: `raw` is a freshly opened valid descriptor returned by `openat`.
+    Ok(unsafe { std::fs::File::from_raw_fd(raw) })
+}
+
+#[cfg(unix)]
+fn fstat_fd_unix(fd: libc::c_int) -> std::io::Result<libc::stat> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(st)
+}
+
+#[cfg(unix)]
+fn fstatat_nofollow_unix(
+    dir_fd: libc::c_int,
+    name_c: &std::ffi::CStr,
+) -> std::io::Result<libc::stat> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(dir_fd, name_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(st)
+}
+
+#[cfg(unix)]
+fn remove_dir_all_no_follow_unix(dir: &std::path::Path) -> Result<(), S3nomiError> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let Some(Component::Normal(root_name_os)) = dir.components().next_back() else {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Security error: refusing to recursively remove invalid directory path '{}'",
+            dir.display()
+        )));
+    };
+    let root_name_c = CString::new(root_name_os.as_bytes()).map_err(|_| {
+        S3nomiError::filesystem_security(format!(
+            "Security error: directory name contains null byte in '{}'",
+            dir.display()
+        ))
+    })?;
+    let root_parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let root_parent_c = CString::new(root_parent.as_os_str().as_bytes()).map_err(|_| {
+        S3nomiError::filesystem_security(format!(
+            "Security error: parent path contains null byte in '{}'",
+            dir.display()
+        ))
+    })?;
+
+    let root_parent_file = match open_dir_nofollow_unix(&root_parent_c) {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(()),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Security error: refusing to remove '{}' through symlink or non-directory parent: {e}",
+                dir.display()
+            )));
+        }
+        Err(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Failed opening parent directory of '{}' before removal: {e}",
+                dir.display()
+            )));
+        }
+    };
+
+    let root_lstat = match fstatat_nofollow_unix(root_parent_file.as_raw_fd(), &root_name_c) {
+        Ok(st) => st,
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(()),
+        Err(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Failed inspecting directory '{}' before removal: {e}",
+                dir.display()
+            )));
+        }
+    };
+    if stat_file_type_bits(&root_lstat) == STAT_IFLNK {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Security error: refusing to recursively remove symlink or reparse point '{}'",
+            dir.display()
+        )));
+    }
+    if stat_file_type_bits(&root_lstat) != STAT_IFDIR {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Security error: refusing to recursively remove non-directory '{}'",
+            dir.display()
+        )));
+    }
+
+    let root_file = match openat_dir_nofollow_unix(root_parent_file.as_raw_fd(), &root_name_c) {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(()),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Security error: refusing to recursively remove symlink or non-directory '{}': {e}",
+                dir.display()
+            )));
+        }
+        Err(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Failed opening directory '{}' without following symlinks: {e}",
+                dir.display()
+            )));
+        }
+    };
+    let root_fstat = fstat_fd_unix(root_file.as_raw_fd()).map_err(|e| {
+        S3nomiError::filesystem_security(format!(
+            "Failed verifying descriptor identity for '{}': {e}",
+            dir.display()
+        ))
+    })?;
+    if stat_file_type_bits(&root_fstat) != STAT_IFDIR
+        || root_fstat.st_dev != root_lstat.st_dev
+        || root_fstat.st_ino != root_lstat.st_ino
+    {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Security error: directory '{}' changed identity before removal",
+            dir.display()
+        )));
+    }
+
+    struct UnixRemoveFrame {
+        dir_file: std::fs::File,
+        name_c: CString,
+        dev: libc::dev_t,
+        ino: libc::ino_t,
+        pending_subdirs: Option<Vec<(CString, libc::dev_t, libc::ino_t)>>,
+    }
+
+    let mut stack = vec![UnixRemoveFrame {
+        dir_file: root_file,
+        name_c: root_name_c,
+        dev: root_fstat.st_dev,
+        ino: root_fstat.st_ino,
+        pending_subdirs: None,
+    }];
+
+    while let Some(mut frame) = stack.pop() {
+        let dir_fd = frame.dir_file.as_raw_fd();
+        if frame.pending_subdirs.is_none() {
+            let dp = UnixDirGuard::from_dup_fd(dir_fd).map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed enumerating directory descriptor during removal of '{}': {e}",
+                    dir.display()
+                ))
+            })?;
+            let mut subdirs: Vec<(CString, libc::dev_t, libc::ino_t)> = Vec::new();
+            let mut leaf_entries: Vec<CString> = Vec::new();
+
+            loop {
+                unsafe { clear_unix_errno() };
+                let ent = unsafe { libc::readdir(dp.as_ptr()) };
+                if ent.is_null() {
+                    let errno = unix_readdir_errno();
+                    if errno != 0 {
+                        let io_err = std::io::Error::from_raw_os_error(errno);
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Failed reading directory entry during removal of '{}': {io_err}",
+                            dir.display()
+                        )));
+                    }
+                    break;
+                }
+                let name_bytes = unsafe {
+                    let d_name = &(*ent).d_name as *const _ as *const libc::c_char;
+                    let len = libc::strlen(d_name);
+                    std::slice::from_raw_parts(d_name as *const u8, len).to_vec()
+                };
+                if name_bytes == b"." || name_bytes == b".." {
+                    continue;
+                }
+                let c_name = CString::new(name_bytes).map_err(|_| {
+                    S3nomiError::filesystem_security(format!(
+                        "Security error: encountered invalid directory entry name during removal of '{}'",
+                        dir.display()
+                    ))
+                })?;
+                let st = match fstatat_nofollow_unix(dir_fd, &c_name) {
+                    Ok(st) => st,
+                    Err(e) if e.raw_os_error() == Some(libc::ENOENT) => continue,
+                    Err(e) => {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Failed inspecting directory entry during removal of '{}': {e}",
+                            dir.display()
+                        )));
+                    }
+                };
+                if stat_file_type_bits(&st) == STAT_IFDIR {
+                    subdirs.push((c_name, st.st_dev, st.st_ino));
+                } else {
+                    leaf_entries.push(c_name);
+                }
+            }
+            drop(dp);
+
+            // Unlink non-directory entries after completing `readdir` so directory iteration never
+            // skips entries on filesystems sensitive to concurrent unlinks.
+            for leaf_name in leaf_entries {
+                if unsafe { libc::unlinkat(dir_fd, leaf_name.as_ptr(), 0) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::ENOENT) {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Failed unlinking entry during removal of '{}': {err}",
+                            dir.display()
+                        )));
+                    }
+                }
+            }
+
+            frame.pending_subdirs = Some(subdirs);
+        }
+
+        let next_subdir = frame.pending_subdirs.as_mut().and_then(Vec::pop);
+        if let Some((child_name, child_dev, child_ino)) = next_subdir {
+            match openat_dir_nofollow_unix(dir_fd, &child_name) {
+                Ok(child_file) => {
+                    let child_st = fstat_fd_unix(child_file.as_raw_fd()).map_err(|e| {
+                        S3nomiError::filesystem_security(format!(
+                            "Failed verifying subdirectory descriptor identity during removal of '{}': {e}",
+                            dir.display()
+                        ))
+                    })?;
+                    if stat_file_type_bits(&child_st) != STAT_IFDIR
+                        || child_st.st_dev != child_dev
+                        || child_st.st_ino != child_ino
+                    {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Security error: subdirectory changed identity during removal of '{}'",
+                            dir.display()
+                        )));
+                    }
+                    stack.push(frame);
+                    stack.push(UnixRemoveFrame {
+                        dir_file: child_file,
+                        name_c: child_name,
+                        dev: child_st.st_dev,
+                        ino: child_st.st_ino,
+                        pending_subdirs: None,
+                    });
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                    stack.push(frame);
+                }
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+                    // Entry raced into a symlink or non-directory between `fstatat` and `openat`:
+                    // unlink the entry itself without ever traversing it.
+                    if unsafe { libc::unlinkat(dir_fd, child_name.as_ptr(), 0) } != 0 {
+                        let unlink_err = std::io::Error::last_os_error();
+                        if unlink_err.raw_os_error() != Some(libc::ENOENT) {
+                            return Err(S3nomiError::filesystem_security(format!(
+                                "Failed unlinking raced entry during removal of '{}': {unlink_err}",
+                                dir.display()
+                            )));
+                        }
+                    }
+                    stack.push(frame);
+                }
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Failed opening subdirectory without following symlinks during removal of '{}': {e}",
+                        dir.display()
+                    )));
+                }
+            }
+            continue;
+        }
+
+        let parent_fd = stack
+            .last()
+            .map(|p| p.dir_file.as_raw_fd())
+            .unwrap_or_else(|| root_parent_file.as_raw_fd());
+        let verify_st = match fstatat_nofollow_unix(parent_fd, &frame.name_c) {
+            Ok(st) => st,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => continue,
+            Err(e) => {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Failed verifying directory identity before unlink during removal of '{}': {e}",
+                    dir.display()
+                )));
+            }
+        };
+        if stat_file_type_bits(&verify_st) != STAT_IFDIR
+            || verify_st.st_dev != frame.dev
+            || verify_st.st_ino != frame.ino
+        {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Security error: directory entry changed identity before unlink in '{}'",
+                dir.display()
+            )));
+        }
+        drop(frame.dir_file);
+        if unsafe { libc::unlinkat(parent_fd, frame.name_c.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ENOENT) {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Failed removing directory entry during removal of '{}': {err}",
+                    dir.display()
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[inline]
+unsafe fn clear_unix_errno() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        *libc::__errno_location() = 0;
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        *libc::__error() = 0;
+    }
+}
+
+#[cfg(unix)]
+#[inline]
+fn unix_readdir_errno() -> i32 {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(windows)]
+fn remove_dir_all_no_follow_windows(dir: &std::path::Path) -> Result<(), S3nomiError> {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::{AsRawHandle, OwnedHandle};
+
+    let root_meta = match std::fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Failed inspecting directory '{}' before removal: {e}",
+                dir.display()
+            )));
+        }
+    };
+    if is_symlink_or_reparse_metadata(&root_meta) {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Security error: refusing to recursively remove symlink or reparse point '{}'",
+            dir.display()
+        )));
+    }
+    if !root_meta.file_type().is_dir() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Security error: refusing to recursively remove non-directory '{}'",
+            dir.display()
+        )));
+    }
+
+    let root_handle = match win32_security::open_handle_reparse_safe(
+        dir,
+        win32_security::FILE_READ_ATTRIBUTES,
+        win32_security::FILE_SHARE_READ_WRITE,
+    ) {
+        Ok(h) => h,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Failed pinning directory '{}' without following reparse points: {e}",
+                dir.display()
+            )));
+        }
+    };
+    let root_ident = win32_security::query_handle_identity_and_verify_no_reparse(
+        root_handle.as_raw_handle(),
+        &dir.display().to_string(),
+    )?;
+    if !root_ident.is_directory() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Security error: refusing to recursively remove non-directory '{}'",
+            dir.display()
+        )));
+    }
+
+    struct WinRemoveFrame {
+        path: std::path::PathBuf,
+        expected_ident: win32_security::WinFileIdentity,
+        pinned_handle: Option<OwnedHandle>,
+        children_done: bool,
+    }
+
+    let mut stack = vec![WinRemoveFrame {
+        path: dir.to_path_buf(),
+        expected_ident: root_ident,
+        pinned_handle: Some(root_handle),
+        children_done: false,
+    }];
+
+    while let Some(frame) = stack.pop() {
+        if frame.children_done {
+            let cur_meta = match std::fs::symlink_metadata(&frame.path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Failed re-inspecting directory '{}' before removal: {e}",
+                        frame.path.display()
+                    )));
+                }
+            };
+            if is_symlink_or_reparse_metadata(&cur_meta) {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Security error: directory '{}' became a symlink or reparse point before removal",
+                    frame.path.display()
+                )));
+            }
+            let verify_handle = match win32_security::open_handle_reparse_safe(
+                &frame.path,
+                win32_security::FILE_READ_ATTRIBUTES,
+                win32_security::FILE_SHARE_READ_WRITE,
+            ) {
+                Ok(h) => h,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Failed re-verifying directory '{}' before removal: {e}",
+                        frame.path.display()
+                    )));
+                }
+            };
+            let verify_ident = win32_security::query_handle_identity_and_verify_no_reparse(
+                verify_handle.as_raw_handle(),
+                &frame.path.display().to_string(),
+            )?;
+            if !verify_ident.is_directory() || !verify_ident.matches_identity(&frame.expected_ident)
+            {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Security error: directory '{}' changed identity before removal",
+                    frame.path.display()
+                )));
+            }
+            // Drop the pinned handle (which withheld `FILE_SHARE_DELETE`) only immediately
+            // before `remove_dir`, after identity and non-reparse verification succeed.
+            // While `frame.path` is a subdirectory, its parent's pinned handle stays on `stack`.
+            // The parent of the top-level `dir` is not pinned so shared parents such as `%TEMP%`
+            // are not transiently blocked from unrelated concurrent operations.
+            drop(verify_handle);
+            drop(frame.pinned_handle);
+            match std::fs::remove_dir(&frame.path) {
+                Ok(()) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Failed removing directory '{}': {e}",
+                        frame.path.display()
+                    )));
+                }
+            }
+        }
+
+        let pinned_handle = match frame.pinned_handle {
+            Some(h) => h,
+            None => match win32_security::open_handle_reparse_safe(
+                &frame.path,
+                win32_security::FILE_READ_ATTRIBUTES,
+                win32_security::FILE_SHARE_READ_WRITE,
+            ) {
+                Ok(h) => h,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Failed pinning directory '{}' during removal: {e}",
+                        frame.path.display()
+                    )));
+                }
+            },
+        };
+        let cur_ident = win32_security::query_handle_identity_and_verify_no_reparse(
+            pinned_handle.as_raw_handle(),
+            &frame.path.display().to_string(),
+        )?;
+        if !cur_ident.is_directory() || !cur_ident.matches_identity(&frame.expected_ident) {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Security error: directory '{}' changed identity before enumeration",
+                frame.path.display()
+            )));
+        }
+
+        // Keep `pinned_handle` open on `stack` with `FILE_SHARE_READ_WRITE` (withholding
+        // `FILE_SHARE_DELETE`) across `read_dir` and all descendant deletions so NTFS prevents
+        // rename/delete swaps of any active ancestor during enumeration.
+        let entries = match std::fs::read_dir(&frame.path) {
+            Ok(it) => it,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(S3nomiError::filesystem_security(format!(
+                    "Failed reading directory '{}' during removal: {e}",
+                    frame.path.display()
+                )));
+            }
+        };
+        stack.push(WinRemoveFrame {
+            path: frame.path,
+            expected_ident: frame.expected_ident,
+            pinned_handle: Some(pinned_handle),
+            children_done: true,
+        });
+        for entry_res in entries {
+            let entry = entry_res.map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed iterating directory entry during removal: {e}"
+                ))
+            })?;
+            let path = entry.path();
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Failed inspecting '{}' during removal: {e}",
+                        path.display()
+                    )));
+                }
+            };
+            if is_symlink_or_reparse_metadata(&meta) {
+                // On Windows, `meta.file_type().is_dir()` returns `false` for directory symlinks
+                // (`mklink /D`); inspect raw Win32 attributes to choose `RemoveDirectoryW` vs
+                // `DeleteFileW`.
+                if win32_security::is_windows_directory_attr(meta.file_attributes()) {
+                    if let Err(e) = std::fs::remove_dir(&path) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            return Err(S3nomiError::filesystem_security(format!(
+                                "Failed removing directory reparse point '{}': {e}",
+                                path.display()
+                            )));
+                        }
+                    }
+                } else if let Err(e) = std::fs::remove_file(&path) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Failed removing file reparse point '{}': {e}",
+                            path.display()
+                        )));
+                    }
+                }
+            } else if meta.file_type().is_dir() {
+                let child_handle = match win32_security::open_handle_reparse_safe(
+                    &path,
+                    win32_security::FILE_READ_ATTRIBUTES,
+                    win32_security::FILE_SHARE_READ_WRITE,
+                ) {
+                    Ok(h) => h,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        return Err(S3nomiError::filesystem_security(format!(
+                            "Failed pinning subdirectory '{}' during removal: {e}",
+                            path.display()
+                        )));
+                    }
+                };
+                let child_ident = win32_security::query_handle_identity_and_verify_no_reparse(
+                    child_handle.as_raw_handle(),
+                    &path.display().to_string(),
+                )?;
+                if !child_ident.is_directory() {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Security error: subdirectory '{}' is no longer a directory",
+                        path.display()
+                    )));
+                }
+                drop(child_handle);
+                stack.push(WinRemoveFrame {
+                    path,
+                    expected_ident: child_ident,
+                    pinned_handle: None,
+                    children_done: false,
+                });
+            } else if let Err(e) = std::fs::remove_file(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(S3nomiError::filesystem_security(format!(
+                        "Failed removing file '{}': {e}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recursively removes `dir` without following symlinks or Windows NTFS directory junctions /
+/// reparse points.
+///
+/// Missing paths return `Ok(())`. If `dir` itself is a symlink/reparse point or non-directory,
+/// returns `FilesystemSecurity` without deleting it or touching its target. Nested symlink or
+/// reparse entries are unlinked directly without recursing into their targets.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn remove_dir_all_no_follow(dir: &std::path::Path) -> Result<(), S3nomiError> {
+    #[cfg(unix)]
+    {
+        remove_dir_all_no_follow_unix(dir)
+    }
+    #[cfg(windows)]
+    {
+        remove_dir_all_no_follow_windows(dir)
     }
 }
 
@@ -1035,7 +1759,7 @@ fn prepare_canonical_parent_and_leaf_with_mode(
         cur.as_path()
     };
 
-    let canonical_parent = std::fs::canonicalize(effective_parent).map_err(|e| {
+    let canonical_parent = canonicalize_long_path_safe(effective_parent).map_err(|e| {
         S3nomiError::internal(format!(
             "Failed to canonicalize parent directory '{}': {e}",
             effective_parent.display()
@@ -1459,6 +2183,15 @@ pub fn open_verified_file_write_nofollow(
     path: &std::path::Path,
     display_target: &std::path::Path,
 ) -> Result<std::fs::File, S3nomiError> {
+    open_verified_file_write_nofollow_with_acl_policy(path, display_target, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_verified_file_write_nofollow_with_acl_policy(
+    path: &std::path::Path,
+    display_target: &std::path::Path,
+    allow_non_persistent_acl: bool,
+) -> Result<std::fs::File, S3nomiError> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -1534,6 +2267,7 @@ pub fn open_verified_file_write_nofollow(
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        let _ = allow_non_persistent_acl;
     }
     #[cfg(windows)]
     {
@@ -1542,7 +2276,7 @@ pub fn open_verified_file_write_nofollow(
         if let Err(e) = win32_security::apply_win32_owner_only_dacl_on_handle(
             file.as_raw_handle(),
             false,
-            true,
+            allow_non_persistent_acl,
             &label,
         ) {
             drop(file);
@@ -1603,7 +2337,9 @@ pub fn open_secure_daemon_file_write(path: &std::path::Path) -> Result<std::fs::
         let _ = std::fs::remove_file(path);
     }
 
-    open_verified_file_write_nofollow(path, path).map_err(|e| {
+    // Local daemon state files (credentials.env, server.pid, server.log) must never be written
+    // onto non-ACL FAT32/exFAT volumes: fail closed and unlink before any bytes are written.
+    open_verified_file_write_nofollow_with_acl_policy(path, path, false).map_err(|e| {
         if e.code == S3nomiErrorCode::FilesystemSecurity {
             e
         } else {
@@ -3326,28 +4062,24 @@ pub fn resolve_apple_app_private_s3nomi_dir_from_dirs(
 fn resolve_app_private_s3nomi_dir() -> Result<std::path::PathBuf, S3nomiError> {
     #[cfg(target_os = "android")]
     {
-        let mut found = None;
         if let Ok(cmdline) = std::fs::read("/proc/self/cmdline") {
             if downloads_dir::parse_android_package_from_cmdline(&cmdline).is_some() {
                 let euid = unsafe { libc::geteuid() };
-                found = Some(
-                    downloads_dir::resolve_android_app_private_files_dir_from_proc(
-                        &cmdline,
-                        euid,
-                        std::path::Path::new("/data/data"),
-                        std::path::Path::new("/data/user"),
+                let s3nomi_dir = downloads_dir::resolve_android_app_private_s3nomi_dir_from_proc(
+                    &cmdline,
+                    euid,
+                    std::path::Path::new("/data/data"),
+                    std::path::Path::new("/data/user"),
+                )
+                .ok_or_else(|| {
+                    S3nomiError::filesystem_security(
+                        "Refusing Android app-private configuration directory: failed ownership or symlink verification",
                     )
-                    .ok_or_else(|| {
-                        S3nomiError::filesystem_security(
-                            "Refusing Android app-private configuration directory: failed ownership or symlink verification",
-                        )
-                    })?,
-                );
+                })?;
+                return Ok(normalize_platform_system_root_path(&s3nomi_dir));
             }
         }
-        let base_dir: Option<std::path::PathBuf> = found
-            .or_else(dirs::config_dir)
-            .or_else(dirs::data_local_dir);
+        let base_dir: Option<std::path::PathBuf> = dirs::config_dir().or_else(dirs::data_local_dir);
         let base = base_dir.ok_or_else(|| {
             S3nomiError::filesystem_security(
                 "Unable to resolve app-private configuration directory",
@@ -5604,6 +6336,130 @@ mod tests {
                 String::from_utf8_lossy(rejected)
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_dir_all_no_follow_unlinks_symlinks_without_deleting_external_targets() {
+        let sandbox = unique_test_sandbox("rm_no_follow");
+        let external = sandbox.join("external_target");
+        std::fs::create_dir_all(&external).unwrap();
+        let sentinel = external.join("keep_me.txt");
+        std::fs::write(&sentinel, b"important").unwrap();
+
+        // Refusing a symlinked root directory leaves both the link target and sentinel intact.
+        let root_link = sandbox.join("root_link");
+        std::os::unix::fs::symlink(&external, &root_link).unwrap();
+        let err = remove_dir_all_no_follow(&root_link).unwrap_err();
+        assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+        assert!(root_link.symlink_metadata().is_ok());
+        assert!(sentinel.exists());
+
+        // Non-existent root returns Ok(()).
+        remove_dir_all_no_follow(&sandbox.join("does_not_exist")).unwrap();
+
+        // Nested symlinks inside a real deeply nested tree are unlinked without traversing into
+        // `external`.
+        let tree = sandbox.join("srv_dir");
+        let deep = tree.join("a/b/c/d/e/f");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("file.txt"), b"ok").unwrap();
+        std::os::unix::fs::symlink(&external, deep.join("ext_link")).unwrap();
+        std::os::unix::fs::symlink(&external, tree.join("a/ext_dir_link")).unwrap();
+        std::os::unix::fs::symlink(&sentinel, tree.join("file_link")).unwrap();
+        std::os::unix::fs::symlink(deep.join("nonexistent"), tree.join("dangling_link")).unwrap();
+
+        remove_dir_all_no_follow(&tree).unwrap();
+        assert!(!tree.exists());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"important");
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_dir_all_no_follow_rejects_regular_file_and_symlinked_parent() {
+        let sandbox = unique_test_sandbox("rm_no_follow_guards");
+        let real_parent = sandbox.join("real_parent");
+        let target_dir = real_parent.join("target_dir");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let sentinel = target_dir.join("keep.txt");
+        std::fs::write(&sentinel, b"stay").unwrap();
+
+        // Regular file root must be refused without deleting it.
+        let err = remove_dir_all_no_follow(&sentinel).unwrap_err();
+        assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"stay");
+
+        // Symlinked immediate parent must be refused by O_NOFOLLOW parent open.
+        let parent_link = sandbox.join("parent_link");
+        std::os::unix::fs::symlink(&real_parent, &parent_link).unwrap();
+        let err = remove_dir_all_no_follow(&parent_link.join("target_dir")).unwrap_err();
+        assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+        assert!(target_dir.exists());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"stay");
+
+        // Missing root parent returns Ok(()).
+        remove_dir_all_no_follow(&sandbox.join("missing_parent/child")).unwrap();
+
+        // Invalid trailing dot / root components fail closed.
+        assert_eq!(
+            remove_dir_all_no_follow(std::path::Path::new("."))
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+        assert_eq!(
+            remove_dir_all_no_follow(std::path::Path::new("/"))
+                .unwrap_err()
+                .code,
+            S3nomiErrorCode::FilesystemSecurity
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn prepare_canonical_download_target_omits_verbatim_prefix() {
+        let sandbox = unique_test_sandbox("canon_no_verbatim");
+        let target = sandbox.join("report.bin");
+        let resolved =
+            validate_and_prepare_download_target(target.to_str().unwrap(), false).unwrap();
+        let resolved_str = resolved.to_string_lossy();
+        assert!(
+            !resolved_str.starts_with(r"\\?\"),
+            "resolved download target must not retain Windows verbatim prefix: {resolved_str}"
+        );
+        assert_eq!(resolved.file_name().unwrap(), "report.bin");
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_secure_daemon_file_write_refuses_symlinks_and_writes_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let sandbox = unique_test_sandbox("daemon_file_write");
+        let target = sandbox.join("external.txt");
+        std::fs::write(&target, b"original").unwrap();
+        let link = sandbox.join("credentials.env");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = open_secure_daemon_file_write(&link).unwrap_err();
+        assert_eq!(err.code, S3nomiErrorCode::FilesystemSecurity);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+
+        let regular = sandbox.join("server.pid");
+        let _f = open_secure_daemon_file_write(&regular).unwrap();
+        let mode = std::fs::symlink_metadata(&regular)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 }
 

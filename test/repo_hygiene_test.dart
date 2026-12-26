@@ -2711,25 +2711,84 @@ mod tests {
       expect(parseHeaderList(harnessExposeJoined), equals(expectedSet));
       expect(e2eHarnessJs, contains("'x-amz-meta-s3n-bind'"));
 
+      const expectedAllowHeaders = <String>[
+        'authorization',
+        'cache-control',
+        'pragma',
+        'content-type',
+        'range',
+        'if-match',
+        'if-none-match',
+        'if-range',
+        'x-amz-date',
+        'x-amz-content-sha256',
+        'x-amz-meta-x-amz-key',
+        'x-amz-meta-x-amz-key-v2',
+        'x-amz-meta-s3n-bind',
+        'x-s3nomi-sync',
+        'x-s3nomi-standalone',
+        'x-s3nomi-versioning-mode',
+        'x-s3nomi-share-revoke-token',
+        'x-amz-copy-source',
+        'x-amz-metadata-directive',
+        'x-amz-meta-standalone',
+        'amz-sdk-invocation-id',
+      ];
+      expect(expectedAllowHeaders.length, equals(21));
+      final expectedAllowSet = expectedAllowHeaders.toSet();
+
       final nginxAllowMatch = RegExp(
         r'add_header\s+Access-Control-Allow-Headers\s+"([^"]+)"\s+always;',
       ).firstMatch(nginxConf);
       expect(nginxAllowMatch, isNotNull);
       final nginxAllowSet = parseHeaderList(nginxAllowMatch!.group(1)!);
+      expect(
+        nginxAllowSet,
+        equals(expectedAllowSet),
+        reason: 'deploy/nginx/s3nomi.conf Access-Control-Allow-Headers must match exact 21-header allowlist',
+      );
       final caddyAllowMatch = RegExp(
         r'Access-Control-Allow-Headers\s+"([^"]+)"',
       ).firstMatch(caddyConf);
       expect(caddyAllowMatch, isNotNull);
       final caddyAllowSet = parseHeaderList(caddyAllowMatch!.group(1)!);
-      for (final requiredHeader in const <String>[
-        'x-amz-meta-s3n-bind',
-        'x-amz-copy-source',
-        'x-amz-metadata-directive',
-        'x-amz-meta-standalone',
-      ]) {
-        expect(nginxAllowSet, contains(requiredHeader));
-        expect(caddyAllowSet, contains(requiredHeader));
-      }
+      expect(
+        caddyAllowSet,
+        equals(expectedAllowSet),
+        reason: 'deploy/caddy/Caddyfile Access-Control-Allow-Headers must match exact 21-header allowlist',
+      );
+
+      final harnessAllowListMatch = RegExp(
+        r'const\s+ALLOWED_CORS_HEADERS_LIST\s*=\s*\[([\s\S]*?)\];',
+      ).firstMatch(e2eHarnessJs);
+      expect(harnessAllowListMatch, isNotNull);
+      final harnessAllowListSet = RegExp(r"'([^']+)'")
+          .allMatches(harnessAllowListMatch!.group(1)!)
+          .map((m) => m.group(1)!.trim().toLowerCase())
+          .where((h) => h.isNotEmpty)
+          .toSet();
+      expect(
+        harnessAllowListSet,
+        equals(expectedAllowSet),
+        reason: 'test/web/browser_e2e_harness.mjs ALLOWED_CORS_HEADERS_LIST must match exact 21-header allowlist',
+      );
+      expect(harnessAllowListSet, isNot(contains('x-amz-meta-sync')));
+
+      final harnessAllowHeaderMatch = RegExp(
+        r'const\s+ALLOWED_CORS_ALLOW_HEADERS\s*=\s*([\s\S]*?);',
+      ).firstMatch(e2eHarnessJs);
+      expect(harnessAllowHeaderMatch, isNotNull);
+      final harnessAllowHeaderJoined = RegExp(r"'([^']+)'")
+          .allMatches(harnessAllowHeaderMatch!.group(1)!)
+          .map((m) => m.group(1)!)
+          .join('');
+      final harnessAllowHeaderSet = parseHeaderList(harnessAllowHeaderJoined);
+      expect(
+        harnessAllowHeaderSet,
+        equals(expectedAllowSet),
+        reason: 'test/web/browser_e2e_harness.mjs ALLOWED_CORS_ALLOW_HEADERS must match exact 21-header allowlist',
+      );
+      expect(harnessAllowHeaderSet, isNot(contains('x-amz-meta-sync')));
     });
 
     test('Production Nginx and Caddy revalidate un-hashed Dart/WASM entrypoints, enforce strict hash-free CSP, and preserve Nginx per-location security headers', () {
@@ -4659,7 +4718,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       }
     });
 
-    test('35.2 standalone web/share.{html,js} stays < 18 KiB, Flutter-free, inline-script-free, and SW-isolated', () {
+    test('standalone web/share.{html,js} stays < 18 KiB, Flutter-free, inline-script-free, and bypassed by both service workers', () {
       final shareHtmlFile = File('web/share.html');
       final shareJsFile = File('web/share.js');
       expect(shareHtmlFile.existsSync(), isTrue);
@@ -4676,6 +4735,8 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       final html = shareHtmlFile.readAsStringSync();
       final js = shareJsFile.readAsStringSync();
       final sw = File('web/flutter_service_worker.js').readAsStringSync();
+      final miniCoi = File('web/mini-coi.js').readAsStringSync();
+      final coiBootstrap = File('web/coi_bootstrap.js').readAsStringSync();
 
       // Zero inline <script> blocks and zero inline on*= event handlers.
       expect(
@@ -4711,10 +4772,36 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         expect(js.toLowerCase(), isNot(contains(forbidden.toLowerCase())));
       }
       expect(js, contains("'/pkg-oob/s3nomi_oob_wasm.js'"));
-      expect(sw, contains("reqUrl.pathname.startsWith('/s/')"));
-      expect(sw, contains("reqUrl.pathname === '/share.html'"));
-      expect(sw, contains("reqUrl.pathname === '/share.js'"));
-      expect(sw, contains("reqUrl.pathname.startsWith('/_s3nomi/shares/')"));
+      for (final (workerName, workerSrc) in <(String, String)>[
+        ('web/flutter_service_worker.js', sw),
+        ('web/mini-coi.js', miniCoi),
+      ]) {
+        expect(
+          workerSrc,
+          contains("reqUrl.pathname.startsWith('/s/')"),
+          reason: '$workerName must bypass /s/* share routes',
+        );
+        expect(
+          workerSrc,
+          contains("reqUrl.pathname === '/share.html'"),
+          reason: '$workerName must bypass /share.html',
+        );
+        expect(
+          workerSrc,
+          contains("reqUrl.pathname === '/share.js'"),
+          reason: '$workerName must bypass /share.js',
+        );
+        expect(
+          workerSrc,
+          contains("reqUrl.pathname.startsWith('/_s3nomi/shares/')"),
+          reason: '$workerName must bypass /_s3nomi/shares/* API routes',
+        );
+      }
+      expect(
+        coiBootstrap,
+        contains("sessionStorage.removeItem('__s3nomi_coi_reloaded')"),
+        reason: 'web/coi_bootstrap.js must clear __s3nomi_coi_reloaded once consumed on the non-COI fallback path',
+      );
     });
 
     test('35.3 rust/src/** and lib/** never generate S3 presigned GET URLs (X-Amz-Expires=)', () {

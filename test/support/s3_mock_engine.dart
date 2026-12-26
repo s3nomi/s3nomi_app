@@ -7,7 +7,9 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 's3_mock_models.dart';
+import 's3_mock_zk_inspector.dart';
 export 's3_mock_models.dart';
+export 's3_mock_zk_inspector.dart';
 
 class S3MockStoredObject {
   final String key;
@@ -36,7 +38,7 @@ class S3MockStoredObject {
     this.customMeta = const <String, String>{},
   }) : fileLength = fileLength ?? size;
 
-  String get etag => etagOverride ?? 'etag-${key.hashCode.abs()}';
+  String get etag => etagOverride ?? S3MockEngine.blake3Hex(bytes);
 
   S3MockStoredObject copyWith({
     Uint8List? bytes,
@@ -97,6 +99,9 @@ class S3MockStoredShare {
   final int? maxOpens;
   int openCount;
   bool adminDisabledLegal;
+  bool strikeApplied;
+  String? takedownReasonCode;
+  int? restoreEligibleAfterMs;
 
   S3MockStoredShare({
     required this.shareId,
@@ -110,12 +115,14 @@ class S3MockStoredShare {
     this.maxOpens,
     this.openCount = 0,
     this.adminDisabledLegal = false,
+    this.strikeApplied = false,
+    this.takedownReasonCode,
+    this.restoreEligibleAfterMs,
   });
 
   Map<String, Object?> toJsonRecord() => <String, Object?>{
     'share_id': shareId,
     'created_day_utc': createdAtMs ~/ 86400000,
-    'created_at_ms': createdAtMs,
     'expires_at_ms': expiresAtMs,
     'max_opens': maxOpens,
     'open_count': openCount,
@@ -132,6 +139,7 @@ class S3MockEngine {
   bool _initialTimeoutPresetServer;
   bool _initialEnforceZeroKnowledge;
   bool _initialSharesEligible;
+  final String? _initialAdminBearerToken;
 
   static const int kSigV4MaxClockSkewSecs = 900;
   static const int kSigV4ReplayWindowMs = 1200000;
@@ -141,12 +149,18 @@ class S3MockEngine {
   final Map<String, String> bucketOwners = <String, String>{};
   final Map<String, String> tenantByAccessKey = <String, String>{};
   final Set<String> deactivatedTenants = <String>{};
+  final Map<String, String> tenantDeactivationReasons = <String, String>{};
+  final Map<String, int> tenantTakedownStrikes = <String, int>{};
+  final Map<String, int> manifestRescueBytesByTenant = <String, int>{};
   final Map<String, int> _replayCache = <String, int>{};
   final Map<String, Map<int, Uint8List>> multipartUploads =
       <String, Map<int, Uint8List>>{};
+  final Map<String, Map<int, String>> multipartPartEtags =
+      <String, Map<int, String>>{};
   final Map<String, S3MockMultipartMeta> multipartUploadMeta =
       <String, S3MockMultipartMeta>{};
   final List<String> abortedUploadIds = <String>[];
+  final Set<String> completedUploadIds = <String>{};
   final Set<String> persistentBuckets = <String>{};
   final Set<String> extraListedBuckets = <String>{};
   final Map<String, String> credentials = <String, String>{};
@@ -183,6 +197,8 @@ class S3MockEngine {
   int _reqCounter = 0;
   int? mockNowMsOverride;
   String? activeMetricsToken;
+  String? adminBearerToken;
+  Map<String, Object?>? publishedReleaseWitness;
   String? metricsBodyOverride;
   String? gatewayTenantHeader;
   String? gatewayOwnerId;
@@ -195,8 +211,9 @@ class S3MockEngine {
     bool autoCommitSpooledOnManifest = false,
     bool syncCommitTimeoutMode = false,
     bool timeoutPresetServer = false,
-    bool enforceZeroKnowledgeInspection = false,
+    bool enforceZeroKnowledgeInspection = true,
     bool sharesEligible = false,
+    this.adminBearerToken,
   }) : defaultEnvelopeBytes = defaultEnvelopeBytes ?? Uint8List(0),
        _initialVerifySigV4 = verifySigV4,
        _initialAutoCommitSpooledOnManifest = autoCommitSpooledOnManifest,
@@ -204,6 +221,7 @@ class S3MockEngine {
        _initialTimeoutPresetServer = timeoutPresetServer,
        _initialEnforceZeroKnowledge = enforceZeroKnowledgeInspection,
        _initialSharesEligible = sharesEligible,
+       _initialAdminBearerToken = adminBearerToken,
        verifySigV4 = verifySigV4,
        autoCommitSpooledOnManifest = autoCommitSpooledOnManifest,
        syncCommitTimeoutMode = syncCommitTimeoutMode,
@@ -270,18 +288,28 @@ class S3MockEngine {
     manifestNdjsonStreamError = null;
     mockNowMsOverride = null;
     activeMetricsToken = null;
+    adminBearerToken = _initialAdminBearerToken;
+    publishedReleaseWitness = null;
     metricsBodyOverride = null;
     gatewayTenantHeader = null;
     gatewayOwnerId = null;
     buckets.clear();
     bucketOwners.clear();
     deactivatedTenants.clear();
+    tenantDeactivationReasons.clear();
+    tenantTakedownStrikes.clear();
+    manifestRescueBytesByTenant.clear();
     _replayCache.clear();
     multipartUploads.clear();
+    multipartPartEtags.clear();
     multipartUploadMeta.clear();
     abortedUploadIds.clear();
+    completedUploadIds.clear();
     spooledSyncKeysByBucket.clear();
     spooledStandaloneKeysByBucket.clear();
+    for (final s in shares.values) {
+      s.sealedBytes.fillRange(0, s.sealedBytes.length, 0);
+    }
     shares.clear();
     manifestOverrides.clear();
     tenantQuotaHeaders.clear();
@@ -1361,11 +1389,52 @@ class S3MockEngine {
         final share = shares[shareId];
         if (share != null) {
           share.adminDisabledLegal = disabled;
+          if (disabled) {
+            share.restoreEligibleAfterMs = _nowMs() + 14 * 86400000;
+            share.sealedBytes.fillRange(0, share.sealedBytes.length, 0);
+          } else {
+            share.restoreEligibleAfterMs = null;
+          }
         }
         return <String, Object?>{
           'ok': share != null,
           'shareId': shareId,
           'disabled': disabled,
+        };
+
+      case 'set_admin_token':
+        final tok = (payload['token'] as String?)?.trim();
+        adminBearerToken = (tok == null || tok.isEmpty) ? null : tok;
+        return const <String, Object?>{'ok': true};
+
+      case 'set_tenant_deactivation':
+        final tenant = (payload['tenant'] as String? ?? 'test-tenant').trim();
+        final reason = (payload['reason'] as String?)?.trim();
+        if (reason == null || reason.isEmpty) {
+          deactivatedTenants.remove(tenant);
+          tenantDeactivationReasons.remove(tenant);
+        } else {
+          deactivatedTenants.add(tenant);
+          tenantDeactivationReasons[tenant] = reason;
+        }
+        return <String, Object?>{
+          'ok': true,
+          'tenant': tenant,
+          'reason': reason,
+        };
+
+      case 'get_manifest_rescue_bytes':
+        final tenant = (payload['tenant'] as String? ?? 'test-tenant').trim();
+        return <String, Object?>{
+          'ok': true,
+          'tenant': tenant,
+          'bytes': manifestRescueBytesByTenant[tenant] ?? 0,
+        };
+
+      case 'get_published_release_witness':
+        return <String, Object?>{
+          'ok': true,
+          'witness': publishedReleaseWitness,
         };
 
       case 'seed_account_notices':
@@ -1542,6 +1611,14 @@ class S3MockEngine {
         return;
       }
 
+      // Loopback Bearer-authenticated `/_s3nomi/admin/*` control endpoints.
+      if (segments.length >= 3 &&
+          segments[0] == '_s3nomi' &&
+          segments[1] == 'admin') {
+        await _handleAdminRoute(req, segments, bodyBytes);
+        return;
+      }
+
       // Public / capability-only `/_s3nomi/shares/*` routes do not carry tenant SigV4 auth
       // (`HEAD`, `GET`, `POST /_s3nomi/shares/status`, `DELETE /_s3nomi/shares/{id}`).
       if (segments.length == 3 &&
@@ -1551,6 +1628,7 @@ class S3MockEngine {
               req.method == 'HEAD' ||
               req.method == 'DELETE' ||
               (req.method == 'POST' && segments[2] == 'status'))) {
+        _applySharesSecurityHeaders(req);
         final shareId = segments[2];
         if (req.method == 'HEAD') {
           await _handlePublicHeadShare(req, shareId);
@@ -1568,6 +1646,9 @@ class S3MockEngine {
           segments.length >= 2 &&
           segments[0] == '_s3nomi' &&
           (segments[1] == 'shares' || segments[1] == 'notices');
+      if (isJsonControlRoute) {
+        _applySharesSecurityHeaders(req);
+      }
       final methodUpper = req.method.toUpperCase();
       final nowMs = _nowMs();
       String? callerTenant;
@@ -1619,19 +1700,43 @@ class S3MockEngine {
         callerTenant = _resolveTenantForAccessKey(verifiedAk);
       }
 
-      _applyAdvisoryHeaders(req);
+      final effectiveDeactReason = _effectiveDeactivationReason(callerTenant);
+      _applyAdvisoryHeaders(
+        req,
+        callerTenant: callerTenant,
+        includeSharesEligible: false,
+      );
 
       if (req.method == 'GET' && segments.isEmpty) {
+        if (effectiveDeactReason != null) {
+          await _sendDeactivatedS3Error(req, effectiveDeactReason);
+          return;
+        }
         await _handleListBuckets(req, callerTenant: callerTenant);
         return;
       }
 
-      if (req.method == 'GET' &&
+      if ((req.method == 'GET' || req.method == 'HEAD') &&
           segments.length >= 3 &&
           segments[0] == '_s3nomi' &&
           segments[1] == 'manifest') {
+        if (effectiveDeactReason == 'payment_revoked' ||
+            effectiveDeactReason == 'suspended_abuse') {
+          await _sendS3ErrorXml(
+            req,
+            403,
+            'AccessDenied',
+            'Account is deactivated ($effectiveDeactReason); manifest rescue is disabled',
+          );
+          return;
+        }
         final targetBucket = segments[2];
-        await _handleManifest(req, targetBucket, callerTenant: callerTenant);
+        await _handleManifest(
+          req,
+          targetBucket,
+          callerTenant: callerTenant,
+          deactivationReason: effectiveDeactReason,
+        );
         return;
       }
 
@@ -1650,17 +1755,12 @@ class S3MockEngine {
       if (segments.length >= 2 &&
           segments[0] == '_s3nomi' &&
           segments[1] == 'notices') {
-        await _handleAccountNotices(req, segments);
+        await _handleAccountNotices(req, segments, callerTenant: callerTenant);
         return;
       }
 
-      if (lapsedNaturalExpiryMode) {
-        await _sendS3ErrorXml(
-          req,
-          403,
-          'SubscriptionLapsedNaturalExpiry',
-          'Subscription has lapsed; read-only manifest rescue up to 64 MiB remains available via /_s3nomi/manifest',
-        );
+      if (effectiveDeactReason != null) {
+        await _sendDeactivatedS3Error(req, effectiveDeactReason);
         return;
       }
 
@@ -1756,6 +1856,7 @@ class S3MockEngine {
           return;
         }
         req.response.statusCode = 200;
+        _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
         await req.response.close();
         return;
       }
@@ -1794,7 +1895,7 @@ class S3MockEngine {
           await _handleListMultipartUploads(req, bucket);
           return;
         }
-        await _handleListObjectsV2(req, bucket);
+        await _handleListObjectsV2(req, bucket, callerTenant: callerTenant);
         return;
       }
 
@@ -1810,12 +1911,17 @@ class S3MockEngine {
           );
           return;
         }
+        if (_hasUnsupportedSseHeader(req)) {
+          await _sendUnsupportedSseError(req);
+          return;
+        }
         final uploadId = 'mpu-${++_mpuCounter}';
         final standalone =
             !key.endsWith('/') && _isStandaloneCommitRequested(req);
         final s3nBind = _extractS3nBindHeader(req);
         final customMeta = _extractCustomMeta(req);
         multipartUploads[uploadId] = <int, Uint8List>{};
+        multipartPartEtags[uploadId] = <int, String>{};
         multipartUploadMeta[uploadId] = S3MockMultipartMeta(
           bucket: bucket,
           key: key,
@@ -1850,10 +1956,24 @@ class S3MockEngine {
           );
           return;
         }
+        if (_hasUnsupportedSseHeader(req)) {
+          await _sendUnsupportedSseError(req);
+          return;
+        }
         if (putDelayMs > 0) {
           await Future<void>.delayed(Duration(milliseconds: putDelayMs));
         }
         final uploadId = req.uri.queryParameters['uploadId']!;
+        if (abortedUploadIds.contains(uploadId) ||
+            completedUploadIds.contains(uploadId)) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchUpload',
+            'Upload ID not found',
+          );
+          return;
+        }
         final meta = multipartUploadMeta[uploadId];
         final parts = (meta != null && meta.bucket == bucket && meta.key == key)
             ? multipartUploads[uploadId]
@@ -1868,22 +1988,41 @@ class S3MockEngine {
           return;
         }
         final partNum =
-            int.tryParse(req.uri.queryParameters['partNumber'] ?? '0') ?? 0;
-        if (enforceZeroKnowledgeInspection &&
-            !key.endsWith('/') &&
-            partNum == 1 &&
-            !_isZeroKnowledgePayloadValid(bodyBytes)) {
+            int.tryParse(req.uri.queryParameters['partNumber'] ?? '') ?? 0;
+        if (partNum < 1 || partNum > 10000) {
           await _sendS3ErrorXml(
             req,
-            403,
-            'AccessDenied',
-            'Zero-knowledge enforcement: unencrypted or low-entropy upload part rejected',
+            400,
+            'InvalidArgument',
+            'Part number must be an integer between 1 and 10000, inclusive',
           );
           return;
         }
+        if (enforceZeroKnowledgeInspection && !key.endsWith('/')) {
+          final result = S3MockZkInspector.inspectPayload(
+            bodyBytes,
+            partNumber: partNum,
+          );
+          if (!result.ok) {
+            await _sendS3ErrorXml(
+              req,
+              403,
+              'AccessDenied',
+              'Zero-knowledge enforcement: ${result.reason ?? "unencrypted or low-entropy upload part rejected"}',
+            );
+            return;
+          }
+        }
+        // NOTE: Real s3nomi captures custom `x-amz-meta-*` strictly on PutObject and
+        // CreateMultipartUpload — any `x-amz-meta-*` sent on UploadPart is ignored.
+        final partEtag = blake3Hex(bodyBytes);
         parts[partNum] = bodyBytes;
+        multipartPartEtags.putIfAbsent(
+          uploadId,
+          () => <int, String>{},
+        )[partNum] = partEtag;
         req.response.statusCode = 200;
-        req.response.headers.set('etag', '"part-etag-$partNum"');
+        req.response.headers.set('etag', '"$partEtag"');
         await req.response.close();
         return;
       }
@@ -1901,6 +2040,16 @@ class S3MockEngine {
           return;
         }
         final uploadId = req.uri.queryParameters['uploadId']!;
+        if (abortedUploadIds.contains(uploadId) ||
+            completedUploadIds.contains(uploadId)) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchUpload',
+            'Upload ID not found',
+          );
+          return;
+        }
         final meta = multipartUploadMeta[uploadId];
         final partsMap =
             (meta != null && meta.bucket == bucket && meta.key == key)
@@ -1915,18 +2064,43 @@ class S3MockEngine {
           );
           return;
         }
-        final partNums = partsMap.keys.toList()..sort();
-        final sb = StringBuffer('<ListPartsResult>');
+        final partNumberMarker =
+            int.tryParse(req.uri.queryParameters['part-number-marker'] ?? '') ??
+            0;
+        final rawMaxParts = int.tryParse(
+          req.uri.queryParameters['max-parts'] ?? '',
+        );
+        final maxParts = (rawMaxParts != null && rawMaxParts >= 0)
+            ? math.min(rawMaxParts, 1000)
+            : 1000;
+        final filteredPartNums =
+            partsMap.keys.where((pn) => pn > partNumberMarker).toList()..sort();
+        final isTruncated = filteredPartNums.length > maxParts;
+        final pagePartNums = isTruncated
+            ? filteredPartNums.sublist(0, maxParts)
+            : filteredPartNums;
+        final etagMap = multipartPartEtags[uploadId] ?? const <int, String>{};
+        final sb = StringBuffer(
+          '<?xml version="1.0" encoding="UTF-8"?><ListPartsResult>',
+        );
         sb.write('<Bucket>${xmlEscape(bucket)}</Bucket>');
         sb.write('<Key>${xmlEscape(key)}</Key>');
         sb.write('<UploadId>${xmlEscape(uploadId)}</UploadId>');
-        sb.write('<IsTruncated>false</IsTruncated>');
-        for (final pn in partNums) {
+        sb.write('<PartNumberMarker>$partNumberMarker</PartNumberMarker>');
+        if (isTruncated && pagePartNums.isNotEmpty) {
+          sb.write(
+            '<NextPartNumberMarker>${pagePartNums.last}</NextPartNumberMarker>',
+          );
+        }
+        sb.write('<MaxParts>$maxParts</MaxParts>');
+        sb.write('<IsTruncated>$isTruncated</IsTruncated>');
+        for (final pn in pagePartNums) {
           final bytes = partsMap[pn]!;
+          final etag = etagMap[pn] ?? blake3Hex(bytes);
           sb.write(
             '<Part>'
             '<PartNumber>$pn</PartNumber>'
-            '<ETag>"part-etag-$pn"</ETag>'
+            '<ETag>"$etag"</ETag>'
             '<Size>${bytes.length}</Size>'
             '</Part>',
           );
@@ -1951,7 +2125,21 @@ class S3MockEngine {
           );
           return;
         }
+        if (_hasUnsupportedSseHeader(req)) {
+          await _sendUnsupportedSseError(req);
+          return;
+        }
         final uploadId = req.uri.queryParameters['uploadId']!;
+        if (abortedUploadIds.contains(uploadId) ||
+            completedUploadIds.contains(uploadId)) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchUpload',
+            'Upload ID not found',
+          );
+          return;
+        }
         final meta = multipartUploadMeta[uploadId];
         if (meta == null ||
             meta.bucket != bucket ||
@@ -1966,15 +2154,17 @@ class S3MockEngine {
           return;
         }
         final partsMap = multipartUploads[uploadId]!;
+        final etagMap = multipartPartEtags[uploadId] ?? const <int, String>{};
         final reqXml = utf8.decode(bodyBytes, allowMalformed: true);
         final partBlocks = RegExp(r'<Part>([\s\S]*?)</Part>')
             .allMatches(reqXml)
             .toList();
         final requestedParts = <int>[];
         if (partBlocks.isNotEmpty) {
+          var prevPn = 0;
           for (final blockMatch in partBlocks) {
             final block = blockMatch.group(1)!;
-            final pnMatch = RegExp(r'<PartNumber>\s*(\d+)\s*</PartNumber>')
+            final pnMatch = RegExp(r'<PartNumber>\s*(-?\d+)\s*</PartNumber>')
                 .firstMatch(block);
             final etagMatch = RegExp(r'<ETag>([\s\S]*?)</ETag>')
                 .firstMatch(block);
@@ -1988,6 +2178,25 @@ class S3MockEngine {
               return;
             }
             final pn = int.parse(pnMatch.group(1)!);
+            if (pn < 1 || pn > 10000) {
+              await _sendS3ErrorXml(
+                req,
+                400,
+                'InvalidPart',
+                'Part number must be between 1 and 10000, inclusive.',
+              );
+              return;
+            }
+            if (pn <= prevPn) {
+              await _sendS3ErrorXml(
+                req,
+                400,
+                'InvalidPartOrder',
+                'The list of parts was not in ascending order. Parts list must be specified in order by part number.',
+              );
+              return;
+            }
+            prevPn = pn;
             var submittedEtag = _xmlUnescape(etagMatch.group(1)!).trim();
             if (submittedEtag.startsWith('"') &&
                 submittedEtag.endsWith('"') &&
@@ -1997,7 +2206,11 @@ class S3MockEngine {
                 submittedEtag.length - 1,
               );
             }
-            if (!partsMap.containsKey(pn) || submittedEtag != 'part-etag-$pn') {
+            final partBytes = partsMap[pn];
+            final expectedEtag = partBytes == null
+                ? null
+                : (etagMap[pn] ?? blake3Hex(partBytes));
+            if (partBytes == null || submittedEtag != expectedEtag) {
               await _sendS3ErrorXml(
                 req,
                 400,
@@ -2009,17 +2222,50 @@ class S3MockEngine {
             requestedParts.add(pn);
           }
         } else {
+          var prevPn = 0;
           for (final m in RegExp(
-            r'<PartNumber>\s*(\d+)\s*</PartNumber>',
+            r'<PartNumber>\s*(-?\d+)\s*</PartNumber>',
           ).allMatches(reqXml)) {
-            requestedParts.add(int.parse(m.group(1)!));
+            final pn = int.parse(m.group(1)!);
+            if (pn < 1 || pn > 10000) {
+              await _sendS3ErrorXml(
+                req,
+                400,
+                'InvalidPart',
+                'Part number must be between 1 and 10000, inclusive.',
+              );
+              return;
+            }
+            if (pn <= prevPn) {
+              await _sendS3ErrorXml(
+                req,
+                400,
+                'InvalidPartOrder',
+                'The list of parts was not in ascending order. Parts list must be specified in order by part number.',
+              );
+              return;
+            }
+            prevPn = pn;
+            requestedParts.add(pn);
           }
         }
         final partNumsToAssemble = requestedParts.isNotEmpty
             ? requestedParts
             : (partsMap.keys.toList()..sort());
+        if (partNumsToAssemble.isEmpty) {
+          await _sendS3ErrorXml(
+            req,
+            400,
+            'InvalidPart',
+            'At least one part is required to complete a multipart upload.',
+          );
+          return;
+        }
+        const minNonFinalPartBytes = 5 * 1024 * 1024; // 5 MiB
         final assembledBuilder = BytesBuilder(copy: false);
-        for (final pn in partNumsToAssemble) {
+        final rawPartDigestConcat = BytesBuilder(copy: false);
+        for (var i = 0; i < partNumsToAssemble.length; i++) {
+          final pn = partNumsToAssemble[i];
           final chunk = partsMap[pn];
           if (chunk == null) {
             await _sendS3ErrorXml(
@@ -2030,44 +2276,70 @@ class S3MockEngine {
             );
             return;
           }
+          if (i < partNumsToAssemble.length - 1 &&
+              chunk.length < minNonFinalPartBytes) {
+            await _sendS3ErrorXml(
+              req,
+              400,
+              'EntityTooSmall',
+              'Your proposed upload is smaller than the minimum allowed object size (5 MiB per non-final part).',
+            );
+            return;
+          }
           assembledBuilder.add(chunk);
+          final partHex = etagMap[pn] ?? blake3Hex(chunk);
+          rawPartDigestConcat.add(_hexToBytes(partHex));
         }
         final assembled = assembledBuilder.takeBytes();
-        if (enforceZeroKnowledgeInspection &&
-            !key.endsWith('/') &&
-            !_isZeroKnowledgePayloadValid(assembled)) {
-          await _sendS3ErrorXml(
-            req,
-            403,
-            'AccessDenied',
-            'Zero-knowledge enforcement: assembled multipart payload appears unencrypted or low-entropy',
+        if (enforceZeroKnowledgeInspection && !key.endsWith('/')) {
+          final result = S3MockZkInspector.inspectPayload(
+            assembled,
+            partNumber: 1,
           );
-          return;
+          if (!result.ok) {
+            await _sendS3ErrorXml(
+              req,
+              403,
+              'AccessDenied',
+              'Zero-knowledge enforcement: ${result.reason ?? "assembled multipart payload appears unencrypted or low-entropy"}',
+            );
+            return;
+          }
         }
+        final multipartEtag =
+            '${blake3Hex(rawPartDigestConcat.takeBytes())}-${partNumsToAssemble.length}';
         final removedMeta = multipartUploadMeta.remove(uploadId);
         multipartUploads.remove(uploadId);
+        multipartPartEtags.remove(uploadId);
+        completedUploadIds.add(uploadId);
         final isStandalone =
             !key.endsWith('/') &&
             ((removedMeta?.standalone ?? false) ||
                 _isStandaloneCommitRequested(req));
         final isSync = isStandalone || _isSyncCommitRequested(req);
+        final batchOffset = isStandalone ? 0 : defaultPutBatchOffset;
         final dataMap = isSync
-            ? _buildCommittedDatamap(bucket, key)
+            ? _buildCommittedDatamap(
+                bucket,
+                key,
+                objectSize: assembled.length,
+                batchOffset: batchOffset,
+              )
             : 'spooled';
-        final finalS3nBind = _extractS3nBindHeader(req) ?? removedMeta?.s3nBind;
-        final completeCustom = _extractCustomMeta(req);
-        final finalCustomMeta = <String, String>{
-          ...?removedMeta?.customMeta,
-          ...completeCustom,
-        };
+        // Real s3nomi persists custom x-amz-meta-* strictly from CreateMultipartUpload.
+        final finalS3nBind = removedMeta?.s3nBind;
+        final finalCustomMeta = Map<String, String>.of(
+          removedMeta?.customMeta ?? const <String, String>{},
+        );
         final stored = S3MockStoredObject(
           key: key,
           bytes: assembled,
           size: assembled.length,
           dataMap: dataMap,
-          batchOffset: isStandalone ? 0 : defaultPutBatchOffset,
+          batchOffset: batchOffset,
           fileLength: assembled.length,
           standalone: isStandalone,
+          etagOverride: multipartEtag,
           lastModifiedIso8601: DateTime.now().toUtc().toIso8601String(),
           s3nBind: finalS3nBind,
           customMeta: finalCustomMeta,
@@ -2117,15 +2389,33 @@ class S3MockEngine {
           return;
         }
         final uploadId = req.uri.queryParameters['uploadId'];
-        if (uploadId != null) {
-          final meta = multipartUploadMeta[uploadId];
-          if (meta != null && meta.bucket == bucket && meta.key == key) {
-            abortedUploadIds.add(uploadId);
-            multipartUploads.remove(uploadId);
-            multipartUploadMeta.remove(uploadId);
-            _cleanupEphemeralBucketIfEmpty(bucket);
-          }
+        if (uploadId == null ||
+            uploadId.isEmpty ||
+            abortedUploadIds.contains(uploadId) ||
+            completedUploadIds.contains(uploadId)) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchUpload',
+            'Upload ID not found',
+          );
+          return;
         }
+        final meta = multipartUploadMeta[uploadId];
+        if (meta == null || meta.bucket != bucket || meta.key != key) {
+          await _sendS3ErrorXml(
+            req,
+            404,
+            'NoSuchUpload',
+            'Upload ID not found',
+          );
+          return;
+        }
+        abortedUploadIds.add(uploadId);
+        multipartUploads.remove(uploadId);
+        multipartPartEtags.remove(uploadId);
+        multipartUploadMeta.remove(uploadId);
+        _cleanupEphemeralBucketIfEmpty(bucket);
         req.response.statusCode = 204;
         await req.response.close();
         return;
@@ -2161,7 +2451,7 @@ class S3MockEngine {
           );
           return;
         }
-        await _handleHeadObject(req, bucket, key);
+        await _handleHeadObject(req, bucket, key, callerTenant: callerTenant);
         return;
       }
 
@@ -2304,6 +2594,7 @@ class S3MockEngine {
 
   static const int _blake3ChunkStart = 1;
   static const int _blake3ChunkEnd = 2;
+  static const int _blake3Parent = 4;
   static const int _blake3Root = 8;
   static const int _blake3DeriveKeyContext = 32;
   static const int _blake3DeriveKeyMaterial = 64;
@@ -2415,6 +2706,162 @@ class S3MockEngine {
     return cv;
   }
 
+  static Uint8List _hexToBytes(String hex) {
+    final len = hex.length ~/ 2;
+    final out = Uint8List(len);
+    for (var i = 0; i < len; i++) {
+      out[i] = int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16);
+    }
+    return out;
+  }
+
+  static String _bytesToHex(Uint8List bytes) {
+    final sb = StringBuffer();
+    for (var i = 0; i < bytes.length; i++) {
+      sb.write(bytes[i].toRadixString(16).padLeft(2, '0'));
+    }
+    return sb.toString();
+  }
+
+  static Uint32List _blake3BlockWords(Uint8List input, int start, int length) {
+    final block = Uint8List(64);
+    for (var i = 0; i < length; i++) {
+      block[i] = input[start + i];
+    }
+    final m = Uint32List(16);
+    for (var w = 0; w < 16; w++) {
+      final o = w * 4;
+      m[w] =
+          block[o] |
+          (block[o + 1] << 8) |
+          (block[o + 2] << 16) |
+          (block[o + 3] << 24);
+    }
+    return m;
+  }
+
+  static Uint32List _blake3ParentCv(
+    Uint32List leftCv,
+    Uint32List rightCv,
+    int flags,
+  ) {
+    final m = Uint32List(16);
+    for (var i = 0; i < 8; i++) {
+      m[i] = leftCv[i];
+      m[8 + i] = rightCv[i];
+    }
+    return _blake3Compress(_blake3Iv, m, 0, 64, _blake3Parent | flags);
+  }
+
+  /// Full pure-Dart RFC/spec BLAKE3 32-byte digest for arbitrarily large inputs.
+  static Uint8List blake3HashBytes(Uint8List input) {
+    final totalChunks = input.isEmpty ? 1 : (input.length + 1023) ~/ 1024;
+    final cvStack = <Uint32List>[];
+    Uint32List? lastRootWords;
+
+    for (var chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+      final chunkStart = chunkIdx * 1024;
+      final chunkLen = input.isEmpty
+          ? 0
+          : math.min(1024, input.length - chunkStart);
+      final blockCount = chunkLen == 0 ? 1 : (chunkLen + 63) ~/ 64;
+      var cv = Uint32List.fromList(_blake3Iv);
+      for (var b = 0; b < blockCount; b++) {
+        final bStart = chunkStart + b * 64;
+        final bLen = chunkLen == 0 ? 0 : math.min(64, chunkLen - b * 64);
+        final m = _blake3BlockWords(input, bStart, bLen);
+        var flags = 0;
+        if (b == 0) flags |= _blake3ChunkStart;
+        if (b == blockCount - 1) flags |= _blake3ChunkEnd;
+        if (totalChunks == 1 && b == blockCount - 1) {
+          flags |= _blake3Root;
+          lastRootWords = _blake3Compress(cv, m, chunkIdx, bLen, flags);
+          break;
+        }
+        cv = _blake3Compress(cv, m, chunkIdx, bLen, flags);
+      }
+      if (totalChunks == 1) break;
+
+      var newCv = cv;
+      var total = chunkIdx + 1;
+      if (chunkIdx < totalChunks - 1) {
+        while ((total & 1) == 0) {
+          final left = cvStack.removeLast();
+          newCv = _blake3ParentCv(left, newCv, 0);
+          total >>= 1;
+        }
+        cvStack.add(newCv);
+      } else {
+        while (cvStack.length > 1) {
+          final left = cvStack.removeLast();
+          newCv = _blake3ParentCv(left, newCv, 0);
+        }
+        final left = cvStack.removeLast();
+        final m = Uint32List(16);
+        for (var i = 0; i < 8; i++) {
+          m[i] = left[i];
+          m[8 + i] = newCv[i];
+        }
+        lastRootWords = _blake3Compress(
+          _blake3Iv,
+          m,
+          0,
+          64,
+          _blake3Parent | _blake3Root,
+        );
+      }
+    }
+
+    final words = lastRootWords!;
+    final out = Uint8List(32);
+    for (var i = 0; i < 8; i++) {
+      final w = words[i];
+      out[i * 4] = w & 0xFF;
+      out[i * 4 + 1] = (w >>> 8) & 0xFF;
+      out[i * 4 + 2] = (w >>> 16) & 0xFF;
+      out[i * 4 + 3] = (w >>> 24) & 0xFF;
+    }
+    return out;
+  }
+
+  /// Lowercase 64-hex BLAKE3 digest matching `s3nomi` ETags.
+  static String blake3Hex(Uint8List input) =>
+      _bytesToHex(blake3HashBytes(input));
+
+  static const int kDefaultShareTtlSecs = 2592000; // 30 days
+  static const int _kOneHourMs = 3600000;
+  static const int _kOneMinuteMs = 60000;
+
+  /// Validates exact 35-char `sh_<32 base64url chars>` share ID matching `s3nomi/src/shares.rs`.
+  static bool isValidShareId(String shareId) {
+    if (shareId.length != 35 || !shareId.startsWith('sh_')) return false;
+    for (var i = 3; i < 35; i++) {
+      final c = shareId.codeUnitAt(i);
+      final isAlphaNum =
+          (c >= 0x41 && c <= 0x5A) ||
+          (c >= 0x61 && c <= 0x7A) ||
+          (c >= 0x30 && c <= 0x39);
+      if (!isAlphaNum && c != 0x2D && c != 0x5F) return false;
+    }
+    return true;
+  }
+
+  /// Coarsens `nowMs + ttlSecs * 1000` upward to the next hour boundary when `ttlSecs >= 3600`,
+  /// or upward to the next minute boundary when `ttlSecs < 3600` (`s3nomi/src/shares.rs`).
+  static int coarsenExpiryMs(int nowMs, int ttlSecs) {
+    final raw = nowMs + ttlSecs * 1000;
+    final granularity = ttlSecs >= 3600 ? _kOneHourMs : _kOneMinuteMs;
+    final rem = raw % granularity;
+    final normRem = rem < 0 ? rem + granularity : rem;
+    return normRem == 0 ? raw : raw + (granularity - normRem);
+  }
+
+  static void _applySharesSecurityHeaders(HttpRequest req) {
+    req.response.headers.set('X-Content-Type-Options', 'nosniff');
+    req.response.headers.set('Cache-Control', 'no-store');
+    req.response.headers.set('Referrer-Policy', 'no-referrer');
+  }
+
   /// Pure-Dart byte-for-byte match of `blake3::derive_key(context, keyMaterial)` (`35.2`).
   static Uint8List blake3DeriveKey(String context, List<int> keyMaterial) {
     final contextKey = _blake3HashShortChunk(
@@ -2452,6 +2899,12 @@ class S3MockEngine {
     final share = shares[shareId];
     if (share != null) {
       share.adminDisabledLegal = disabled;
+      if (disabled) {
+        share.restoreEligibleAfterMs = _nowMs() + 14 * 86400000;
+        share.sealedBytes.fillRange(0, share.sealedBytes.length, 0);
+      } else {
+        share.restoreEligibleAfterMs = null;
+      }
     }
   }
 
@@ -2476,6 +2929,12 @@ class S3MockEngine {
   }
 
   Future<void> _handlePublicHeadShare(HttpRequest req, String shareId) async {
+    _applySharesSecurityHeaders(req);
+    if (!isValidShareId(shareId)) {
+      req.response.statusCode = 400;
+      await req.response.close();
+      return;
+    }
     final share = shares[shareId];
     if (share == null) {
       req.response.statusCode = 404;
@@ -2514,6 +2973,11 @@ class S3MockEngine {
   }
 
   Future<void> _handlePublicGetShare(HttpRequest req, String shareId) async {
+    _applySharesSecurityHeaders(req);
+    if (!isValidShareId(shareId)) {
+      await _sendJsonError(req, 400, 'Invalid share_id format');
+      return;
+    }
     final share = shares[shareId];
     if (share == null) {
       req.response
@@ -2521,6 +2985,7 @@ class S3MockEngine {
         ..headers.contentType = ContentType.json
         ..write(
           jsonEncode(<String, Object?>{
+            'error': 'Share link not found or revoked',
             'code': 'ShareLinkExpiredOrRevoked',
             'message': 'Share link not found or revoked',
           }),
@@ -2534,6 +2999,7 @@ class S3MockEngine {
         ..headers.contentType = ContentType.json
         ..write(
           jsonEncode(<String, Object?>{
+            'error': 'Share link unavailable for legal reasons',
             'code': 'ShareLinkDisabledLegal',
             'message': 'Share link unavailable for legal reasons',
           }),
@@ -2551,6 +3017,7 @@ class S3MockEngine {
         ..headers.contentType = ContentType.json
         ..write(
           jsonEncode(<String, Object?>{
+            'error': 'Share link expired or reached max_opens',
             'code': 'ShareLinkExpiredOrRevoked',
             'message': 'Share link expired or reached max_opens',
           }),
@@ -2558,12 +3025,16 @@ class S3MockEngine {
       await req.response.close();
       return;
     }
+    final responseCopy = Uint8List.fromList(share.sealedBytes);
     share.openCount++;
+    if (share.maxOpens != null && share.openCount >= share.maxOpens!) {
+      share.sealedBytes.fillRange(0, share.sealedBytes.length, 0);
+    }
     req.response
       ..statusCode = 200
       ..headers.contentType = ContentType.binary
-      ..contentLength = share.sealedBytes.length
-      ..add(share.sealedBytes);
+      ..contentLength = responseCopy.length
+      ..add(responseCopy);
     await req.response.close();
   }
 
@@ -2573,9 +3044,7 @@ class S3MockEngine {
     Uint8List bodyBytes, {
     String? callerTenant,
   }) async {
-    final subId = segments.length >= 3
-        ? Uri.decodeComponent(segments[2])
-        : null;
+    final subId = segments.length >= 3 ? segments[2] : null;
     final nowMs = _nowMs();
 
     // Capability-only endpoints (`POST /_s3nomi/shares/status` and `DELETE /_s3nomi/shares/{id}`)
@@ -2640,8 +3109,10 @@ class S3MockEngine {
             'expires_at_ms': share.expiresAtMs,
             'max_opens': share.maxOpens,
             'open_count': share.openCount,
-            'reason_code': 'dmca',
-            'restore_eligible_after_ms': share.createdAtMs + 14 * 86400000,
+            'reason_code': share.takedownReasonCode ?? 'dmca',
+            'restore_eligible_after_ms':
+                share.restoreEligibleAfterMs ??
+                (share.createdAtMs + 14 * 86400000),
           });
         } else {
           final statusStr =
@@ -2669,6 +3140,10 @@ class S3MockEngine {
     }
 
     if (req.method == 'DELETE' && segments.length == 3 && subId != null) {
+      if (!isValidShareId(subId)) {
+        await _sendJsonError(req, 400, 'Invalid share_id format');
+        return;
+      }
       final existing = shares[subId];
       if (existing == null) {
         req.response
@@ -2676,6 +3151,7 @@ class S3MockEngine {
           ..headers.contentType = ContentType.json
           ..write(
             jsonEncode(<String, Object?>{
+              'error': 'Share link not found',
               'code': 'ShareLinkExpiredOrRevoked',
               'message': 'Share link not found',
             }),
@@ -2695,6 +3171,7 @@ class S3MockEngine {
             ..headers.contentType = ContentType.json
             ..write(
               jsonEncode(<String, Object?>{
+                'error': 'Invalid revoke token',
                 'code': 'ShareLinkExpiredOrRevoked',
                 'message': 'Invalid revoke token',
               }),
@@ -2704,6 +3181,7 @@ class S3MockEngine {
         }
       }
       if (!existing.adminDisabledLegal) {
+        existing.sealedBytes.fillRange(0, existing.sealedBytes.length, 0);
         shares.remove(subId);
       }
       req.response.statusCode = 204;
@@ -2712,8 +3190,9 @@ class S3MockEngine {
     }
 
     if (req.method == 'POST' && segments.length == 2) {
-      if (lapsedNaturalExpiryMode ||
-          (callerTenant != null && deactivatedTenants.contains(callerTenant))) {
+      final deactReason = _effectiveDeactivationReason(callerTenant);
+      if (deactReason != null) {
+        req.response.headers.set('x-s3nomi-deactivation-reason', deactReason);
         await _sendJsonError(
           req,
           403,
@@ -2872,20 +3351,25 @@ class S3MockEngine {
         return;
       }
 
-      final rawTtl = parsed['ttl_secs'];
-      if (rawTtl is! int || rawTtl <= 0 || rawTtl > 31536000) {
-        req.response
-          ..statusCode = 400
-          ..headers.contentType = ContentType.json
-          ..write(
-            jsonEncode(<String, Object?>{
-              'error': 'ttl_secs must be an integer within 1..=31536000',
-            }),
-          );
-        await req.response.close();
-        return;
+      final int ttlSecs;
+      if (!parsed.containsKey('ttl_secs') || parsed['ttl_secs'] == null) {
+        ttlSecs = kDefaultShareTtlSecs;
+      } else {
+        final rawTtl = parsed['ttl_secs'];
+        if (rawTtl is! int || rawTtl <= 0 || rawTtl > 31536000) {
+          req.response
+            ..statusCode = 400
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'error': 'ttl_secs must be an integer within 1..=31536000',
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        ttlSecs = rawTtl;
       }
-      final ttlSecs = rawTtl;
 
       final rawMaxOpens = parsed['max_opens'];
       int? maxOpens;
@@ -2911,6 +3395,7 @@ class S3MockEngine {
           ..headers.contentType = ContentType.json
           ..write(
             jsonEncode(<String, Object?>{
+              'error': 'Share ID collision',
               'code': 'ShareAlreadyExists',
               'message': 'Share ID collision',
             }),
@@ -2919,7 +3404,7 @@ class S3MockEngine {
         return;
       }
 
-      final expiresAtMs = nowMs + ttlSecs * 1000;
+      final expiresAtMs = coarsenExpiryMs(nowMs, ttlSecs);
       final rec = S3MockStoredShare(
         shareId: shareId,
         bucket: '',
@@ -2945,15 +3430,466 @@ class S3MockEngine {
     await req.response.close();
   }
 
-  String _buildCommittedDatamap(String bucket, String key) {
-    return 'autonomi://${jsonEncode({
-      'chunks': ['8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7'],
-      'bucket': bucket,
-      'key': key,
-    })}';
+  /// Emits canonical `autonomi://<json>` conforming to `self_encryption::DataMap`
+  /// (`chunk_identifiers` with `>= 3` deterministic `ChunkInfo` entries summing to
+  /// `max(batchOffset + objectSize, 3)` and `child: null`).
+  String _buildCommittedDatamap(
+    String bucket,
+    String key, {
+    int objectSize = 0,
+    int batchOffset = 0,
+  }) {
+    final totalSize = math.max(batchOffset + objectSize, 3);
+    const int targetChunkSize = 4 * 1024 * 1024; // 4 MiB nominal chunking
+    final chunkCount = math.max(
+      3,
+      (totalSize + targetChunkSize - 1) ~/ targetChunkSize,
+    );
+    final baseChunkSize = totalSize ~/ chunkCount;
+    final remainder = totalSize % chunkCount;
+    final chunks = <Map<String, Object?>>[];
+    for (var i = 0; i < chunkCount; i++) {
+      final sz = baseChunkSize + (i < remainder ? 1 : 0);
+      final srcHash = blake3Hex(
+        Uint8List.fromList(utf8.encode('s3nomi-mock-src:$bucket:$key:$i:$sz')),
+      );
+      final dstHash = blake3Hex(
+        Uint8List.fromList(
+          utf8.encode('s3nomi-mock-dst:$bucket:$key:$i:$srcHash'),
+        ),
+      );
+      chunks.add(<String, Object?>{
+        'index': i,
+        'dst_hash': dstHash,
+        'src_hash': srcHash,
+        'src_size': sz,
+      });
+    }
+    return 'autonomi://${jsonEncode(<String, Object?>{'chunk_identifiers': chunks, 'child': null})}';
   }
 
   static const int _kLapsedRescueManifestMaxBytes = 64 * 1024 * 1024;
+
+  static bool _hasUnsupportedSseHeader(HttpRequest req) {
+    var found = false;
+    req.headers.forEach((name, _) {
+      if (S3MockZkInspector.isServerSideEncryptionHeaderName(name)) {
+        found = true;
+      }
+    });
+    return found;
+  }
+
+  Future<void> _sendUnsupportedSseError(HttpRequest req) async {
+    await _sendS3ErrorXml(
+      req,
+      400,
+      'InvalidArgument',
+      'Server-side encryption (SSE-C, SSE-S3, SSE-KMS) is not supported by zero-knowledge s3nomi. Encrypt payloads client-side prior to upload.',
+    );
+  }
+
+  String? _effectiveDeactivationReason(String? callerTenant) {
+    if (callerTenant != null) {
+      final explicit = tenantDeactivationReasons[callerTenant];
+      if (explicit != null && explicit.isNotEmpty) return explicit;
+      if (deactivatedTenants.contains(callerTenant)) {
+        return 'suspended_abuse';
+      }
+    }
+    if (lapsedNaturalExpiryMode) {
+      return 'lapsed_natural_expiry';
+    }
+    return null;
+  }
+
+  Future<void> _sendDeactivatedS3Error(HttpRequest req, String reason) async {
+    req.response.headers.set('x-s3nomi-deactivation-reason', reason);
+    final code = switch (reason) {
+      'lapsed_natural_expiry' => 'SubscriptionLapsedNaturalExpiry',
+      'payment_revoked' => 'AccessDenied',
+      _ => 'AccessDenied',
+    };
+    final message = switch (reason) {
+      'lapsed_natural_expiry' => 'Subscription has lapsed; read-only manifest rescue up to 64 MiB remains available via /_s3nomi/manifest',
+      'payment_revoked' => 'Account deactivated due to payment revocation',
+      _ => 'Account suspended due to policy or abuse enforcement',
+    };
+    await _sendS3ErrorXml(req, 403, code, message);
+  }
+
+  bool _isLoopbackAddress(InternetAddress? addr) {
+    if (addr == null) return false;
+    return addr.isLoopback;
+  }
+
+  Future<void> _handleAdminRoute(
+    HttpRequest req,
+    List<String> segments,
+    Uint8List bodyBytes,
+  ) async {
+    _applySharesSecurityHeaders(req);
+    final remoteAddr = req.connectionInfo?.remoteAddress;
+    if (!_isLoopbackAddress(remoteAddr)) {
+      await _sendJsonError(req, 403, 'Admin API is restricted to loopback');
+      return;
+    }
+    if (req.headers['x-forwarded-for'] != null ||
+        req.headers['x-real-ip'] != null ||
+        req.headers['forwarded'] != null) {
+      await _sendJsonError(
+        req,
+        403,
+        'Forwarded headers are forbidden on loopback admin routes',
+      );
+      return;
+    }
+    final expectedToken = adminBearerToken;
+    if (expectedToken == null || expectedToken.isEmpty) {
+      await _sendJsonError(req, 401, 'Admin bearer token not configured');
+      return;
+    }
+    final authHeaders = req.headers[HttpHeaders.authorizationHeader];
+    if (authHeaders == null || authHeaders.length != 1) {
+      await _sendJsonError(req, 401, 'Missing Bearer authorization header');
+      return;
+    }
+    final bearerMatch = RegExp(
+      r'^bearer\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(authHeaders.first.trim());
+    if (bearerMatch == null) {
+      await _sendJsonError(req, 401, 'Missing Bearer authorization header');
+      return;
+    }
+    final provided = bearerMatch.group(1)!.trim();
+    if (!_constantTimeEquals(provided, expectedToken)) {
+      await _sendJsonError(req, 401, 'Invalid admin bearer token');
+      return;
+    }
+
+    final subPath = segments.skip(2).join('/');
+    Map<String, dynamic> parseBody() {
+      if (bodyBytes.isEmpty) return <String, dynamic>{};
+      final decoded = jsonDecode(utf8.decode(bodyBytes));
+      if (decoded is! Map) {
+        throw const FormatException('Expected JSON object');
+      }
+      return decoded.map((k, v) => MapEntry('$k', v));
+    }
+
+    // POST /_s3nomi/admin/onboard
+    if (req.method == 'POST' && subPath == 'onboard') {
+      Map<String, dynamic> body;
+      try {
+        body = parseBody();
+      } catch (_) {
+        await _sendJsonError(req, 400, 'Invalid JSON body');
+        return;
+      }
+      final tenantId = '${body['tenant_id'] ?? body['tenant'] ?? ''}'.trim();
+      final ak = '${body['access_key'] ?? ''}'.trim();
+      final sk = '${body['secret_key'] ?? ''}'.trim();
+      final bucket = '${body['bucket'] ?? ''}'.trim();
+      final orderType = '${body['order_type'] ?? ''}'.trim().toLowerCase();
+      if (tenantId.isEmpty) {
+        await _sendJsonError(req, 400, 'tenant_id is required');
+        return;
+      }
+      final explicitReason = tenantDeactivationReasons[tenantId];
+      final isSuspendedAbuse =
+          explicitReason == 'suspended_abuse' ||
+          ((explicitReason == null || explicitReason.isEmpty) &&
+              deactivatedTenants.contains(tenantId));
+      if (isSuspendedAbuse) {
+        await _sendJsonError(
+          req,
+          403,
+          'Tenant is suspended for abuse and cannot be modified via onboard',
+        );
+        return;
+      }
+      knownTenants.add(tenantId);
+      if (orderType == 'dispute_created') {
+        deactivatedTenants.add(tenantId);
+        tenantDeactivationReasons[tenantId] = 'payment_revoked';
+      } else if (orderType == 'subscription_deleted') {
+        deactivatedTenants.add(tenantId);
+        if (tenantDeactivationReasons[tenantId] != 'payment_revoked') {
+          tenantDeactivationReasons[tenantId] = 'lapsed_natural_expiry';
+        }
+      } else {
+        deactivatedTenants.remove(tenantId);
+        tenantDeactivationReasons.remove(tenantId);
+      }
+      if (ak.isNotEmpty && sk.isNotEmpty) {
+        credentials[ak] = sk;
+        tenantByAccessKey[ak] = tenantId;
+      }
+      if (bucket.isNotEmpty) {
+        persistentBuckets.add(bucket);
+        buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{});
+        bucketOwners[bucket] = tenantId;
+      }
+      final activeNow = !deactivatedTenants.contains(tenantId);
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{
+            'status': 'ok',
+            'tenant_id': tenantId,
+            if (ak.isNotEmpty) 'access_key': ak,
+            if (bucket.isNotEmpty) 'bucket': bucket,
+            'is_active': activeNow,
+            if (!activeNow)
+              'deactivation_reason': tenantDeactivationReasons[tenantId],
+          }),
+        );
+      await req.response.close();
+      return;
+    }
+
+    // POST /_s3nomi/admin/tenant/suspend
+    if (req.method == 'POST' && subPath == 'tenant/suspend') {
+      Map<String, dynamic> body;
+      try {
+        body = parseBody();
+      } catch (_) {
+        await _sendJsonError(req, 400, 'Invalid JSON body');
+        return;
+      }
+      var tenantId = '${body['tenant_id'] ?? body['tenant'] ?? ''}'.trim();
+      final ak = '${body['access_key'] ?? ''}'.trim();
+      if (tenantId.isEmpty && ak.isNotEmpty) {
+        tenantId = _resolveTenantForAccessKey(ak) ?? '';
+      }
+      if (tenantId.isEmpty) {
+        await _sendJsonError(req, 400, 'tenant_id or access_key is required');
+        return;
+      }
+      final isActive = body['is_active'] == true;
+      if (isActive) {
+        deactivatedTenants.remove(tenantId);
+        tenantDeactivationReasons.remove(tenantId);
+      } else {
+        // Real s3nomi DeactivationReason::from_suspend_reason_str always stamps
+        // suspended_abuse so operator suspensions never downgrade to rescue/billing states.
+        deactivatedTenants.add(tenantId);
+        tenantDeactivationReasons[tenantId] = 'suspended_abuse';
+      }
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{
+            'status': 'ok',
+            'tenant_id': tenantId,
+            'is_active': isActive,
+            'deactivation_reason': isActive
+                ? null
+                : tenantDeactivationReasons[tenantId],
+          }),
+        );
+      await req.response.close();
+      return;
+    }
+
+    // POST /_s3nomi/admin/shares/{share_id}/takedown
+    if (req.method == 'POST' &&
+        segments.length == 5 &&
+        segments[2] == 'shares' &&
+        segments[4] == 'takedown') {
+      final shareId = segments[3];
+      if (!isValidShareId(shareId)) {
+        await _sendJsonError(req, 400, 'Invalid share_id format');
+        return;
+      }
+      Map<String, dynamic> body;
+      try {
+        body = parseBody();
+      } catch (_) {
+        await _sendJsonError(req, 400, 'Invalid JSON body');
+        return;
+      }
+      final share = shares[shareId];
+      if (share == null) {
+        await _sendJsonError(req, 404, 'Share capsule not found');
+        return;
+      }
+      final rawReason = body['reason'];
+      if (rawReason is! String) {
+        await _sendJsonError(
+          req,
+          400,
+          'reason is required (expected dmca|aup|malware|phishing|csam)',
+        );
+        return;
+      }
+      final normalizedReason = rawReason.trim().toLowerCase();
+      final (
+        int defaultThreshold,
+        String noticeKind,
+      ) = switch (normalizedReason) {
+        'dmca' => (3, 'share_takedown_dmca'),
+        'aup' => (3, 'share_takedown_aup'),
+        'malware' => (1, 'share_takedown_aup'),
+        'phishing' => (1, 'share_takedown_aup'),
+        'csam' => (1, 'share_takedown_aup'),
+        _ => (-1, ''),
+      };
+      if (defaultThreshold < 0) {
+        await _sendJsonError(
+          req,
+          400,
+          "Unsupported takedown reason '$normalizedReason' (expected dmca|aup|malware|phishing|csam)",
+        );
+        return;
+      }
+      final rawNoticeRef = body['notice_ref'];
+      if (rawNoticeRef is! String) {
+        await _sendJsonError(req, 400, 'notice_ref must be 1..=256 characters');
+        return;
+      }
+      final noticeRef = rawNoticeRef.trim();
+      if (noticeRef.isEmpty || noticeRef.length > 256) {
+        await _sendJsonError(req, 400, 'notice_ref must be 1..=256 characters');
+        return;
+      }
+      final rawThreshold = body['strike_threshold'];
+      if (rawThreshold != null && (rawThreshold is! int || rawThreshold < 0)) {
+        await _sendJsonError(
+          req,
+          400,
+          'strike_threshold must be a non-negative integer',
+        );
+        return;
+      }
+      final threshold = rawThreshold is int
+          ? (rawThreshold < 1 ? 1 : rawThreshold)
+          : defaultThreshold;
+
+      // Resolve optional target tenant for Pass 2.
+      final rawTenantId = body['tenant_id'] is String
+          ? (body['tenant_id'] as String).trim()
+          : '';
+      final rawAccessKey = body['access_key'] is String
+          ? (body['access_key'] as String).trim()
+          : '';
+      final rawBucket = body['bucket'] is String
+          ? (body['bucket'] as String).trim()
+          : '';
+      String? resolvedTenant;
+      if (rawTenantId.isNotEmpty) {
+        resolvedTenant = rawTenantId;
+      } else if (rawAccessKey.isNotEmpty) {
+        resolvedTenant = tenantByAccessKey[rawAccessKey];
+      } else if (rawBucket.isNotEmpty) {
+        resolvedTenant = bucketOwners[rawBucket];
+      }
+
+      final nowMs = _nowMs();
+      final restoreEligibleAfterMs = nowMs + 14 * 86400000;
+      var appliedNow = share.strikeApplied;
+      int? strikesOut;
+      var accountSuspended = false;
+      if (!share.strikeApplied && resolvedTenant != null) {
+        final tenantExists =
+            knownTenants.contains(resolvedTenant) ||
+            tenantByAccessKey.values.contains(resolvedTenant) ||
+            bucketOwners.values.contains(resolvedTenant);
+        if (!tenantExists) {
+          await _sendJsonError(
+            req,
+            404,
+            "Target tenant '$resolvedTenant' not found",
+          );
+          return;
+        }
+        final nextStrikes = (tenantTakedownStrikes[resolvedTenant] ?? 0) + 1;
+        tenantTakedownStrikes[resolvedTenant] = nextStrikes;
+        strikesOut = nextStrikes;
+        accountSuspended = nextStrikes >= threshold;
+        if (accountSuspended) {
+          deactivatedTenants.add(resolvedTenant);
+          tenantDeactivationReasons[resolvedTenant] = 'suspended_abuse';
+        }
+        appliedNow = true;
+        share.strikeApplied = true;
+        final noticeId = 'ntc-td-${++_reqCounter}';
+        accountNotices.add(<String, Object?>{
+          'notice_id': noticeId,
+          'created_at_ms': nowMs,
+          'kind': noticeKind,
+          'share_id': shareId,
+          '_owner_tenant': resolvedTenant,
+          if (rawBucket.isNotEmpty) 'bucket': rawBucket,
+          'reason_code': normalizedReason,
+          'restore_eligible_after_ms': restoreEligibleAfterMs,
+          'acknowledged': false,
+        });
+      }
+
+      share.adminDisabledLegal = true;
+      share.takedownReasonCode = normalizedReason;
+      share.restoreEligibleAfterMs = restoreEligibleAfterMs;
+      share.sealedBytes.fillRange(0, share.sealedBytes.length, 0);
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{
+            'share_id': shareId,
+            'status': 'admin_disabled',
+            'reason_code': normalizedReason,
+            'sealed_issuer_box_hex': '',
+            'strike_applied': appliedNow,
+            'takedown_strikes': strikesOut,
+            'account_suspended': accountSuspended,
+            'restore_eligible_after_ms': restoreEligibleAfterMs,
+          }),
+        );
+      await req.response.close();
+      return;
+    }
+
+    // POST /_s3nomi/admin/release-witness/publish
+    if (req.method == 'POST' && subPath == 'release-witness/publish') {
+      if (bodyBytes.length > 8192) {
+        await _sendJsonError(
+          req,
+          413,
+          'Release witness payload exceeds 8192 bytes',
+        );
+        return;
+      }
+      Map<String, dynamic> body;
+      try {
+        body = parseBody();
+      } catch (_) {
+        await _sendJsonError(req, 400, 'Invalid JSON body');
+        return;
+      }
+      publishedReleaseWitness = Map<String, Object?>.of(body);
+      final pointerAddress =
+          '${body['pointer_address'] ?? blake3Hex(bodyBytes)}';
+      final seq = body['monotonic_seq'];
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{
+            'status': 'published',
+            'pointer_address': pointerAddress,
+            'monotonic_seq': ?seq,
+          }),
+        );
+      await req.response.close();
+      return;
+    }
+
+    await _sendJsonError(req, 404, 'Unknown admin endpoint');
+  }
 
   static const Set<String> _kInternalMetaHeaders = <String>{
     'x-amz-meta-datamap',
@@ -2994,9 +3930,41 @@ class S3MockEngine {
     });
   }
 
-  void _applyAdvisoryHeaders(HttpRequest req) {
+  bool _noticeVisibleToTenant(
+    Map<String, Object?> notice,
+    String? callerTenant,
+  ) {
+    final owner = notice['_owner_tenant'] ?? notice['tenant_id'];
+    if (owner is! String || owner.isEmpty) {
+      return true;
+    }
+    if (callerTenant == null || callerTenant.isEmpty) {
+      return owner == 'test-tenant' || owner == (gatewayTenantHeader ?? '');
+    }
+    return owner == callerTenant;
+  }
+
+  static Map<String, Object?> _serializeWireNotice(
+    Map<String, Object?> notice,
+  ) {
+    return <String, Object?>{
+      for (final entry in notice.entries)
+        if (entry.key != '_owner_tenant' && entry.key != 'tenant_id')
+          entry.key: entry.value,
+    };
+  }
+
+  void _applyAdvisoryHeaders(
+    HttpRequest req, {
+    String? callerTenant,
+    bool includeSharesEligible = false,
+  }) {
     final unacked = accountNotices
-        .where((n) => n['acknowledged'] != true)
+        .where(
+          (n) =>
+              _noticeVisibleToTenant(n, callerTenant) &&
+              n['acknowledged'] != true,
+        )
         .length;
     final pendingCount = pendingNoticesHeaderOverride ?? unacked;
     if (pendingCount > 0) {
@@ -3004,13 +3972,32 @@ class S3MockEngine {
     } else {
       req.response.headers.removeAll('x-s3nomi-pending-notices');
     }
-    if (lapsedNaturalExpiryMode) {
-      req.response.headers.set(
-        'x-s3nomi-deactivation-reason',
-        'lapsed_natural_expiry',
-      );
+    final deactReason = _effectiveDeactivationReason(callerTenant);
+    if (deactReason != null) {
+      req.response.headers.set('x-s3nomi-deactivation-reason', deactReason);
+    } else {
+      req.response.headers.removeAll('x-s3nomi-deactivation-reason');
     }
-    if (sharesEligible) {
+    if (includeSharesEligible &&
+        sharesEligible &&
+        deactReason == null &&
+        req.response.statusCode >= 200 &&
+        req.response.statusCode < 300) {
+      req.response.headers.set('x-s3nomi-shares-eligible', 'true');
+    } else {
+      req.response.headers.removeAll('x-s3nomi-shares-eligible');
+    }
+  }
+
+  void _maybeAttachSharesEligibleHeader(
+    HttpRequest req, {
+    String? callerTenant,
+  }) {
+    final status = req.response.statusCode;
+    if (sharesEligible &&
+        _effectiveDeactivationReason(callerTenant) == null &&
+        status >= 200 &&
+        status < 300) {
       req.response.headers.set('x-s3nomi-shares-eligible', 'true');
     } else {
       req.response.headers.removeAll('x-s3nomi-shares-eligible');
@@ -3029,14 +4016,29 @@ class S3MockEngine {
 
   Future<void> _handleAccountNotices(
     HttpRequest req,
-    List<String> segments,
-  ) async {
+    List<String> segments, {
+    String? callerTenant,
+  }) async {
+    _applySharesSecurityHeaders(req);
     if (req.method == 'GET' && segments.length == 2) {
-      _applyAdvisoryHeaders(req);
+      final visibleNotices = accountNotices
+          .where((n) => _noticeVisibleToTenant(n, callerTenant))
+          .toList(growable: false);
+      final unacked = visibleNotices
+          .where((n) => n['acknowledged'] != true)
+          .length;
+      _applyAdvisoryHeaders(req, callerTenant: callerTenant);
       req.response
         ..statusCode = 200
         ..headers.contentType = ContentType.json
-        ..write(jsonEncode(accountNotices));
+        ..write(
+          jsonEncode(<String, Object?>{
+            'pending_notices': unacked,
+            'notices': visibleNotices
+                .map(_serializeWireNotice)
+                .toList(growable: false),
+          }),
+        );
       await req.response.close();
       return;
     }
@@ -3045,10 +4047,15 @@ class S3MockEngine {
         segments.length == 4 &&
         segments[2].isNotEmpty &&
         segments[3] == 'ack') {
-      final noticeId = Uri.decodeComponent(segments[2]);
+      final noticeId = segments[2];
       var found = false;
+      var newlyAcked = false;
       for (final notice in accountNotices) {
-        if ('${notice['notice_id'] ?? ''}' == noticeId) {
+        if ('${notice['notice_id'] ?? ''}' == noticeId &&
+            _noticeVisibleToTenant(notice, callerTenant)) {
+          if (notice['acknowledged'] != true) {
+            newlyAcked = true;
+          }
           notice['acknowledged'] = true;
           found = true;
         }
@@ -3059,6 +4066,7 @@ class S3MockEngine {
           ..headers.contentType = ContentType.json
           ..write(
             jsonEncode(<String, Object?>{
+              'error': 'Notice not found',
               'code': 'NoticeNotFound',
               'message': 'Notice not found',
             }),
@@ -3066,17 +4074,21 @@ class S3MockEngine {
         await req.response.close();
         return;
       }
-      if (pendingNoticesHeaderOverride != null &&
+      if (newlyAcked &&
+          pendingNoticesHeaderOverride != null &&
           pendingNoticesHeaderOverride! > 0) {
         pendingNoticesHeaderOverride = pendingNoticesHeaderOverride! - 1;
       }
       req.response.headers.removeAll('x-s3nomi-pending-notices');
-      _applyAdvisoryHeaders(req);
+      _applyAdvisoryHeaders(req, callerTenant: callerTenant);
       req.response
         ..statusCode = 200
         ..headers.contentType = ContentType.json
         ..write(
-          jsonEncode(<String, Object?>{'ok': true, 'notice_id': noticeId}),
+          jsonEncode(<String, Object?>{
+            'status': 'acknowledged',
+            'notice_id': noticeId,
+          }),
         );
       await req.response.close();
       return;
@@ -3286,6 +4298,7 @@ class S3MockEngine {
     for (final entry in tenantQuotaHeaders.entries) {
       req.response.headers.set(entry.key, entry.value);
     }
+    _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
     req.response.write(sb.toString());
     await req.response.close();
   }
@@ -3294,6 +4307,7 @@ class S3MockEngine {
     HttpRequest req,
     String bucket, {
     String? callerTenant,
+    String? deactivationReason,
   }) async {
     if (_isBucketOwnedByOtherTenant(callerTenant, bucket)) {
       await _sendS3ErrorXml(
@@ -3304,11 +4318,39 @@ class S3MockEngine {
       );
       return;
     }
+    final tenantKey = callerTenant ?? 'test-tenant';
+    final isLapsedRescue = deactivationReason == 'lapsed_natural_expiry';
+    final isHead = req.method == 'HEAD';
+
+    Future<bool> chargeRescueBytesIfLapsed(String payloadText) async {
+      if (isHead || !isLapsedRescue) return true;
+      final wireLen = utf8.encode(payloadText).length;
+      final alreadyUsed = manifestRescueBytesByTenant[tenantKey] ?? 0;
+      if (alreadyUsed + wireLen > _kLapsedRescueManifestMaxBytes) {
+        req.response.headers.set(
+          'x-s3nomi-deactivation-reason',
+          'lapsed_natural_expiry',
+        );
+        await _sendJsonError(
+          req,
+          429,
+          'Lapsed natural expiry 64 MiB manifest rescue reserve exceeded',
+        );
+        return false;
+      }
+      manifestRescueBytesByTenant[tenantKey] = alreadyUsed + wireLen;
+      return true;
+    }
+
     final overrideBody = manifestOverrides[bucket];
     if (overrideBody != null) {
+      if (!await chargeRescueBytesIfLapsed(overrideBody)) return;
       req.response.statusCode = 200;
       req.response.headers.contentType = ContentType.json;
-      req.response.write(overrideBody);
+      _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
+      if (!isHead) {
+        req.response.write(overrideBody);
+      }
       await req.response.close();
       return;
     }
@@ -3331,25 +4373,34 @@ class S3MockEngine {
       final standaloneTimeoutKeys = spooledStandaloneKeysByBucket[bucket];
       final entries = spooledTimeoutKeys.map((k) {
         final wasStandalone = standaloneTimeoutKeys?.contains(k) ?? false;
+        final batchOff = (syncCommitTimeoutMode || wasStandalone) ? 0 : 64;
+        final canonicalDm = _buildCommittedDatamap(
+          bucket,
+          k,
+          objectSize: 1024,
+          batchOffset: batchOff,
+        );
+        final rawDmJson = canonicalDm.substring('autonomi://'.length);
         return <String, Object?>{
           'key': k,
           'size': 128,
-          'etag': 'spooled-etag',
-          'datamap': syncCommitTimeoutMode ? '' : 'mock-datamap/$bucket/$k',
-          'datamap_json': syncCommitTimeoutMode
-              ? null
-              : <String, Object?>{
-                  'chunks': <String>[k],
-                },
-          'batch_offset': (syncCommitTimeoutMode || wasStandalone) ? 0 : 64,
+          'etag': blake3Hex(Uint8List.fromList(utf8.encode('$bucket/$k'))),
+          'datamap': syncCommitTimeoutMode ? '' : rawDmJson,
+          'datamap_json': syncCommitTimeoutMode ? null : jsonDecode(rawDmJson),
+          'batch_offset': batchOff,
           'file_length': 1024,
           'standalone': wasStandalone,
           'created_at': '2026-10-11 00:00:00',
         };
       }).toList();
+      final payloadText = jsonEncode(entries);
+      if (!await chargeRescueBytesIfLapsed(payloadText)) return;
       req.response.statusCode = 200;
       req.response.headers.contentType = ContentType.json;
-      req.response.write(jsonEncode(entries));
+      _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
+      if (!isHead) {
+        req.response.write(payloadText);
+      }
       await req.response.close();
       return;
     }
@@ -3360,7 +4411,12 @@ class S3MockEngine {
         final existing = entry.value;
         if (existing.dataMap.isEmpty || existing.dataMap == 'spooled') {
           effectiveMap[entry.key] = existing.copyWith(
-            dataMap: _buildCommittedDatamap(bucket, existing.key),
+            dataMap: _buildCommittedDatamap(
+              bucket,
+              existing.key,
+              objectSize: existing.fileLength,
+              batchOffset: existing.batchOffset,
+            ),
           );
         }
       }
@@ -3459,16 +4515,7 @@ class S3MockEngine {
         sb.writeln(jsonEncode(manifestNdjsonStreamError));
       }
       final payloadText = sb.toString();
-      if (lapsedNaturalExpiryMode &&
-          utf8.encode(payloadText).length > _kLapsedRescueManifestMaxBytes) {
-        await _sendS3ErrorXml(
-          req,
-          403,
-          'RescueQuotaExceeded',
-          'Lapsed natural expiry 64 MiB manifest rescue reserve exceeded',
-        );
-        return;
-      }
+      if (!await chargeRescueBytesIfLapsed(payloadText)) return;
       req.response.statusCode = 200;
       req.response.headers.set('x-s3nomi-has-more', hasMore ? 'true' : 'false');
       if (hasMore) {
@@ -3476,26 +4523,23 @@ class S3MockEngine {
       }
       req.response.headers.contentType = ContentType('application', 'x-ndjson');
       req.response.headers.set('x-s3nomi-stream', 'ndjson');
-      req.response.write(payloadText);
+      _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
+      if (!isHead) {
+        req.response.write(payloadText);
+      }
     } else {
       final payloadText = jsonEncode(pageList);
-      if (lapsedNaturalExpiryMode &&
-          utf8.encode(payloadText).length > _kLapsedRescueManifestMaxBytes) {
-        await _sendS3ErrorXml(
-          req,
-          403,
-          'RescueQuotaExceeded',
-          'Lapsed natural expiry 64 MiB manifest rescue reserve exceeded',
-        );
-        return;
-      }
+      if (!await chargeRescueBytesIfLapsed(payloadText)) return;
       req.response.statusCode = 200;
       req.response.headers.set('x-s3nomi-has-more', hasMore ? 'true' : 'false');
       if (hasMore) {
         req.response.headers.set('x-s3nomi-next-cursor', 'sn1:$endOffset');
       }
       req.response.headers.contentType = ContentType.json;
-      req.response.write(payloadText);
+      _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
+      if (!isHead) {
+        req.response.write(payloadText);
+      }
     }
     await req.response.close();
   }
@@ -3606,61 +4650,6 @@ class S3MockEngine {
     await req.response.close();
   }
 
-  static double _shannonEntropy(List<int> bytes) {
-    if (bytes.isEmpty) return 0.0;
-    final counts = List<int>.filled(256, 0);
-    for (final b in bytes) {
-      counts[b & 0xFF]++;
-    }
-    var entropy = 0.0;
-    final inv = 1.0 / bytes.length;
-    final ln2 = math.ln2;
-    for (final c in counts) {
-      if (c > 0) {
-        final p = c * inv;
-        entropy -= p * (math.log(p) / ln2);
-      }
-    }
-    return entropy;
-  }
-
-  static bool _startsWithAsciiBytes(Uint8List bytes, String ascii) {
-    if (bytes.length < ascii.length) return false;
-    for (var i = 0; i < ascii.length; i++) {
-      if (bytes[i] != ascii.codeUnitAt(i)) return false;
-    }
-    return true;
-  }
-
-  static bool _startsWithBytes(Uint8List bytes, List<int> prefix) {
-    if (bytes.length < prefix.length) return false;
-    for (var i = 0; i < prefix.length; i++) {
-      if (bytes[i] != prefix[i]) return false;
-    }
-    return true;
-  }
-
-  static bool _hasWhatwgBinaryBytes(List<int> slice) {
-    final limit = slice.length < 3072 ? slice.length : 3072;
-    final start =
-        _startsWithBytes(
-          slice is Uint8List ? slice : Uint8List.fromList(slice),
-          const <int>[0xEF, 0xBB, 0xBF],
-        )
-        ? 3
-        : 0;
-    for (var i = start; i < limit; i++) {
-      final b = slice[i];
-      if (b <= 0x08 ||
-          b == 0x0B ||
-          (b >= 0x0E && b <= 0x1A) ||
-          (b >= 0x1C && b <= 0x1F)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   static String _xmlUnescape(String input) {
     return input
         .replaceAll('&lt;', '<')
@@ -3670,101 +4659,11 @@ class S3MockEngine {
         .replaceAll('&amp;', '&');
   }
 
-  static const int _kMaxInspectionBytes = 262144;
-
-  static bool _isZeroKnowledgePayloadValid(Uint8List rawBytes) {
-    final bytes = rawBytes.length > _kMaxInspectionBytes
-        ? Uint8List.sublistView(rawBytes, 0, _kMaxInspectionBytes)
-        : rawBytes;
-    if (bytes.length < 10) return false;
-    // Reject known unencrypted container, archive, executable, image, and markup headers.
-    const asciiPrefixes = <String>[
-      '%PDF-',
-      'PK\x03\x04',
-      'PK\x05\x06',
-      'SQLite format 3\x00',
-      'GIF87a',
-      'GIF89a',
-      'RIFF',
-      'OggS',
-      'fLaC',
-      'BZh',
-      'Rar!',
-      '<?xml',
-      '<!DOCTYPE',
-      '<!doctype',
-      '<html',
-      '<HTML',
-      '-----BEGIN ',
-      '{"',
-      '[{"',
-    ];
-    for (final p in asciiPrefixes) {
-      if (_startsWithAsciiBytes(bytes, p)) return false;
-    }
-    const binaryPrefixes = <List<int>>[
-      <int>[0x7F, 0x45, 0x4C, 0x46], // ELF
-      <int>[0x00, 0x61, 0x73, 0x6D], // WASM
-      <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], // PNG
-      <int>[0xFF, 0xD8, 0xFF], // JPEG
-      <int>[0x1F, 0x8B, 0x08], // gzip
-      <int>[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], // 7z
-    ];
-    for (final p in binaryPrefixes) {
-      if (_startsWithBytes(bytes, p)) return false;
-    }
-
-    // Small (< 256 B) printable ASCII buffers are plaintext.
-    if (bytes.length < 256) {
-      final allAsciiText = bytes.every(
-        (b) => (b >= 0x20 && b <= 0x7E) || b == 0x09 || b == 0x0A || b == 0x0D,
-      );
-      if (allAsciiText) return false;
-    }
-
-    // Guard 512-byte skipped header (>= 768 B) against plaintext header stuffing.
-    if (bytes.length >= 768) {
-      final prefix = bytes.sublist(0, 512);
-      var validUtf8Prefix = false;
-      try {
-        utf8.decode(prefix, allowMalformed: false);
-        validUtf8Prefix = true;
-      } on FormatException {
-        validUtf8Prefix = false;
-      }
-      final prefixIsText =
-          !_startsWithAsciiBytes(bytes, 'Salted__') &&
-          !_hasWhatwgBinaryBytes(prefix) &&
-          validUtf8Prefix;
-      final prefixLowEntropy =
-          bytes.length < 2048 && _shannonEntropy(prefix) < 5.0;
-      if (prefixIsText || prefixLowEntropy) return false;
-    }
-
-    final evalSlice = bytes.length < 768 ? bytes : bytes.sublist(512);
-    final evalLen = evalSlice.length;
-    const baseThreshold = 7.9;
-    final double effectiveThreshold;
-    if (evalLen < 256) {
-      final scaled = (math.log(evalLen) / math.ln2) * 0.82;
-      effectiveThreshold = scaled < baseThreshold ? scaled : baseThreshold;
-    } else if (evalLen < 512) {
-      effectiveThreshold = 6.6;
-    } else if (evalLen < 1024) {
-      effectiveThreshold = 7.1;
-    } else if (evalLen < 2048) {
-      effectiveThreshold = 7.5;
-    } else if (evalLen < 4096) {
-      effectiveThreshold = 7.75;
-    } else if (evalLen < 8192) {
-      effectiveThreshold = 7.85;
-    } else {
-      effectiveThreshold = baseThreshold;
-    }
-    return _shannonEntropy(evalSlice) >= effectiveThreshold;
-  }
-
-  Future<void> _handleListObjectsV2(HttpRequest req, String bucket) async {
+  Future<void> _handleListObjectsV2(
+    HttpRequest req,
+    String bucket, {
+    String? callerTenant,
+  }) async {
     final bucketMap = buckets[bucket];
     final timeoutSpooled = spooledSyncKeysByBucket[bucket];
     if (bucketMap == null &&
@@ -3881,6 +4780,7 @@ class S3MockEngine {
     sb.write('</ListBucketResult>');
     req.response.statusCode = 200;
     req.response.headers.contentType = ContentType('application', 'xml');
+    _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
     req.response.write(sb.toString());
     await req.response.close();
   }
@@ -3892,6 +4792,10 @@ class S3MockEngine {
     Uint8List bodyBytes, {
     String? callerTenant,
   }) async {
+    if (_hasUnsupportedSseHeader(req)) {
+      await _sendUnsupportedSseError(req);
+      return;
+    }
     if (putDelayMs > 0) {
       await Future<void>.delayed(Duration(milliseconds: putDelayMs));
     }
@@ -4000,14 +4904,19 @@ class S3MockEngine {
         bytes: Uint8List.fromList(srcObj.bytes),
         size: srcObj.size,
         dataMap: isSync
-            ? _buildCommittedDatamap(bucket, key)
+            ? _buildCommittedDatamap(
+                bucket,
+                key,
+                objectSize: srcObj.fileLength,
+                batchOffset: isStandalone ? 0 : srcObj.batchOffset,
+              )
             : (srcObj.dataMap == 'spooled' || directive == 'REPLACE'
                   ? 'spooled'
                   : srcObj.dataMap),
         batchOffset: isStandalone ? 0 : srcObj.batchOffset,
         fileLength: srcObj.fileLength,
         standalone: isStandalone,
-        etagOverride: 'etag-copy-${++_reqCounter}',
+        etagOverride: blake3Hex(srcObj.bytes),
         lastModifiedIso8601: nowIso,
         s3nBind: copiedS3nBind,
         customMeta: copiedCustomMeta,
@@ -4029,16 +4938,17 @@ class S3MockEngine {
       return;
     }
 
-    if (enforceZeroKnowledgeInspection &&
-        !key.endsWith('/') &&
-        !_isZeroKnowledgePayloadValid(bodyBytes)) {
-      await _sendS3ErrorXml(
-        req,
-        403,
-        'AccessDenied',
-        'Zero-knowledge enforcement: unencrypted or low-entropy payload rejected',
-      );
-      return;
+    if (enforceZeroKnowledgeInspection && !key.endsWith('/')) {
+      final result = S3MockZkInspector.inspectPayload(bodyBytes, partNumber: 1);
+      if (!result.ok) {
+        await _sendS3ErrorXml(
+          req,
+          403,
+          'AccessDenied',
+          'Zero-knowledge enforcement: ${result.reason ?? "unencrypted or low-entropy payload rejected"}',
+        );
+        return;
+      }
     }
 
     final existingObj = buckets[bucket]?[key];
@@ -4112,7 +5022,12 @@ class S3MockEngine {
     }
 
     if (timeoutPresetServer) {
-      final dataMap = 'autonomi://mock-datamap/$bucket/$_reqCounter';
+      final dataMap = _buildCommittedDatamap(
+        bucket,
+        key,
+        objectSize: 1024,
+        batchOffset: 0,
+      );
       final stored = S3MockStoredObject(
         key: key,
         bytes: bodyBytes,
@@ -4121,7 +5036,6 @@ class S3MockEngine {
         batchOffset: 0,
         fileLength: 1024,
         standalone: isStandalone,
-        etagOverride: 'mock-etag-hash-$_reqCounter',
         lastModifiedIso8601: DateTime.now().toUtc().toIso8601String(),
       );
       buckets.putIfAbsent(bucket, () => <String, S3MockStoredObject>{})[key] =
@@ -4140,7 +5054,15 @@ class S3MockEngine {
     }
 
     final isSync = isStandalone || _isSyncCommitRequested(req);
-    final dataMap = isSync ? _buildCommittedDatamap(bucket, key) : 'spooled';
+    final batchOffset = isStandalone ? 0 : defaultPutBatchOffset;
+    final dataMap = isSync
+        ? _buildCommittedDatamap(
+            bucket,
+            key,
+            objectSize: bodyBytes.length,
+            batchOffset: batchOffset,
+          )
+        : 'spooled';
     final s3nBind = _extractS3nBindHeader(req);
     final customMeta = _extractCustomMeta(req);
     final stored = S3MockStoredObject(
@@ -4148,7 +5070,7 @@ class S3MockEngine {
       bytes: bodyBytes,
       size: bodyBytes.length,
       dataMap: dataMap,
-      batchOffset: isStandalone ? 0 : defaultPutBatchOffset,
+      batchOffset: batchOffset,
       fileLength: bodyBytes.length,
       standalone: isStandalone,
       lastModifiedIso8601: DateTime.now().toUtc().toIso8601String(),
@@ -4179,24 +5101,37 @@ class S3MockEngine {
   Future<void> _handleHeadObject(
     HttpRequest req,
     String bucket,
-    String key,
-  ) async {
+    String key, {
+    String? callerTenant,
+  }) async {
     final spooledTimeout = spooledSyncKeysByBucket[bucket];
     if (spooledTimeout != null && spooledTimeout.contains(key)) {
       final wasStandalone =
           spooledStandaloneKeysByBucket[bucket]?.contains(key) ?? false;
       req.response.statusCode = 200;
-      req.response.headers.set('etag', '"mock-etag-head-$_reqCounter"');
+      req.response.headers.set(
+        'etag',
+        '"${blake3Hex(Uint8List.fromList(utf8.encode('$bucket/$key')))}"',
+      );
       req.response.headers.set(
         'x-amz-meta-standalone',
         wasStandalone ? 'true' : 'false',
       );
       if (!syncCommitTimeoutMode) {
         req.response.headers
-          ..set('x-amz-meta-datamap', 'autonomi://mock-datamap${req.uri.path}')
-          ..set('x-amz-meta-batch-offset', wasStandalone ? '0' : '64')
+          ..set(
+            'x-amz-meta-datamap',
+            _buildCommittedDatamap(
+              bucket,
+              key,
+              objectSize: 1024,
+              batchOffset: wasStandalone ? 0 : 64,
+            ),
+          )
+          ..set('x-amz-meta-batch-offset', wasStandalone ? '0' : 64)
           ..set('x-amz-meta-file-length', '1024');
       }
+      _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
       await req.response.close();
       return;
     }
@@ -4237,6 +5172,7 @@ class S3MockEngine {
       (obj.standalone && obj.batchOffset == 0) ? 'true' : 'false',
     );
     _emitObjectCustomHeaders(req, obj);
+    _maybeAttachSharesEligibleHeader(req, callerTenant: callerTenant);
     await req.response.close();
   }
 

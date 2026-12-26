@@ -95,6 +95,11 @@
   // controller is still attached while `mini-coi.js` is activating and reloading.
   if (window.crossOriginIsolated || !navigator.serviceWorker || coiReloadAttempted) {
     if (!window.crossOriginIsolated) {
+      if (coiReloadAttempted) {
+        try {
+          sessionStorage.removeItem('__s3nomi_coi_reloaded');
+        } catch (_) {}
+      }
       showCoiDiagnostic(
         !navigator.serviceWorker
           ? 'Service Workers are unavailable in this context (HTTPS or server COOP/COEP headers are required).'

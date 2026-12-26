@@ -3219,24 +3219,29 @@ fn test_advisory_headers_notice_inbox_ack_sanitization_and_traversal_guard() {
             let is_acked = *acked_hook.lock().unwrap();
             let pending_str = if is_acked { "1" } else { "2" };
             if req.method == "GET" && req.path == "/_s3nomi/notices" {
-                let body = r#"[
-                    {
-                        "notice_id": "ntc-1",
-                        "created_at_ms": 1776000000000,
-                        "kind": "dmca_takedown\r\n\u001b[31mINJECT",
-                        "share_id": "sh_1",
-                        "bucket": "notice-bkt",
-                        "reason_code": "dmca_512c",
-                        "restore_eligible_after_ms": 1776864000000,
-                        "acknowledged": false
-                    },
-                    {
-                        "notice_id": "ntc-2",
-                        "created_at_ms": 1776000005000,
-                        "kind": "quota_warning",
-                        "acknowledged": false
-                    }
-                ]"#;
+                let body = format!(
+                    r#"{{
+                        "pending_notices": {pending_str},
+                        "notices": [
+                            {{
+                                "notice_id": "ntc-1",
+                                "created_at_ms": 1776000000000,
+                                "kind": "dmca_takedown\r\n\u001b[31mINJECT",
+                                "share_id": "sh_1",
+                                "bucket": "notice-bkt",
+                                "reason_code": "dmca_512c",
+                                "restore_eligible_after_ms": 1776864000000,
+                                "acknowledged": false
+                            }},
+                            {{
+                                "notice_id": "ntc-2",
+                                "created_at_ms": 1776000005000,
+                                "kind": "quota_warning",
+                                "acknowledged": false
+                            }}
+                        ]
+                    }}"#
+                );
                 return HookAction::Respond(
                     MockHttpResponse::status(200)
                         .with_json(body)
@@ -3247,7 +3252,7 @@ fn test_advisory_headers_notice_inbox_ack_sanitization_and_traversal_guard() {
                 *acked_hook.lock().unwrap() = true;
                 return HookAction::Respond(
                     MockHttpResponse::status(200)
-                        .with_json("{\"ok\":true}")
+                        .with_json(r#"{"status":"acknowledged","notice_id":"ntc-1"}"#)
                         .with_header("x-s3nomi-pending-notices", "1"),
                 );
             }
@@ -3857,4 +3862,196 @@ fn cross_device_same_size_overwrite_and_delete_bucket_clears_epoch() {
         assert_eq!(fake_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
         clear_bucket_vault_epoch_state(&srv.endpoint(), tenant, fake_bkt);
     }
+}
+
+#[test]
+fn fetch_account_notices_rejects_bare_json_array_wire_shape() {
+    let store = MockS3Store::default();
+    let srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(std::sync::Arc::new(|req, _s| {
+            if req.method == "GET" && req.path == "/_s3nomi/notices" {
+                let bare_array = r#"[{
+                    "notice_id": "ntc-legacy",
+                    "created_at_ms": 1776000000000,
+                    "kind": "quota_warning",
+                    "acknowledged": false
+                }]"#;
+                return HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_json(bare_array)
+                        .with_header("x-s3nomi-pending-notices", "1"),
+                );
+            }
+            HookAction::Delegate
+        })),
+    );
+    let session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: "t1".into(),
+            bucket: "notice-bkt".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x67u8; 32],
+    );
+    let err = session
+        .fetch_account_notices()
+        .expect_err("bare JSON array response must fail closed");
+    assert!(
+        err.message
+            .contains("Failed to parse GET /_s3nomi/notices JSON"),
+        "unexpected error: {:?}",
+        err
+    );
+}
+
+#[test]
+fn fetch_account_notices_rejects_wrapped_object_missing_pending_notices_count() {
+    let store = MockS3Store::default();
+    let srv = TestS3Server::start_with_store_and_hook(
+        store,
+        Some(std::sync::Arc::new(|req, _s| {
+            if req.method == "GET" && req.path == "/_s3nomi/notices" {
+                let incomplete_obj = r#"{"notices": [{
+                    "notice_id": "ntc-incomplete",
+                    "created_at_ms": 1776000000000,
+                    "kind": "quota_warning",
+                    "acknowledged": false
+                }]}"#;
+                return HookAction::Respond(
+                    MockHttpResponse::status(200).with_json(incomplete_obj),
+                );
+            }
+            HookAction::Delegate
+        })),
+    );
+    let session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: "t1".into(),
+            bucket: "notice-bkt".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x68u8; 32],
+    );
+    let err = session
+        .fetch_account_notices()
+        .expect_err("wrapped JSON missing pending_notices must fail closed");
+    assert!(
+        err.message.contains("pending_notices")
+            || err
+                .message
+                .contains("Failed to parse GET /_s3nomi/notices JSON"),
+        "unexpected error: {:?}",
+        err
+    );
+}
+
+#[test]
+fn commit_uploaded_object_metadata_evicts_stale_hydrated_etag_on_overwrite() {
+    let session = S3nomiSession::with_derived_key(
+        ConnectionConfig {
+            endpoint: "http://127.0.0.1:19999".into(),
+            tenant: "t1".into(),
+            bucket: "bkt".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        },
+        [0x69u8; 32],
+    );
+    let dm = "autonomi://{\"chunk_identifiers\":[],\"child\":null}".to_string();
+
+    // Seed hydrated_coordinates as if HEAD / share mint previously cached ETag E1.
+    session.read_inner().oob_state.record_hydrated_coordinates(
+        "bkt",
+        crate::s3_client::ResolvedObjectCoordinates {
+            key: "doc.bin".to_string(),
+            size_bytes: 100,
+            etag: "e1e1e1".to_string(),
+            data_map: dm.clone(),
+            batch_offset: 0,
+            file_length: 100,
+            is_standalone: true,
+            s3n_bind: None,
+        },
+    );
+    assert_eq!(
+        session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_etag("bkt", "doc.bin")
+            .as_deref(),
+        Some("e1e1e1")
+    );
+
+    // Committed overwrite evicts stale E1 so the next HEAD/GET resolves fresh ETag E2.
+    crate::transfer_engine::context::commit_uploaded_object_metadata(
+        &session,
+        "bkt",
+        "doc.bin".to_string(),
+        "doc.bin",
+        120,
+        crate::s3_client::PutObjectResult {
+            key: "doc.bin".to_string(),
+            etag: "\"e2e2e2\"".to_string(),
+            data_map: dm,
+            batch_offset: 0,
+            file_length: 120,
+            is_standalone: true,
+            s3n_bind: None,
+            is_devnet_gateway: false,
+        },
+    );
+    assert_eq!(
+        session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_etag("bkt", "doc.bin"),
+        None
+    );
+
+    // Re-seed E2 and verify spooled overwrite also evicts stale hydrated ETag.
+    session.read_inner().oob_state.record_hydrated_coordinates(
+        "bkt",
+        crate::s3_client::ResolvedObjectCoordinates {
+            key: "doc.bin".to_string(),
+            size_bytes: 120,
+            etag: "e2e2e2".to_string(),
+            data_map: "autonomi://{\"chunk_identifiers\":[],\"child\":null}".to_string(),
+            batch_offset: 0,
+            file_length: 120,
+            is_standalone: true,
+            s3n_bind: None,
+        },
+    );
+    crate::transfer_engine::context::commit_uploaded_object_metadata(
+        &session,
+        "bkt",
+        "doc.bin".to_string(),
+        "doc.bin",
+        140,
+        crate::s3_client::PutObjectResult {
+            key: "doc.bin".to_string(),
+            etag: "\"e3e3e3\"".to_string(),
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 140,
+            is_standalone: false,
+            s3n_bind: None,
+            is_devnet_gateway: false,
+        },
+    );
+    assert_eq!(
+        session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_etag("bkt", "doc.bin"),
+        None
+    );
 }

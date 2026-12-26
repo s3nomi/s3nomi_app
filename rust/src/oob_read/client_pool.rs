@@ -11,11 +11,539 @@ use bytes::Bytes;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::{Read, Seek, SeekFrom};
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// Process-wide explicit IPv4-only policy for Out-of-Band Autonomi QUIC readers.
+static OOB_IPV4_ONLY_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Default external IPv4 target used strictly for kernel `UdpSocket::connect` FIB lookup
+/// (zero datagrams are transmitted on the wire).
+const ROUTE_PROBE_IPV4_TARGET: &str = "1.1.1.1:53";
+
+/// Default external IPv6 target used strictly for kernel `UdpSocket::connect` FIB lookup
+/// (zero datagrams are transmitted on the wire).
+const ROUTE_PROBE_IPV6_TARGET: &str = "[2606:4700:4700::1111]:53";
+
+/// Snapshot of kernel-resolved outbound route details for a single IP family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundEgress {
+    pub local_ip: IpAddr,
+    pub interface_name: Option<String>,
+    /// OS link-layer hint indicating an L3/L2 VPN tunnel (e.g. Linux `ARPHRD_NONE` / `ARPHRD_PPP`
+    /// or `tun_flags`, macOS/iOS `utun`/`ppp`/`ipsec`, Windows `IF_TYPE_TUNNEL`/`IF_TYPE_PPP`).
+    pub is_tunnel_hint: bool,
+}
+
+/// Snapshot of zero-wire-packet kernel default-route lookups for IPv4 and IPv6 egress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundRouteProbe {
+    pub ipv4_egress: Option<OutboundEgress>,
+    pub ipv6_egress: Option<OutboundEgress>,
+}
+
+/// Parses an environment boolean flag (`1`/`true`/`yes`/`on`, case-insensitive, trimmed).
+pub fn parse_env_bool_flag(raw: Option<&str>) -> bool {
+    let Some(s) = raw.map(str::trim) else {
+        return false;
+    };
+    matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+/// Returns `true` when `ip` lies in RFC 4291 Global Unicast space (`2000::/3`).
+#[inline]
+pub fn is_global_unicast_ipv6(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xe000) == 0x2000
+}
+
+/// Returns `true` when `name` matches a known OS VPN/tunnel interface prefix or adapter label
+/// across Linux (`tun*`, `wg*`, `tap*`, `ppp*`, `tailscale*`, `proton*`, `nordlynx*`, `mullvad*`),
+/// macOS/iOS (`utun*`, `ppp*`, `ipsec*`), Android (`tun*`), and Windows/generic tunnel adapters.
+pub fn is_tunnel_interface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const PREFIXES: &[&str] = &[
+        "tun",
+        "wg",
+        "tap",
+        "ppp",
+        "utun",
+        "ipsec",
+        "tailscale",
+        "proton",
+        "nordlynx",
+        "mullvad",
+    ];
+    if PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    lower.contains("wireguard")
+        || lower.contains("wintun")
+        || lower.contains("tap-windows")
+        || lower.contains("openvpn")
+}
+
+/// Classifies a Linux `/sys/class/net/<iface>/type` value (`ARPHRD_*`) as an L3/PPP tunnel type.
+///
+/// Matches `ARPHRD_NONE` (`65534`, WireGuard/TUN), `ARPHRD_PPP` (`512`), and `ARPHRD_VOID` (`65535`).
+/// Excludes physical Ethernet (`1`), loopback (`772`), and cellular raw-IP (`519`/`530`).
+pub fn parse_linux_sysfs_arphrd_type(raw: &str) -> bool {
+    matches!(raw.trim().parse::<u32>(), Ok(512 | 65534 | 65535))
+}
+
+/// Classifies a Windows network adapter using its IANA `IfType` (`IF_TYPE_PPP = 23`,
+/// `IF_TYPE_PROP_VIRTUAL = 53`, `IF_TYPE_TUNNEL = 131`) and adapter name/description.
+pub fn is_likely_windows_tunnel_adapter(
+    adapter_name: &str,
+    description: &str,
+    if_type: Option<u32>,
+) -> bool {
+    if matches!(if_type, Some(23 | 53 | 131)) {
+        return true;
+    }
+    is_tunnel_interface_name(adapter_name) || is_tunnel_interface_name(description)
+}
+
+/// Returns `true` when the outbound egress represents an L3/L2 tunnel interface.
+#[inline]
+pub fn is_tunnel_egress(egress: &OutboundEgress) -> bool {
+    egress.is_tunnel_hint
+        || egress
+            .interface_name
+            .as_deref()
+            .is_some_and(is_tunnel_interface_name)
+}
+
+/// Returns `true` when IPv4 default egress traverses a tunnel interface while IPv6 default egress
+/// escapes directly out a non-tunnel interface with a global unicast IPv6 source address.
+pub fn detect_ipv4_tunnel_ipv6_asymmetry(probe: &OutboundRouteProbe) -> bool {
+    let Some(v4) = probe.ipv4_egress.as_ref() else {
+        return false;
+    };
+    let Some(v6) = probe.ipv6_egress.as_ref() else {
+        return false;
+    };
+    if !is_tunnel_egress(v4) {
+        return false;
+    }
+    let v6_is_global = matches!(v6.local_ip, IpAddr::V6(addr) if is_global_unicast_ipv6(addr));
+    v6_is_global && !is_tunnel_egress(v6)
+}
+
+/// Pure effective-IPv6 decision combining the explicit atomic toggle, `S3NOMI_IPV4_ONLY` env value,
+/// and a zero-wire-packet outbound route-symmetry probe snapshot.
+pub fn resolve_effective_oob_ipv6_from_policy(
+    explicit_ipv4_only: bool,
+    env_ipv4_only_raw: Option<&str>,
+    route_probe: &OutboundRouteProbe,
+) -> bool {
+    if explicit_ipv4_only || parse_env_bool_flag(env_ipv4_only_raw) {
+        return false;
+    }
+    !detect_ipv4_tunnel_ipv6_asymmetry(route_probe)
+}
+
+/// Returns `true` when explicit IPv4-only mode is active via either the global atomic policy or
+/// `S3NOMI_IPV4_ONLY` (`1`/`true`/`yes`/`on`, case-insensitive).
+#[inline]
+pub fn oob_ipv4_only_explicit_global() -> bool {
+    OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire)
+        || parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref())
+}
+
+/// Sets the process-wide explicit IPv4-only policy, immediately evicts any pooled QUIC clients
+/// incompatible with the resulting effective IPv6 policy, and returns that resolved effective IPv6
+/// setting so callers avoid performing a redundant route probe.
+pub fn set_oob_ipv4_only_global(enabled: bool) -> bool {
+    OOB_IPV4_ONLY_ENABLED.store(enabled, Ordering::Release);
+    let effective_ipv6 = resolve_effective_oob_ipv6();
+    let _ = evict_incompatible_ipv6_oob_clients(effective_ipv6);
+    effective_ipv6
+}
+
+/// Resolves whether Out-of-Band Autonomi QUIC readers may bind dual-stack IPv6 (`[::]:0`) under
+/// the active explicit flag, `S3NOMI_IPV4_ONLY` environment variable, and live zero-wire-packet
+/// outbound route-symmetry probe.
+pub fn resolve_effective_oob_ipv6() -> bool {
+    if OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire) {
+        return false;
+    }
+    let env_raw = std::env::var("S3NOMI_IPV4_ONLY").ok();
+    if parse_env_bool_flag(env_raw.as_deref()) {
+        return false;
+    }
+    let probe = probe_outbound_route_symmetry();
+    resolve_effective_oob_ipv6_from_policy(false, env_raw.as_deref(), &probe)
+}
+
+fn kernel_route_lookup_local_ip(bind_addr: &str, target_addr: &str) -> Option<IpAddr> {
+    let sock = UdpSocket::bind(bind_addr).ok()?;
+    sock.connect(target_addr).ok()?;
+    sock.local_addr().ok().map(|sa| sa.ip())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn is_safe_sysfs_iface_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn open_sysfs_leaf_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn classify_linux_sysfs_tunnel_in_dir(base: &Path) -> bool {
+    let tun_flags_path = base.join("tun_flags");
+    if std::fs::symlink_metadata(&tun_flags_path).is_ok_and(|meta| meta.file_type().is_file())
+        && open_sysfs_leaf_nofollow(&tun_flags_path).is_ok()
+    {
+        return true;
+    }
+    if let Ok(file) = open_sysfs_leaf_nofollow(&base.join("type")) {
+        let mut buf = String::new();
+        if file.take(64).read_to_string(&mut buf).is_ok() && parse_linux_sysfs_arphrd_type(&buf) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn classify_linux_sysfs_tunnel(if_name: &str) -> bool {
+    if !is_safe_sysfs_iface_name(if_name) {
+        return false;
+    }
+    classify_linux_sysfs_tunnel_in_dir(&Path::new("/sys/class/net").join(if_name))
+}
+
+/// Win32 `SOCKADDR_IN` (`ws2def.h`, 16 bytes) used with `iphlpapi!GetBestInterfaceEx`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub(crate) struct WinSockAddrIn {
+    pub(crate) sin_family: u16,
+    pub(crate) sin_port: u16,
+    pub(crate) sin_addr: [u8; 4],
+    pub(crate) sin_zero: [u8; 8],
+}
+
+/// Win32 `SOCKADDR_IN6` (`ws2ipdef.h`, 28 bytes) used with `iphlpapi!GetBestInterfaceEx`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub(crate) struct WinSockAddrIn6 {
+    pub(crate) sin6_family: u16,
+    pub(crate) sin6_port: u16,
+    pub(crate) sin6_flowinfo: u32,
+    pub(crate) sin6_addr: [u8; 16],
+    pub(crate) sin6_scope_id: u32,
+}
+
+/// Win32 `MIB_IFROW` (`ifmib.h`, exact fixed 860-byte ABI layout since Windows 2000).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+#[allow(non_snake_case, dead_code)]
+pub(crate) struct MibIfRow {
+    pub(crate) wszName: [u16; 256],
+    pub(crate) dwIndex: u32,
+    pub(crate) dwType: u32,
+    pub(crate) dwMtu: u32,
+    pub(crate) dwSpeed: u32,
+    pub(crate) dwPhysAddrLen: u32,
+    pub(crate) bPhysAddr: [u8; 8],
+    pub(crate) dwAdminStatus: u32,
+    pub(crate) dwOperStatus: u32,
+    pub(crate) dwLastChange: u32,
+    pub(crate) dwInOctets: u32,
+    pub(crate) dwInUcastPkts: u32,
+    pub(crate) dwInNUcastPkts: u32,
+    pub(crate) dwInDiscards: u32,
+    pub(crate) dwInErrors: u32,
+    pub(crate) dwInUnknownProtos: u32,
+    pub(crate) dwOutOctets: u32,
+    pub(crate) dwOutUcastPkts: u32,
+    pub(crate) dwOutNUcastPkts: u32,
+    pub(crate) dwOutDiscards: u32,
+    pub(crate) dwOutErrors: u32,
+    pub(crate) dwOutQLen: u32,
+    pub(crate) dwDescrLen: u32,
+    pub(crate) bDescr: [u8; 256],
+}
+
+const _: () = assert!(std::mem::size_of::<WinSockAddrIn>() == 16);
+const _: () = assert!(std::mem::size_of::<WinSockAddrIn6>() == 28);
+const _: () = assert!(std::mem::size_of::<MibIfRow>() == 860);
+
+impl MibIfRow {
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) const fn zeroed() -> Self {
+        Self {
+            wszName: [0u16; 256],
+            dwIndex: 0,
+            dwType: 0,
+            dwMtu: 0,
+            dwSpeed: 0,
+            dwPhysAddrLen: 0,
+            bPhysAddr: [0u8; 8],
+            dwAdminStatus: 0,
+            dwOperStatus: 0,
+            dwLastChange: 0,
+            dwInOctets: 0,
+            dwInUcastPkts: 0,
+            dwInNUcastPkts: 0,
+            dwInDiscards: 0,
+            dwInErrors: 0,
+            dwInUnknownProtos: 0,
+            dwOutOctets: 0,
+            dwOutUcastPkts: 0,
+            dwOutNUcastPkts: 0,
+            dwOutDiscards: 0,
+            dwOutErrors: 0,
+            dwOutQLen: 0,
+            dwDescrLen: 0,
+            bDescr: [0u8; 256],
+        }
+    }
+}
+
+/// Decodes interface label and tunnel classification hint from a Win32 [`MibIfRow`].
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn decode_windows_mib_ifrow_metadata(row: &MibIfRow) -> (Option<String>, bool) {
+    let name_len = row
+        .wszName
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(row.wszName.len());
+    let name = String::from_utf16_lossy(&row.wszName[..name_len])
+        .trim()
+        .to_string();
+
+    let descr_cap = usize::try_from(row.dwDescrLen)
+        .unwrap_or(row.bDescr.len())
+        .min(row.bDescr.len());
+    let raw_descr = &row.bDescr[..descr_cap];
+    let descr_len = raw_descr
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(raw_descr.len());
+    let descr = String::from_utf8_lossy(&raw_descr[..descr_len])
+        .trim()
+        .to_string();
+
+    let is_tunnel_hint = is_likely_windows_tunnel_adapter(&name, &descr, Some(row.dwType));
+    let interface_name = if !descr.is_empty() {
+        Some(descr)
+    } else if !name.is_empty() {
+        Some(name)
+    } else {
+        None
+    };
+    (interface_name, is_tunnel_hint)
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "iphlpapi")]
+extern "system" {
+    fn GetBestInterfaceEx(pdstaddr: *const std::ffi::c_void, pdwbestifindex: *mut u32) -> u32;
+    fn GetIfEntry(pifrow: *mut MibIfRow) -> u32;
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_egress_via_iphlpapi(local_ip: IpAddr, target_addr: &str) -> OutboundEgress {
+    const AF_INET: u16 = 2;
+    const AF_INET6: u16 = 23;
+    const NO_ERROR: u32 = 0;
+
+    let fallback = OutboundEgress {
+        local_ip,
+        interface_name: None,
+        is_tunnel_hint: false,
+    };
+    let Ok(dest) = target_addr.parse::<SocketAddr>() else {
+        return fallback;
+    };
+
+    let mut best_if_index: u32 = 0;
+    let best_rc = match dest {
+        SocketAddr::V4(v4) => {
+            let sin = WinSockAddrIn {
+                sin_family: AF_INET,
+                sin_port: v4.port().to_be(),
+                sin_addr: v4.ip().octets(),
+                sin_zero: [0u8; 8],
+            };
+            unsafe {
+                GetBestInterfaceEx(
+                    (&sin as *const WinSockAddrIn).cast::<std::ffi::c_void>(),
+                    &mut best_if_index,
+                )
+            }
+        }
+        SocketAddr::V6(v6) => {
+            let sin6 = WinSockAddrIn6 {
+                sin6_family: AF_INET6,
+                sin6_port: v6.port().to_be(),
+                sin6_flowinfo: v6.flowinfo().to_be(),
+                sin6_addr: v6.ip().octets(),
+                sin6_scope_id: v6.scope_id(),
+            };
+            unsafe {
+                GetBestInterfaceEx(
+                    (&sin6 as *const WinSockAddrIn6).cast::<std::ffi::c_void>(),
+                    &mut best_if_index,
+                )
+            }
+        }
+    };
+    if best_rc != NO_ERROR || best_if_index == 0 {
+        return fallback;
+    }
+
+    let mut row = MibIfRow::zeroed();
+    row.dwIndex = best_if_index;
+    let entry_rc = unsafe { GetIfEntry(&mut row) };
+    if entry_rc != NO_ERROR {
+        return fallback;
+    }
+
+    let (interface_name, is_tunnel_hint) = decode_windows_mib_ifrow_metadata(&row);
+    OutboundEgress {
+        local_ip,
+        interface_name,
+        is_tunnel_hint,
+    }
+}
+
+#[cfg(unix)]
+struct IfAddrsGuard(*mut libc::ifaddrs);
+
+#[cfg(unix)]
+impl Drop for IfAddrsGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                libc::freeifaddrs(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn resolve_egress_via_getifaddrs(local_ip: IpAddr) -> OutboundEgress {
+    use std::ffi::CStr;
+    use std::net::Ipv4Addr;
+
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    let rc = unsafe { libc::getifaddrs(&mut head) };
+    if rc != 0 || head.is_null() {
+        return OutboundEgress {
+            local_ip,
+            interface_name: None,
+            is_tunnel_hint: false,
+        };
+    }
+    let _guard = IfAddrsGuard(head);
+
+    let mut cur = head;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        if !ifa.ifa_addr.is_null() && !ifa.ifa_name.is_null() {
+            let family = unsafe { (*ifa.ifa_addr).sa_family } as i32;
+            let matched = match (local_ip, family) {
+                (IpAddr::V4(target_v4), libc::AF_INET) => {
+                    let sin = unsafe {
+                        std::ptr::read_unaligned(ifa.ifa_addr.cast::<libc::sockaddr_in>())
+                    };
+                    Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes()) == target_v4
+                }
+                (IpAddr::V6(target_v6), libc::AF_INET6) => {
+                    let sin6 = unsafe {
+                        std::ptr::read_unaligned(ifa.ifa_addr.cast::<libc::sockaddr_in6>())
+                    };
+                    Ipv6Addr::from(sin6.sin6_addr.s6_addr) == target_v6
+                }
+                _ => false,
+            };
+            if matched {
+                let if_name = unsafe { CStr::from_ptr(ifa.ifa_name) }
+                    .to_string_lossy()
+                    .into_owned();
+                let mut is_tunnel_hint = is_tunnel_interface_name(&if_name);
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                if !is_tunnel_hint && classify_linux_sysfs_tunnel(&if_name) {
+                    is_tunnel_hint = true;
+                }
+                return OutboundEgress {
+                    local_ip,
+                    interface_name: Some(if_name),
+                    is_tunnel_hint,
+                };
+            }
+        }
+        cur = ifa.ifa_next;
+    }
+
+    OutboundEgress {
+        local_ip,
+        interface_name: None,
+        is_tunnel_hint: false,
+    }
+}
+
+/// Executes a pure-kernel, zero-wire-packet outbound route-symmetry probe using `UdpSocket::bind`
+/// and `connect` (no datagrams transmitted) paired with OS interface classification.
+pub fn probe_outbound_route_symmetry() -> OutboundRouteProbe {
+    let v4_ip = kernel_route_lookup_local_ip("0.0.0.0:0", ROUTE_PROBE_IPV4_TARGET);
+    let v6_ip = kernel_route_lookup_local_ip("[::]:0", ROUTE_PROBE_IPV6_TARGET);
+
+    #[cfg(unix)]
+    let (ipv4_egress, ipv6_egress) = (
+        v4_ip.map(resolve_egress_via_getifaddrs),
+        v6_ip.map(resolve_egress_via_getifaddrs),
+    );
+
+    #[cfg(target_os = "windows")]
+    let (ipv4_egress, ipv6_egress) = (
+        v4_ip.map(|ip| resolve_egress_via_iphlpapi(ip, ROUTE_PROBE_IPV4_TARGET)),
+        v6_ip.map(|ip| resolve_egress_via_iphlpapi(ip, ROUTE_PROBE_IPV6_TARGET)),
+    );
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let (ipv4_egress, ipv6_egress) = (
+        v4_ip.map(|local_ip| OutboundEgress {
+            local_ip,
+            interface_name: None,
+            is_tunnel_hint: false,
+        }),
+        v6_ip.map(|local_ip| OutboundEgress {
+            local_ip,
+            interface_name: None,
+            is_tunnel_hint: false,
+        }),
+    );
+
+    OutboundRouteProbe {
+        ipv4_egress,
+        ipv6_egress,
+    }
+}
 
 /// Dedicated OS/worker thread stack size (`8 MiB`) for native Rust futures, QUIC/TLS 1.3
 /// `X25519MLKEM768`, and `FIPS 204 ML-DSA-65` verification. Windows PE and Android Bionic default
@@ -119,16 +647,33 @@ impl OobBootstrapSource {
     }
 }
 
-/// Builds a read-only `ant-core` [`ClientConfig`] with explicit `allow_loopback` policy and bounded
-/// [`OOB_ADAPTIVE_MAX_FETCH`] fetch concurrency (`8` desktop / `4` mobile) (`34.2`).
-pub fn build_oob_client_config(allow_loopback: bool) -> ClientConfig {
+/// Builds a read-only `ant-core` [`ClientConfig`] with explicit `allow_loopback` and `ipv6`
+/// transport controls plus bounded [`OOB_ADAPTIVE_MAX_FETCH`] fetch concurrency (`8` desktop /
+/// `4` mobile).
+pub fn build_oob_client_config(allow_loopback: bool, ipv6: bool) -> ClientConfig {
     let mut cfg = ClientConfig {
         allow_loopback,
+        ipv6,
         ..ClientConfig::default()
     };
     cfg.adaptive.min_concurrency = cfg.adaptive.min_concurrency.min(OOB_ADAPTIVE_MAX_FETCH);
     cfg.adaptive.max.fetch = OOB_ADAPTIVE_MAX_FETCH;
     cfg
+}
+
+/// Filters `/ip6/...` bootstrap seeds when `effective_ipv6 == false` so IPv4-only `P2PNode`
+/// sockets (`0.0.0.0:0`) never attempt to dial IPv6 peers.
+pub fn filter_bootstrap_seeds_for_ipv6(
+    peers: Vec<MultiAddr>,
+    effective_ipv6: bool,
+) -> Vec<MultiAddr> {
+    if effective_ipv6 {
+        return peers;
+    }
+    peers
+        .into_iter()
+        .filter(|addr| extract_multiaddr_udp_socket(addr).is_some_and(|sa| sa.is_ipv4()))
+        .collect()
 }
 
 /// Applies the platform-bounded [`OOB_CHUNK_CACHE_CAPACITY`] (`8` desktop / `4` mobile, never `0`)
@@ -723,24 +1268,50 @@ fn resolve_mainnet_bootstrap_peers() -> Result<Vec<MultiAddr>, S3nomiError> {
     Ok(bundled.quic)
 }
 
-/// Resolves `(bootstrap_peers, allow_loopback)` for the given [`OobBootstrapSource`].
-pub fn resolve_oob_bootstrap_peers(
+/// Resolves `(bootstrap_peers, allow_loopback)` for the given [`OobBootstrapSource`] under an
+/// explicit `effective_ipv6` socket policy.
+///
+/// When `effective_ipv6 == false`, `/ip6/...` bootstrap seeds are filtered out; caller-supplied
+/// `CustomSeeds` containing only `/ip6/` multiaddrs fail closed with
+/// [`S3nomiErrorCode::InvalidEndpoint`].
+pub fn resolve_oob_bootstrap_peers_for_ipv6(
     source: &OobBootstrapSource,
+    effective_ipv6: bool,
 ) -> Result<(Vec<MultiAddr>, bool), S3nomiError> {
     match source {
         OobBootstrapSource::Mainnet => {
-            let peers = resolve_mainnet_bootstrap_peers()?;
+            let peers =
+                filter_bootstrap_seeds_for_ipv6(resolve_mainnet_bootstrap_peers()?, effective_ipv6);
+            if peers.is_empty() {
+                return Err(S3nomiError::out_of_band_udp_blocked(
+                    "No IPv4 Autonomi QUIC bootstrap seeds available while IPv4-only mode is enforced",
+                ));
+            }
             Ok((peers, false))
         }
         OobBootstrapSource::LocalDevnet { port_hint } => {
-            let peers = discover_local_devnet_peers(*port_hint)?;
+            let peers = filter_bootstrap_seeds_for_ipv6(
+                discover_local_devnet_peers(*port_hint)?,
+                effective_ipv6,
+            );
+            if peers.is_empty() {
+                return Err(S3nomiError::out_of_band_udp_blocked(
+                    "No reachable IPv4 local Autonomi --devnet QUIC peers available while IPv4-only mode is enforced",
+                ));
+            }
             Ok((peers, true))
         }
         OobBootstrapSource::CustomSeeds(raw_seeds) => {
-            let peers = parse_custom_quic_seeds(raw_seeds)?;
-            if peers.is_empty() {
+            let parsed = parse_custom_quic_seeds(raw_seeds)?;
+            if parsed.is_empty() {
                 return Err(S3nomiError::invalid_endpoint(
                     "Custom Autonomi QUIC bootstrap seed list is empty",
+                ));
+            }
+            let peers = filter_bootstrap_seeds_for_ipv6(parsed, effective_ipv6);
+            if peers.is_empty() {
+                return Err(S3nomiError::invalid_endpoint(
+                    "Custom Autonomi QUIC bootstrap seed list contains only IPv6 (/ip6/) addresses while IPv4-only mode is enforced",
                 ));
             }
             // `parse_custom_quic_seeds` guarantees homogeneous loopback vs remote seeds, so
@@ -751,6 +1322,14 @@ pub fn resolve_oob_bootstrap_peers(
             Ok((peers, allow_loopback))
         }
     }
+}
+
+/// Resolves `(bootstrap_peers, allow_loopback)` for the given [`OobBootstrapSource`] using the
+/// active effective IPv6 policy.
+pub fn resolve_oob_bootstrap_peers(
+    source: &OobBootstrapSource,
+) -> Result<(Vec<MultiAddr>, bool), S3nomiError> {
+    resolve_oob_bootstrap_peers_for_ipv6(source, resolve_effective_oob_ipv6())
 }
 
 /// Classifies an initial `Client::connect_multiaddrs` error: 100% unreachable UDP handshakes map to
@@ -822,13 +1401,55 @@ struct PooledClientEntry {
     created_at: Instant,
 }
 
-/// Process-wide reusable pool of read-only Autonomi QUIC [`Client`] instances (`34.2`).
+pub(crate) fn drain_incompatible_ipv6_entries<V>(
+    entries: &mut HashMap<(OobBootstrapSource, bool), V>,
+    effective_ipv6: bool,
+) -> Vec<V> {
+    let stale_keys: Vec<(OobBootstrapSource, bool)> = entries
+        .keys()
+        .filter(|(_, entry_ipv6)| *entry_ipv6 != effective_ipv6)
+        .cloned()
+        .collect();
+    let mut drained = Vec::with_capacity(stale_keys.len());
+    for key in stale_keys {
+        if let Some(entry) = entries.remove(&key) {
+            drained.push(entry);
+        }
+    }
+    drained
+}
+
+/// Outcome of re-checking IPv6 transport policy after an async QUIC connect completes, preventing
+/// an in-flight dual-stack client from surviving or evicting an IPv4-only client when policy flips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PostConnectPolicyDecision {
+    Accept,
+    RetireAndRetryIpv4Only,
+}
+
+/// Evaluates whether a newly connected client remains compatible with the active IPv6 policy.
+pub(crate) fn revalidate_post_connect_ipv6_policy(
+    connected_ipv6: bool,
+    enforce_dynamic_policy: bool,
+    explicit_ipv4_only_now: bool,
+    effective_ipv6_now: bool,
+) -> PostConnectPolicyDecision {
+    if connected_ipv6 && (explicit_ipv4_only_now || (enforce_dynamic_policy && !effective_ipv6_now))
+    {
+        PostConnectPolicyDecision::RetireAndRetryIpv4Only
+    } else {
+        PostConnectPolicyDecision::Accept
+    }
+}
+
+/// Process-wide reusable pool of read-only Autonomi QUIC [`Client`] instances.
 ///
-/// Keyed by [`OobBootstrapSource`] (`Mainnet`, `LocalDevnet`, or `CustomSeeds`) with single-flight
-/// async connection establishment so concurrent multi-worker folder downloads share one QUIC node
-/// and one bounded [`ChunkCache`].
+/// Keyed by `(OobBootstrapSource, effective_ipv6)` with single-flight async connection
+/// establishment so concurrent multi-worker folder downloads share one QUIC node and one bounded
+/// [`ChunkCache`] while retiring incompatible dual-stack/IPv4-only clients off-thread whenever
+/// transport policy changes.
 pub struct OobClientPool {
-    entries: Mutex<HashMap<OobBootstrapSource, PooledClientEntry>>,
+    entries: Mutex<HashMap<(OobBootstrapSource, bool), PooledClientEntry>>,
     connect_gate: tokio::sync::Mutex<()>,
     max_client_age: Duration,
 }
@@ -854,66 +1475,184 @@ impl OobClientPool {
 
     fn lock_entries(
         &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<OobBootstrapSource, PooledClientEntry>> {
+    ) -> std::sync::MutexGuard<'_, HashMap<(OobBootstrapSource, bool), PooledClientEntry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Returns a healthy pooled read-only `Arc<Client>` for `source`, connecting and caching one
-    /// (with zero EVM wallet keys and bounded `ChunkCache`) if absent or rotated past `max_client_age`.
+    /// Returns a healthy pooled read-only `Arc<Client>` for `source`, resolving the current
+    /// effective IPv6 policy (`S3NOMI_IPV4_ONLY`, explicit atomic toggle, and route-symmetry probe).
     pub async fn get_or_connect(
         &self,
         source: &OobBootstrapSource,
     ) -> Result<Arc<Client>, S3nomiError> {
-        let mut expired_to_retire: Option<Arc<Client>> = None;
-        {
-            let mut guard = self.lock_entries();
-            if let Some(existing) = guard.get(source) {
-                if existing.created_at.elapsed() < self.max_client_age {
-                    return Ok(Arc::clone(&existing.client));
-                }
-                if let Some(removed) = guard.remove(source) {
-                    expired_to_retire = Some(removed.client);
-                }
-            }
-        }
-        if let Some(old) = expired_to_retire {
-            retire_client_off_thread(old);
-        }
-
-        // Single-flight concurrent connects without holding `std::sync::Mutex` across `.await`.
-        let _connect_guard = self.connect_gate.lock().await;
-        {
-            let guard = self.lock_entries();
-            if let Some(existing) = guard.get(source) {
-                if existing.created_at.elapsed() < self.max_client_age {
-                    return Ok(Arc::clone(&existing.client));
-                }
-            }
-        }
-
-        let (peers, allow_loopback) = resolve_oob_bootstrap_peers(source)?;
-        let cfg = build_oob_client_config(allow_loopback);
-        let raw_client = Client::connect_multiaddrs(&peers, cfg)
+        let effective_ipv6 = resolve_effective_oob_ipv6();
+        self.get_or_connect_inner(source, effective_ipv6, true)
             .await
-            .map_err(classify_ant_connect_error)?;
-        let client = Arc::new(apply_oob_chunk_cache(raw_client));
+    }
 
-        let displaced = {
-            let mut guard = self.lock_entries();
-            guard
-                .insert(
-                    source.clone(),
-                    PooledClientEntry {
-                        client: Arc::clone(&client),
-                        created_at: Instant::now(),
-                    },
-                )
-                .map(|old| old.client)
-        };
-        if let Some(old) = displaced {
-            retire_client_off_thread(old);
+    /// Returns a healthy pooled read-only `Arc<Client>` for `(source, effective_ipv6)`, retiring
+    /// any incompatible entry for the same `source` off-thread when the IPv6 policy changes.
+    pub async fn get_or_connect_with_ipv6(
+        &self,
+        source: &OobBootstrapSource,
+        effective_ipv6: bool,
+    ) -> Result<Arc<Client>, S3nomiError> {
+        self.get_or_connect_inner(source, effective_ipv6, false)
+            .await
+    }
+
+    async fn get_or_connect_inner(
+        &self,
+        source: &OobBootstrapSource,
+        initial_ipv6: bool,
+        enforce_dynamic_policy: bool,
+    ) -> Result<Arc<Client>, S3nomiError> {
+        let mut effective_ipv6 = initial_ipv6;
+        let mut retried_ipv4_only = false;
+
+        loop {
+            let env_v4_pre = effective_ipv6
+                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
+            if env_v4_pre || (effective_ipv6 && OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire)) {
+                effective_ipv6 = false;
+                retried_ipv4_only = true;
+            }
+            let key = (source.clone(), effective_ipv6);
+            let mut to_retire: Vec<Arc<Client>> = Vec::new();
+            let mut retry_now = false;
+            let cached_hit = {
+                let mut guard = self.lock_entries();
+                let explicit_v4_now =
+                    effective_ipv6 && OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire);
+                if revalidate_post_connect_ipv6_policy(
+                    effective_ipv6,
+                    false,
+                    explicit_v4_now,
+                    !explicit_v4_now,
+                ) == PostConnectPolicyDecision::RetireAndRetryIpv4Only
+                {
+                    retry_now = true;
+                    None
+                } else {
+                    let incompatible_key = (source.clone(), !effective_ipv6);
+                    if let Some(removed) = guard.remove(&incompatible_key) {
+                        to_retire.push(removed.client);
+                    }
+                    if let Some(existing) = guard.get(&key) {
+                        if existing.created_at.elapsed() < self.max_client_age {
+                            Some(Arc::clone(&existing.client))
+                        } else {
+                            if let Some(removed) = guard.remove(&key) {
+                                to_retire.push(removed.client);
+                            }
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            for old in to_retire {
+                retire_client_off_thread(old);
+            }
+            if retry_now && !retried_ipv4_only {
+                effective_ipv6 = false;
+                retried_ipv4_only = true;
+                continue;
+            }
+            if let Some(client) = cached_hit {
+                return Ok(client);
+            }
+
+            // Single-flight concurrent connects without holding `std::sync::Mutex` across `.await`.
+            let _connect_guard = self.connect_gate.lock().await;
+            let env_v4_before_dial = effective_ipv6
+                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
+            let mut stale_before_dial = false;
+            {
+                let guard = self.lock_entries();
+                let explicit_v4_now = effective_ipv6
+                    && (env_v4_before_dial || OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire));
+                if explicit_v4_now {
+                    stale_before_dial = true;
+                } else if let Some(existing) = guard.get(&key) {
+                    if existing.created_at.elapsed() < self.max_client_age {
+                        return Ok(Arc::clone(&existing.client));
+                    }
+                }
+            }
+            if stale_before_dial && !retried_ipv4_only {
+                drop(_connect_guard);
+                effective_ipv6 = false;
+                retried_ipv4_only = true;
+                continue;
+            }
+
+            let (peers, allow_loopback) =
+                resolve_oob_bootstrap_peers_for_ipv6(source, effective_ipv6)?;
+            let cfg = build_oob_client_config(allow_loopback, effective_ipv6);
+            let raw_client = Client::connect_multiaddrs(&peers, cfg)
+                .await
+                .map_err(classify_ant_connect_error)?;
+            let client = Arc::new(apply_oob_chunk_cache(raw_client));
+
+            // Re-evaluate active IPv6 policy outside `self.entries` (route probe touches sockets)
+            // and re-check the explicit atomic toggle inside `self.entries` so insertion is
+            // linearizable with `set_oob_ipv4_only_global(true)`.
+            let env_v4_after_dial = effective_ipv6
+                && parse_env_bool_flag(std::env::var("S3NOMI_IPV4_ONLY").ok().as_deref());
+            let dynamic_ipv6_now = if effective_ipv6 && enforce_dynamic_policy && !env_v4_after_dial
+            {
+                resolve_effective_oob_ipv6()
+            } else {
+                effective_ipv6
+            };
+
+            let mut displaced: Vec<Arc<Client>> = Vec::new();
+            let decision = {
+                let mut guard = self.lock_entries();
+                let explicit_v4_now = effective_ipv6
+                    && (env_v4_after_dial || OOB_IPV4_ONLY_ENABLED.load(Ordering::Acquire));
+                let decision = revalidate_post_connect_ipv6_policy(
+                    effective_ipv6,
+                    enforce_dynamic_policy,
+                    explicit_v4_now,
+                    dynamic_ipv6_now,
+                );
+                if decision == PostConnectPolicyDecision::Accept {
+                    let incompatible_key = (source.clone(), !effective_ipv6);
+                    if let Some(old) = guard.remove(&incompatible_key) {
+                        displaced.push(old.client);
+                    }
+                    if let Some(old) = guard.insert(
+                        key,
+                        PooledClientEntry {
+                            client: Arc::clone(&client),
+                            created_at: Instant::now(),
+                        },
+                    ) {
+                        displaced.push(old.client);
+                    }
+                }
+                decision
+            };
+            for old in displaced {
+                retire_client_off_thread(old);
+            }
+            if decision == PostConnectPolicyDecision::RetireAndRetryIpv4Only {
+                retire_client_off_thread(client);
+                if !retried_ipv4_only {
+                    drop(_connect_guard);
+                    effective_ipv6 = false;
+                    retried_ipv4_only = true;
+                    continue;
+                }
+                return Err(S3nomiError::out_of_band_udp_blocked(
+                    "IPv4-only policy became active while establishing dual-stack Autonomi QUIC connection",
+                ));
+            }
+            return Ok(client);
         }
-        Ok(client)
     }
 
     /// Immediately clears every pooled `Client`'s in-memory `ChunkCache` (`O(cap)`, `< 10 µs`,
@@ -927,24 +1666,24 @@ impl OobClientPool {
         guard.len()
     }
 
-    /// Returns `true` when `candidate` is currently the active pooled `Client` for `source`.
+    /// Returns `true` when `candidate` is currently an active pooled `Client` for `source`.
     pub fn is_active_client(&self, source: &OobBootstrapSource, candidate: &Arc<Client>) -> bool {
         let guard = self.lock_entries();
         guard
-            .get(source)
-            .is_some_and(|e| Arc::ptr_eq(&e.client, candidate))
+            .iter()
+            .any(|((s, _), e)| s == source && Arc::ptr_eq(&e.client, candidate))
     }
 
     /// Atomically releases an external `Arc<Client>` handle without TOCTOU races:
-    /// - If `client` is still the active pooled entry for `source`, drops `client` **while** the
+    /// - If `client` is still an active pooled entry for `source`, drops `client` **while** the
     ///   pool mutex is held (`strong_count >= 2 -> >= 1`, guaranteed non-blocking refcount
     ///   decrement with zero possibility of invoking `Client::drop` on the caller thread).
     /// - Otherwise, releases the pool mutex and delegates `client` to [`retire_client_off_thread`].
     pub fn release_client_handle(&self, source: &OobBootstrapSource, client: Arc<Client>) {
         let guard = self.lock_entries();
         if guard
-            .get(source)
-            .is_some_and(|e| Arc::ptr_eq(&e.client, &client))
+            .iter()
+            .any(|((s, _), e)| s == source && Arc::ptr_eq(&e.client, &client))
         {
             drop(client);
             drop(guard);
@@ -954,22 +1693,33 @@ impl OobClientPool {
         }
     }
 
-    /// Evicts `source` if `expected_client` is still the active entry and retires it off-thread.
+    /// Evicts `source` if `expected_client` is still an active entry and retires it off-thread.
     pub fn evict_if_same(&self, source: &OobBootstrapSource, expected_client: &Arc<Client>) {
         let removed = {
             let mut guard = self.lock_entries();
-            if guard
-                .get(source)
-                .is_some_and(|e| Arc::ptr_eq(&e.client, expected_client))
-            {
-                guard.remove(source).map(|e| e.client)
-            } else {
-                None
-            }
+            let matching_key = guard
+                .iter()
+                .find(|((s, _), e)| s == source && Arc::ptr_eq(&e.client, expected_client))
+                .map(|(k, _)| k.clone());
+            matching_key.and_then(|k| guard.remove(&k).map(|e| e.client))
         };
         if let Some(old) = removed {
             retire_client_off_thread(old);
         }
+    }
+
+    /// Evicts and retires off-thread all pooled QUIC clients whose socket IP family differs from
+    /// `effective_ipv6`.
+    pub fn evict_incompatible_ipv6(&self, effective_ipv6: bool) -> usize {
+        let drained = {
+            let mut guard = self.lock_entries();
+            drain_incompatible_ipv6_entries(&mut guard, effective_ipv6)
+        };
+        let count = drained.len();
+        for entry in drained {
+            retire_client_off_thread(entry.client);
+        }
+        count
     }
 
     /// Evicts and retires all pooled QUIC clients off-thread (clearing their chunk caches first).
@@ -1021,6 +1771,15 @@ pub fn scrub_oob_chunk_caches() -> usize {
 #[cfg(test)]
 pub(crate) fn oob_cache_scrub_invocation_count() -> u64 {
     THREAD_OOB_SCRUB_INVOCATIONS.with(|c| c.get())
+}
+
+/// Evicts and off-thread retires pooled QUIC clients in the global [`OobClientPool`] whose socket
+/// IP family differs from `effective_ipv6`.
+pub fn evict_incompatible_ipv6_oob_clients(effective_ipv6: bool) -> usize {
+    match GLOBAL_OOB_POOL.get() {
+        Some(pool) => pool.evict_incompatible_ipv6(effective_ipv6),
+        None => 0,
+    }
 }
 
 /// Evicts and off-thread retires all pooled QUIC clients in the global [`OobClientPool`] (`34.2`).

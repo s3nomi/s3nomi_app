@@ -13,6 +13,10 @@ pub const DEFAULT_SHARE_ORIGIN: &str = "https://s3nomi.link";
     about = "Zero-knowledge pure-Rust CLI sharing s3nomi_app's S3N\\x03, OOB QUIC, S3S\\x01, and 2-of-2 PQ updater core"
 )]
 pub struct Cli {
+    /// Force IPv4-only Out-of-Band Autonomi QUIC transport (0.0.0.0:0; env: S3NOMI_IPV4_ONLY)
+    #[arg(long, global = true)]
+    pub ipv4_only: bool,
+
     #[command(flatten)]
     pub global: GlobalArgs,
 

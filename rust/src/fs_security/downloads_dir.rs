@@ -325,7 +325,7 @@ pub fn resolve_android_app_private_files_dir_from_proc(
     let user_id = euid / 100_000;
     let user_dir = data_user_root.join(user_id.to_string());
     let candidates: Vec<std::path::PathBuf> = if user_id == 0 {
-        vec![data_legacy_root.join(pkg), user_dir.join(pkg)]
+        vec![user_dir.join(pkg), data_legacy_root.join(pkg)]
     } else {
         vec![user_dir.join(pkg)]
     };
@@ -333,15 +333,18 @@ pub fn resolve_android_app_private_files_dir_from_proc(
     let mut saw_existing = false;
     for app_root in &candidates {
         match app_root.symlink_metadata() {
-            Ok(_) => {
+            Ok(raw_meta) => {
                 saw_existing = true;
-                let Ok(canon) = std::fs::canonicalize(app_root) else {
+                if super::is_symlink_or_reparse_metadata(&raw_meta) {
+                    continue;
+                }
+                let Ok(canon) = super::canonicalize_long_path_safe(app_root) else {
                     continue;
                 };
                 let Ok(meta) = canon.symlink_metadata() else {
                     continue;
                 };
-                if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+                if !meta.file_type().is_dir() || super::is_symlink_or_reparse_metadata(&meta) {
                     continue;
                 }
                 #[cfg(unix)]
@@ -366,18 +369,38 @@ pub fn resolve_android_app_private_files_dir_from_proc(
     }
 
     let preferred_parent = if user_id == 0 {
-        if data_legacy_root.exists() {
-            data_legacy_root.to_path_buf()
-        } else if user_dir.exists() {
+        if user_dir.exists() {
             user_dir
-        } else {
+        } else if data_legacy_root.exists() {
             data_legacy_root.to_path_buf()
+        } else {
+            user_dir
         }
     } else {
         user_dir
     };
-    let resolved_parent = std::fs::canonicalize(&preferred_parent).unwrap_or(preferred_parent);
+    let resolved_parent =
+        super::canonicalize_long_path_safe(&preferred_parent).unwrap_or(preferred_parent);
     Some(resolved_parent.join(pkg).join("files"))
+}
+
+/// Pure helper resolving the Android app-private internal `files/s3nomi` configuration directory
+/// (`/data/user/<user_id>/<pkg>/files/s3nomi`, falling back to `/data/data/<pkg>/files/s3nomi`
+/// for user 0). Never inspects or returns `/storage/emulated/...` external storage.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_android_app_private_s3nomi_dir_from_proc(
+    cmdline_bytes: &[u8],
+    euid: u32,
+    data_legacy_root: &std::path::Path,
+    data_user_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    resolve_android_app_private_files_dir_from_proc(
+        cmdline_bytes,
+        euid,
+        data_legacy_root,
+        data_user_root,
+    )
+    .map(|files_dir| files_dir.join("s3nomi"))
 }
 
 /// Pure helper resolving an Android app-scoped writable Downloads directory from `/proc/self/cmdline`
@@ -1227,6 +1250,110 @@ mod tests {
                     .unwrap()
                     .join("com.s3nomi.app/files")
             )
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn android_private_s3nomi_dir_prefers_data_user_over_legacy_and_never_uses_external_storage() {
+        let tmp = std::env::temp_dir().join(format!(
+            "s3nomi_android_priv_s3nomi_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let data_user = tmp.join("data/user");
+        let data_legacy = tmp.join("data/data");
+        let user0_app = data_user.join("0/com.s3nomi.app");
+        let legacy_app = data_legacy.join("com.s3nomi.app");
+        let ext_app = tmp.join("storage/emulated/0/Android/data/com.s3nomi.app/files");
+        std::fs::create_dir_all(&user0_app).unwrap();
+        std::fs::create_dir_all(&legacy_app).unwrap();
+        std::fs::create_dir_all(&ext_app).unwrap();
+        set_dir_tree_mode_0755(&tmp).unwrap();
+
+        let current_uid = unsafe { libc::geteuid() };
+        let user0_euid = current_uid % 100_000;
+        if user0_euid == current_uid {
+            // Both real /data/user/0/<pkg> and /data/data/<pkg> exist alongside external storage:
+            // must select /data/user/0/<pkg>/files/s3nomi.
+            let preferred = resolve_android_app_private_s3nomi_dir_from_proc(
+                b"com.s3nomi.app\0",
+                user0_euid,
+                &data_legacy,
+                &data_user,
+            )
+            .expect("expected internal s3nomi dir under data/user/0");
+            assert_eq!(
+                preferred,
+                std::fs::canonicalize(&user0_app)
+                    .unwrap()
+                    .join("files/s3nomi")
+            );
+            assert!(!preferred.to_string_lossy().contains("storage/emulated"));
+
+            // Removing /data/user/0/<pkg> must fall back strictly to /data/data/<pkg>/files/s3nomi,
+            // never /storage/emulated/...
+            std::fs::remove_dir_all(&user0_app).unwrap();
+            let fallback = resolve_android_app_private_s3nomi_dir_from_proc(
+                b"com.s3nomi.app\0",
+                user0_euid,
+                &data_legacy,
+                &data_user,
+            )
+            .expect("expected legacy fallback under data/data");
+            assert_eq!(
+                fallback,
+                std::fs::canonicalize(&legacy_app)
+                    .unwrap()
+                    .join("files/s3nomi")
+            );
+            assert!(!fallback.to_string_lossy().contains("storage/emulated"));
+
+            // Symlinked <pkg> dir itself pointing at external storage must be skipped in favor of
+            // real legacy /data/data/<pkg> and rejected outright once legacy is also absent.
+            std::os::unix::fs::symlink(&ext_app, &user0_app).unwrap();
+            assert_eq!(
+                resolve_android_app_private_s3nomi_dir_from_proc(
+                    b"com.s3nomi.app\0",
+                    user0_euid,
+                    &data_legacy,
+                    &data_user,
+                ),
+                Some(
+                    std::fs::canonicalize(&legacy_app)
+                        .unwrap()
+                        .join("files/s3nomi")
+                )
+            );
+            std::fs::remove_dir_all(&legacy_app).unwrap();
+            assert!(resolve_android_app_private_s3nomi_dir_from_proc(
+                b"com.s3nomi.app\0",
+                user0_euid,
+                &data_legacy,
+                &data_user,
+            )
+            .is_none());
+        }
+
+        // Secondary user (euid = 1_010_123 -> user_id = 10) never falls back to legacy or external.
+        let ext_u10 = tmp.join("storage/emulated/10/Android/data/com.s3nomi.app/files");
+        std::fs::create_dir_all(&ext_u10).unwrap();
+        let u10_expected = data_user.join("10/com.s3nomi.app/files/s3nomi");
+        assert_eq!(
+            resolve_android_app_private_s3nomi_dir_from_proc(
+                b"com.s3nomi.app\0",
+                1_010_123,
+                &data_legacy,
+                &data_user,
+            ),
+            Some(u10_expected)
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

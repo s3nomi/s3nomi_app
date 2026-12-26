@@ -265,6 +265,121 @@ pub fn terminate_existing_server_for_dir(run_dir: &str, pid_path: &str) -> bool 
     stopped_any
 }
 
+fn normalize_windows_drive_dir(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw != raw.trim()
+        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || raw.starts_with("\\\\")
+        || raw.starts_with("//")
+    {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    if bytes[2] != b'\\' && bytes[2] != b'/' {
+        return None;
+    }
+    let drive = (bytes[0] as char).to_ascii_uppercase();
+    let rest = raw[3..].trim_end_matches(['\\', '/']);
+    if rest.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in rest.split(['\\', '/']) {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg
+                .bytes()
+                .any(|b| matches!(b, b':' | b'"' | b'*' | b'?' | b'<' | b'>' | b'|'))
+        {
+            return None;
+        }
+        parts.push(seg);
+    }
+    Some(format!("{drive}:\\{}", parts.join("\\")))
+}
+
+/// Pure resolver validating a Win32 `GetSystemDirectoryW` path and returning
+/// `<System32>\taskkill.exe` (rejecting bare `taskkill`, relative paths, UNC paths, traversal,
+/// and non-`System32` directories).
+pub fn resolve_windows_taskkill_path_from_system_dir(system_dir: &str) -> Option<String> {
+    let normalized = normalize_windows_drive_dir(system_dir)?;
+    let last = normalized.rsplit('\\').next()?;
+    if !last.eq_ignore_ascii_case("system32") {
+        return None;
+    }
+    Some(format!("{normalized}\\taskkill.exe"))
+}
+
+/// Pure resolver validating a Win32 `%SystemRoot%` value and returning
+/// `<SystemRoot>\System32\taskkill.exe` (rejecting bare `taskkill`, relative paths, UNC paths,
+/// and traversal).
+pub fn resolve_windows_taskkill_path_from_system_root(system_root: &str) -> Option<String> {
+    let normalized = normalize_windows_drive_dir(system_root)?;
+    Some(format!("{normalized}\\System32\\taskkill.exe"))
+}
+
+#[cfg(windows)]
+fn resolve_windows_taskkill_path() -> Result<std::path::PathBuf, S3nomiError> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+    }
+
+    let mut candidate: Option<String> = None;
+    let mut buf = vec![0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+    if len > 0 {
+        let len_usize = len as usize;
+        let sys_dir_opt = if len_usize < buf.len() {
+            Some(OsString::from_wide(&buf[..len_usize]))
+        } else {
+            let mut bigger = vec![0u16; len_usize.saturating_add(1)];
+            let len2 = unsafe { GetSystemDirectoryW(bigger.as_mut_ptr(), bigger.len() as u32) };
+            if len2 > 0 && (len2 as usize) < bigger.len() {
+                Some(OsString::from_wide(&bigger[..len2 as usize]))
+            } else {
+                None
+            }
+        };
+        if let Some(os_dir) = sys_dir_opt {
+            if let Some(dir_str) = os_dir.to_str() {
+                candidate = resolve_windows_taskkill_path_from_system_dir(dir_str);
+            }
+        }
+    }
+    if candidate.is_none() {
+        if let Ok(system_root) = std::env::var("SystemRoot") {
+            candidate = resolve_windows_taskkill_path_from_system_root(&system_root);
+        }
+    }
+    let resolved_str = candidate.ok_or_else(|| {
+        S3nomiError::local_daemon(
+            "Security error: unable to resolve trusted %SystemRoot%\\System32\\taskkill.exe path",
+        )
+    })?;
+    let path = std::path::PathBuf::from(&resolved_str);
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+        S3nomiError::local_daemon(format!(
+            "Failed inspecting taskkill executable '{}': {e}",
+            path.display()
+        ))
+    })?;
+    if crate::fs_security::is_symlink_or_reparse_metadata(&meta) || !meta.file_type().is_file() {
+        return Err(S3nomiError::filesystem_security(format!(
+            "Security error: refusing non-regular or reparse-point taskkill path '{}'",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
 pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, S3nomiError> {
     if pid == 0 {
         return Ok(false);
@@ -322,23 +437,32 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, S3nomiError> {
         }
         Ok(true)
     }
-    #[cfg(all(not(unix), not(target_arch = "wasm32")))]
+    #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         if pid == std::process::id() {
             return Ok(false);
         }
-        let status = std::process::Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid.to_string()])
+        let taskkill_path = resolve_windows_taskkill_path()?;
+        let mut cmd = std::process::Command::new(taskkill_path);
+        cmd.args(["/T", "/F", "/PID", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status();
+            .creation_flags(crate::fs_security::win32_security::WIN32_CREATE_NO_WINDOW);
+        let status = cmd.status();
         match status {
             Ok(s) => Ok(s.success()),
             Err(e) => Err(S3nomiError::local_daemon(format!(
                 "Failed to stop PID {pid}: {e}"
             ))),
         }
+    }
+    #[cfg(all(not(unix), not(windows), not(target_arch = "wasm32")))]
+    {
+        Err(S3nomiError::local_daemon(format!(
+            "Stopping PID {pid} is not supported on this platform"
+        )))
     }
 }
 
@@ -347,9 +471,9 @@ pub fn verify_secure_server_dir_meta(
     dir: &std::path::Path,
     meta: &std::fs::Metadata,
 ) -> Result<(), S3nomiError> {
-    if meta.file_type().is_symlink() {
+    if crate::fs_security::is_symlink_or_reparse_metadata(meta) {
         return Err(S3nomiError::filesystem_security(format!(
-            "Security error: refusing to use symlinked server directory {}",
+            "Security error: refusing to use symlinked or reparse-point server directory {}",
             dir.display()
         )));
     }
@@ -407,6 +531,13 @@ pub fn ensure_secure_server_dir(dir: &std::path::Path) -> Result<(), S3nomiError
             ))
         })?;
     }
+    #[cfg(windows)]
+    {
+        let label = dir.display().to_string();
+        crate::fs_security::win32_security::apply_win32_owner_only_dacl_to_path(
+            dir, true, false, &label,
+        )?;
+    }
     Ok(())
 }
 
@@ -433,7 +564,7 @@ pub fn rotate_server_log_if_oversized(log_path: &std::path::Path) {
     };
     // `32.15`: refuse rotation of symlinks / non-regular files (FIFOs, directories, devices)
     // and files owned by a foreign UID before touching the rename.
-    if !meta.file_type().is_file() {
+    if crate::fs_security::is_symlink_or_reparse_metadata(&meta) || !meta.file_type().is_file() {
         return;
     }
     #[cfg(unix)]
@@ -454,7 +585,7 @@ pub fn rotate_server_log_if_oversized(log_path: &std::path::Path) {
     // and the oversized log is preserved).
     if std::fs::symlink_metadata(&backup)
         .map(|m| {
-            if !m.file_type().is_file() {
+            if crate::fs_security::is_symlink_or_reparse_metadata(&m) || !m.file_type().is_file() {
                 return false;
             }
             #[cfg(unix)]
@@ -527,7 +658,9 @@ pub fn stop_local_server_preserving_data_with_env(
                         }
                     }
                     if let Ok(pid_meta) = std::fs::symlink_metadata(&pid_path) {
-                        if pid_meta.file_type().is_file() && !pid_meta.file_type().is_symlink() {
+                        if pid_meta.file_type().is_file()
+                            && !crate::fs_security::is_symlink_or_reparse_metadata(&pid_meta)
+                        {
                             let _ = std::fs::remove_file(&pid_path);
                         }
                     }
@@ -570,7 +703,7 @@ pub fn shutdown_and_cleanup_local_server_with_env(
                             did_stop = true;
                         }
                     }
-                    let _ = std::fs::remove_dir_all(&run_path);
+                    let _ = crate::fs_security::remove_dir_all_no_follow(&run_path);
                 }
             }
         }
@@ -725,5 +858,57 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn windows_taskkill_path_resolvers_require_trusted_system32_location() {
+        assert_eq!(
+            resolve_windows_taskkill_path_from_system_dir(r"C:\Windows\System32"),
+            Some(r"C:\Windows\System32\taskkill.exe".to_string())
+        );
+        assert_eq!(
+            resolve_windows_taskkill_path_from_system_dir(r"c:/windows/system32/"),
+            Some(r"C:\windows\system32\taskkill.exe".to_string())
+        );
+        assert_eq!(
+            resolve_windows_taskkill_path_from_system_root(r"C:\Windows"),
+            Some(r"C:\Windows\System32\taskkill.exe".to_string())
+        );
+        assert_eq!(
+            resolve_windows_taskkill_path_from_system_root(r"d:\WINNT\"),
+            Some(r"D:\WINNT\System32\taskkill.exe".to_string())
+        );
+
+        for bad_sys_dir in [
+            "taskkill",
+            r".\System32",
+            r"C:\Temp",
+            r"C:\Windows\System32\..\Temp",
+            r"\\attacker\share\System32",
+            r"C:\Windows\System32:ads",
+            "C:\\Windows\\System32\n",
+            r"C:\",
+            "",
+        ] {
+            assert!(
+                resolve_windows_taskkill_path_from_system_dir(bad_sys_dir).is_none(),
+                "expected system dir {bad_sys_dir:?} to be rejected"
+            );
+        }
+
+        for bad_root in [
+            "Windows",
+            r"C:\Windows\..\Evil",
+            r"\\evil\share\Windows",
+            r"C:Windows",
+            r"C:\",
+            r" C:\Windows",
+            "",
+        ] {
+            assert!(
+                resolve_windows_taskkill_path_from_system_root(bad_root).is_none(),
+                "expected SystemRoot {bad_root:?} to be rejected"
+            );
+        }
     }
 }

@@ -8,6 +8,7 @@
 
 pub mod bip39;
 pub mod canary;
+pub mod datamap_seal;
 pub mod entropy;
 pub mod header;
 pub mod kdf;
@@ -19,6 +20,7 @@ pub mod vault_epoch;
 
 pub use bip39::*;
 pub use canary::*;
+pub use datamap_seal::*;
 pub use entropy::*;
 pub use header::*;
 pub use kdf::*;

@@ -1055,10 +1055,20 @@ void main() {
       }
 
       // 1. Standalone PUT forces batch_offset=0, sync commit, and x-amz-meta-standalone: true.
+      Uint8List makeCipherBytes(int len, int seed) {
+        final out = Uint8List(len);
+        var state = seed & 0xFFFFFFFF;
+        for (var i = 0; i < len; i++) {
+          state = ((state * 1664525) + 1013904223) & 0xFFFFFFFF;
+          out[i] = (state >>> 24) & 0xFF;
+        }
+        return out;
+      }
+
       final putStandalone = await sendRaw(
         method: 'PUT',
         pathAndQuery: '/share-bkt/standalone.bin',
-        body: List<int>.filled(64, 0x42),
+        body: makeCipherBytes(256, 0x42421234),
         extraHeaders: const <String, String>{
           'x-s3nomi-standalone': 'true',
           'x-s3nomi-sync': 'true',
@@ -1076,7 +1086,7 @@ void main() {
       final putBatched = await sendRaw(
         method: 'PUT',
         pathAndQuery: '/share-bkt/batched.bin',
-        body: List<int>.filled(64, 0x24),
+        body: makeCipherBytes(256, 0x24245678),
         extraHeaders: const <String, String>{'x-s3nomi-sync': 'true'},
       );
       expect(putBatched.status, equals(200));

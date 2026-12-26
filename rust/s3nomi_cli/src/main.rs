@@ -15,10 +15,31 @@ use clap::Parser;
 use cli::{Cli, Commands};
 use output::scrub_error;
 use rust_lib_s3nomi_app::errors::S3nomiError;
+use rust_lib_s3nomi_app::oob_read::{
+    resolve_oob_bootstrap_peers_for_ipv6, set_oob_ipv4_only_global, OobBootstrapSource,
+};
 use std::process::ExitCode;
+
+/// Applies global IPv4-only Out-of-Band QUIC policy (`--ipv4-only` / `S3NOMI_IPV4_ONLY` /
+/// route-asymmetry detection) and fails closed if custom bootstrap seeds contain only `/ip6/`
+/// multiaddrs while IPv4-only mode is enforced.
+fn configure_oob_ipv4_only_policy(
+    cli_ipv4_only: bool,
+    oob_seeds: &[String],
+) -> Result<(), S3nomiError> {
+    let effective_ipv6 = set_oob_ipv4_only_global(cli_ipv4_only);
+    if !effective_ipv6 && !oob_seeds.is_empty() {
+        let source = OobBootstrapSource::from_endpoint_and_custom_seeds(None, oob_seeds)?;
+        if matches!(source, OobBootstrapSource::CustomSeeds(_)) {
+            let _ = resolve_oob_bootstrap_peers_for_ipv6(&source, false)?;
+        }
+    }
+    Ok(())
+}
 
 #[inline(never)]
 fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
+    configure_oob_ipv4_only_policy(cli.ipv4_only, &cli.global.oob_seed)?;
     configure_global_transport(&cli.global)?;
     let state = CliStateStore::open(cli.global.state_dir.as_deref())?;
 

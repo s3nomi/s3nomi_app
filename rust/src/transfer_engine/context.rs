@@ -118,7 +118,9 @@ pub fn ensure_session_bucket_vault_verified_for_write(
     Ok(())
 }
 
-/// Records an uploaded object's metadata in `session`'s catalog and quota tracker.
+/// Records an uploaded object's metadata in `session`'s catalog and quota tracker, evicting
+/// any stale `oob_state.hydrated_coordinates` entry so overwritten objects never send an old
+/// `If-Match` ETag (`412 Precondition Failed`).
 pub fn commit_uploaded_object_metadata(
     session: &S3nomiSession,
     target_bucket: &str,
@@ -138,6 +140,9 @@ pub fn commit_uploaded_object_metadata(
                 .catalog
                 .remove_raw_wire_key_override(target_bucket, &meta.key);
         }
+        let mut evicted = std::collections::HashSet::with_capacity(1);
+        evicted.insert(meta.key.clone());
+        inner.oob_state.evict_hydrated_keys(target_bucket, &evicted);
         inner.upsert_objects(target_bucket, vec![meta.clone()]);
         (ep, tn)
     };
