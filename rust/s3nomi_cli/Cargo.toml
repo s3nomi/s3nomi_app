@@ -1,6 +1,6 @@
 [package]
 name = "s3nomi_cli"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 authors = ["s3nomi Contributors <info@s3nomi.net>"]
 license = "MIT OR Apache-2.0"

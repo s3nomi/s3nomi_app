@@ -20,7 +20,7 @@ class AppDiagnosticLogger extends ChangeNotifier {
   static const int maxFieldChars = 4096;
   static const int _operationalDedupWindowMs = 500;
   static const int _maxOperationalDedupEntries = 16;
-  static const String appVersion = '1.0.4+5';
+  static const String appVersion = '1.0.5+6';
 
   static const List<String> _posixRoots = <String>[
     'volumes',

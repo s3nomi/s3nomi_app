@@ -15,7 +15,7 @@ pub use s3nomi_loader_verify::{
 };
 
 /// Compiled-in release monotonic sequence number baked into this build (`39.2`).
-pub const COMPILED_MONOTONIC_SEQ: u64 = 3;
+pub const COMPILED_MONOTONIC_SEQ: u64 = 6;
 
 /// Compiled-in application semantic version baked into this build (`39.2`).
 pub const COMPILED_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
