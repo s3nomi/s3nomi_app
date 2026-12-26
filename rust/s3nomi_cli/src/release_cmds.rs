@@ -5,6 +5,7 @@ use crate::auth::{
 use crate::cli::{AuditSurfaceArg, GlobalArgs, DEFAULT_SHARE_ORIGIN, DEFAULT_WEB_ORIGIN};
 use crate::output::{print_json, scrub, scrub_diagnostic_inline, three_word_fingerprint};
 use ant_protocol::pqc::api::MlDsaPublicKey;
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes};
@@ -26,12 +27,13 @@ use rust_lib_s3nomi_app::updater::{
     check_for_app_updates_with_transport, classify_web_asset_surface, current_platform_target_key,
     default_app_updater_staging_dir, export_persisted_updater_max_seq,
     fetch_live_autonomi_pointer_witness, fetch_release_manifest_bytes_from_url,
-    mint_autonomi_release_pointer_witness, restore_persisted_updater_max_seq,
-    sign_release_manifest_v1, stage_and_extract_verified_update_from_reader,
-    verify_release_manifest_bytes_with_root, ReleaseAssetDigest, ReleaseTargetEntry,
-    UnsignedReleaseManifestV1, UpdateWitnessFetchResult, VerifiedReleaseManifest, WebAssetSurface,
-    WitnessDisposition, COMPILED_APP_VERSION, COMPILED_MONOTONIC_SEQ, DEFAULT_WITNESS_QUIC_TIMEOUT,
-    MAX_RELEASE_MANIFEST_JSON_BYTES, RELEASE_MANIFEST_SCHEMA_V1,
+    inspect_release_archive_inner_binary, mint_autonomi_release_pointer_witness,
+    restore_persisted_updater_max_seq, sign_release_manifest_v1,
+    stage_and_extract_verified_update_from_reader, verify_release_manifest_bytes_with_root,
+    ReleaseAssetDigest, ReleaseTargetEntry, UnsignedReleaseManifestV1, UpdateWitnessFetchResult,
+    VerifiedReleaseManifest, WebAssetSurface, WitnessDisposition, COMPILED_APP_VERSION,
+    COMPILED_MONOTONIC_SEQ, DEFAULT_WITNESS_QUIC_TIMEOUT, MAX_RELEASE_MANIFEST_JSON_BYTES,
+    RELEASE_MANIFEST_SCHEMA_V1,
 };
 use rust_lib_s3nomi_app::utc_time::now_unix_millis;
 use s3nomi_loader_verify::{
@@ -42,7 +44,7 @@ use s3nomi_loader_verify::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -164,6 +166,21 @@ struct VerifyEmbeddedRootOutput {
 }
 
 #[derive(Serialize)]
+struct SignFfiLibEntry {
+    lib_path: String,
+    sig_path: String,
+    size: u64,
+    blake3_hex: String,
+}
+
+#[derive(Serialize)]
+struct SignFfiLibOutput {
+    signed_count: usize,
+    sig_paths: Vec<String>,
+    entries: Vec<SignFfiLibEntry>,
+}
+
+#[derive(Serialize)]
 struct SelfVerifyOutput {
     compiled_version: String,
     compiled_monotonic_seq: u64,
@@ -178,6 +195,8 @@ struct SelfVerifyOutput {
     witness_disposition: Option<String>,
     verified_artifacts: Vec<String>,
     shared_lib_verified: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    shared_libs_verified: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -1569,13 +1588,23 @@ fn collect_targets_from_artifacts_dir(
                 }
             }
             let (size, sha256, b3) = hash_verified_file(&path, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
+            let b3_hex = hex::encode(b3);
+            let lower = fname.to_ascii_lowercase();
+            let (inner_binary_rel_path, inner_binary_blake3) = if tkey.starts_with("s3nomi-cli-") {
+                let inspected = inspect_release_archive_inner_binary(&path, &fname, None)?;
+                (Some(inspected.rel_path), Some(inspected.blake3_hex))
+            } else if lower.ends_with(".appimage") || lower.ends_with(".exe") {
+                (Some(fname.clone()), Some(b3_hex.clone()))
+            } else {
+                (None, None)
+            };
             let entry = ReleaseTargetEntry {
                 filename: fname,
                 sha256,
-                blake3: hex::encode(b3),
+                blake3: b3_hex,
                 size,
-                inner_binary_rel_path: None,
-                inner_binary_blake3: None,
+                inner_binary_rel_path,
+                inner_binary_blake3,
             };
             if is_universal_apk {
                 universal_android_entry = Some(entry.clone());
@@ -1954,6 +1983,139 @@ pub fn cmd_sign_release(
     Ok(())
 }
 
+const KNOWN_FFI_SHARED_LIB_NAMES: &[&str] = &[
+    "librust_lib_s3nomi_app.so",
+    "rust_lib_s3nomi_app.dll",
+    "librust_lib_s3nomi_app.dylib",
+];
+
+/// Signs one or more native shared libraries emitting ONLY the canonical `DetachedLibrarySigV1`
+/// (`"s3nomi-lib-sig-v1"`) `<filename>.sig` files without writing manifests, checksums, or
+/// witness artifacts into the target bundle directory.
+pub fn cmd_sign_ffi_lib(
+    args: &GlobalArgs,
+    shared_libs: &[PathBuf],
+    signing_key_file: Option<&Path>,
+    signing_key_stdin: bool,
+    verify_embedded_root: bool,
+    out_dir: Option<&Path>,
+) -> Result<(), S3nomiError> {
+    if shared_libs.is_empty() {
+        return Err(S3nomiError::update_signature_invalid(
+            "At least one --shared-lib <LIB_PATH> is required",
+        ));
+    }
+
+    let ReleaseSigningKeyBundle {
+        ed_seed,
+        ml_sk,
+        root,
+    } = load_signing_keys(signing_key_file, signing_key_stdin)?;
+
+    if verify_embedded_root {
+        verify_embedded_root_matches(&root)?;
+    }
+
+    let explicit_out_dir = match out_dir {
+        Some(dir) => Some(ensure_safe_non_symlink_dir(dir)?),
+        None => None,
+    };
+
+    let mut seen_sig_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut entries: Vec<SignFfiLibEntry> = Vec::with_capacity(shared_libs.len());
+    let mut sig_paths: Vec<String> = Vec::with_capacity(shared_libs.len());
+
+    for lib_path in shared_libs {
+        let meta = std::fs::symlink_metadata(lib_path).map_err(|e| {
+            S3nomiError::filesystem_security(format!(
+                "Failed inspecting --shared-lib '{}': {e}",
+                scrub(&lib_path.display().to_string())
+            ))
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(S3nomiError::filesystem_security(format!(
+                "Refusing non-regular or symlinked --shared-lib '{}'",
+                scrub(&lib_path.display().to_string())
+            )));
+        }
+        let lib_name = lib_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                S3nomiError::filesystem_security(format!(
+                    "Invalid --shared-lib filename '{}'",
+                    scrub(&lib_path.display().to_string())
+                ))
+            })?;
+
+        let target_dir = match explicit_out_dir {
+            Some(ref d) => d.clone(),
+            None => {
+                let parent = lib_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                ensure_safe_non_symlink_dir(parent)?
+            }
+        };
+        let sig_path = target_dir.join(format!("{lib_name}.sig"));
+        if !seen_sig_paths.insert(sig_path.clone()) {
+            return Err(S3nomiError::update_signature_invalid(format!(
+                "Duplicate detached signature output path '{}'",
+                scrub(&sig_path.display().to_string())
+            )));
+        }
+
+        let (lib_size, _, lib_b3) = hash_verified_file(lib_path, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
+        let detached = sign_detached_library_digest(lib_size, &lib_b3, &ed_seed, &ml_sk)
+            .map_err(|e| S3nomiError::update_signature_invalid(e.to_string()))?;
+        let sig_json = serde_json::to_vec_pretty(&detached).map_err(|e| {
+            S3nomiError::internal(format!("Failed serializing detached lib sig: {e}"))
+        })?;
+        if sig_json.len() > s3nomi_loader_verify::MAX_DETACHED_LIB_SIG_BYTES {
+            return Err(S3nomiError::internal(
+                "Serialized detached library signature exceeds maximum allowed byte size",
+            ));
+        }
+        verify_detached_library_digest_with_root(lib_size, &lib_b3, &sig_json, &root).map_err(
+            |e| {
+                S3nomiError::update_signature_invalid(format!(
+                    "Self-check failed for emitted detached signature: {e}"
+                ))
+            },
+        )?;
+        write_atomic_file_with_mode(&target_dir, &sig_path, &sig_json, 0o644)?;
+
+        let sig_str = scrub(&sig_path.display().to_string());
+        sig_paths.push(sig_str.clone());
+        entries.push(SignFfiLibEntry {
+            lib_path: scrub(&lib_path.display().to_string()),
+            sig_path: sig_str,
+            size: lib_size,
+            blake3_hex: hex::encode(lib_b3),
+        });
+    }
+
+    let out = SignFfiLibOutput {
+        signed_count: entries.len(),
+        sig_paths,
+        entries,
+    };
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else {
+        for item in &out.entries {
+            println!(
+                "SIGNED FFI LIB: {} -> {} (size={}, blake3={})",
+                item.lib_path, item.sig_path, item.size, item.blake3_hex
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_self_verify(
     args: &GlobalArgs,
     manifest: Option<&str>,
@@ -2059,33 +2221,120 @@ pub fn cmd_self_verify(
         }
 
         let check_dir = artifacts_dir.unwrap_or_else(|| Path::new("."));
+        let require_all_targets = artifacts_dir.is_some();
+        let mut outer_digest_cache: HashMap<String, (u64, String, String)> = HashMap::new();
+        let mut inner_digest_cache: HashMap<(String, String), String> = HashMap::new();
+
         for (tkey, entry) in &verified.manifest.targets {
             let candidate = check_dir.join(&entry.filename);
-            if candidate.exists() {
-                let (sz, sha, b3) = hash_verified_file(&candidate, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
-                if sz != entry.size || sha != entry.sha256 || hex::encode(b3) != entry.blake3 {
+            let exists = std::fs::symlink_metadata(&candidate).is_ok();
+            if !exists {
+                if require_all_targets {
                     return Err(S3nomiError::update_archive_tampered(format!(
-                        "Target '{tkey}' file '{}' failed digest verification against signed manifest",
-                        candidate.display()
+                        "Manifested target '{tkey}' archive '{}' is missing from artifacts dir '{}'",
+                        scrub(&entry.filename),
+                        scrub(&check_dir.display().to_string())
                     )));
                 }
-                verified_artifacts.push(format!("{}:{}", scrub(tkey), scrub(&entry.filename)));
+                continue;
             }
+
+            let (sz, sha, b3_hex) = match outer_digest_cache.get(&entry.filename) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let (sz, sha, b3) =
+                        hash_verified_file(&candidate, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
+                    let tup = (sz, sha, hex::encode(b3));
+                    outer_digest_cache.insert(entry.filename.clone(), tup.clone());
+                    tup
+                }
+            };
+
+            if sz != entry.size
+                || verify_slices_are_equal(sha.as_bytes(), entry.sha256.as_bytes()).is_err()
+                || verify_slices_are_equal(b3_hex.as_bytes(), entry.blake3.as_bytes()).is_err()
+            {
+                return Err(S3nomiError::update_archive_tampered(format!(
+                    "Target '{tkey}' file '{}' failed digest verification against signed manifest",
+                    scrub(&candidate.display().to_string())
+                )));
+            }
+
+            match (
+                entry.inner_binary_rel_path.as_deref(),
+                entry.inner_binary_blake3.as_deref(),
+            ) {
+                (Some(expected_rel), Some(expected_inner_b3)) => {
+                    let lower = entry.filename.to_ascii_lowercase();
+                    if lower.ends_with(".tar.gz")
+                        || lower.ends_with(".tgz")
+                        || lower.ends_with(".zip")
+                    {
+                        let cache_key = (entry.filename.clone(), expected_rel.to_string());
+                        let actual_inner_b3 = match inner_digest_cache.get(&cache_key) {
+                            Some(cached) => cached.clone(),
+                            None => {
+                                let inspected = inspect_release_archive_inner_binary(
+                                    &candidate,
+                                    &entry.filename,
+                                    Some(expected_rel),
+                                )?;
+                                inner_digest_cache.insert(cache_key, inspected.blake3_hex.clone());
+                                inspected.blake3_hex
+                            }
+                        };
+                        if verify_slices_are_equal(
+                            actual_inner_b3.as_bytes(),
+                            expected_inner_b3.as_bytes(),
+                        )
+                        .is_err()
+                        {
+                            return Err(S3nomiError::update_archive_tampered(format!(
+                                "Target '{tkey}' inner binary '{expected_rel}' inside '{}' failed BLAKE3 verification",
+                                scrub(&entry.filename)
+                            )));
+                        }
+                    } else if (lower.ends_with(".appimage")
+                        || lower.ends_with(".exe")
+                        || lower.ends_with(".apk"))
+                        && (expected_rel != entry.filename
+                            || verify_slices_are_equal(
+                                b3_hex.as_bytes(),
+                                expected_inner_b3.as_bytes(),
+                            )
+                            .is_err())
+                    {
+                        return Err(S3nomiError::update_archive_tampered(format!(
+                            "Target '{tkey}' standalone inner_binary metadata does not match '{}'",
+                            scrub(&entry.filename)
+                        )));
+                    }
+                }
+                (None, None) => {}
+                _ => {
+                    return Err(S3nomiError::update_archive_tampered(format!(
+                        "Target '{tkey}' must pair inner_binary_rel_path with inner_binary_blake3"
+                    )));
+                }
+            }
+
+            verified_artifacts.push(format!("{}:{}", scrub(tkey), scrub(&entry.filename)));
         }
     }
 
-    let (eff_so, eff_sig) = match (shared_lib, shared_lib_sig) {
-        (Some(so), Some(sig)) => (Some(so.to_path_buf()), Some(sig.to_path_buf())),
+    let mut lib_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    match (shared_lib, shared_lib_sig) {
+        (Some(so), Some(sig)) => lib_pairs.push((so.to_path_buf(), sig.to_path_buf())),
         (Some(so), None) => {
             let candidate = PathBuf::from(format!("{}.sig", so.display()));
-            if !candidate.exists() {
+            if std::fs::symlink_metadata(&candidate).is_err() {
                 return Err(S3nomiError::update_signature_invalid(format!(
                     "Missing detached signature file '{}' for --shared-lib '{}'",
                     scrub(&candidate.display().to_string()),
                     scrub(&so.display().to_string())
                 )));
             }
-            (Some(so.to_path_buf()), Some(candidate))
+            lib_pairs.push((so.to_path_buf(), candidate));
         }
         (None, Some(_)) => {
             return Err(S3nomiError::update_signature_invalid(
@@ -2094,30 +2343,47 @@ pub fn cmd_self_verify(
         }
         (None, None) => {
             let dir = artifacts_dir.unwrap_or_else(|| Path::new("."));
-            let so = dir.join("librust_lib_s3nomi_app.so");
-            let sig = dir.join("librust_lib_s3nomi_app.so.sig");
-            if so.exists() && sig.exists() {
-                (Some(so), Some(sig))
-            } else {
-                (None, None)
+            let strict_dir = artifacts_dir.is_some();
+            for lib_name in KNOWN_FFI_SHARED_LIB_NAMES {
+                let lib_path = dir.join(lib_name);
+                let sig_path = dir.join(format!("{lib_name}.sig"));
+                let has_lib = std::fs::symlink_metadata(&lib_path).is_ok();
+                let has_sig = std::fs::symlink_metadata(&sig_path).is_ok();
+                match (has_lib, has_sig) {
+                    (true, true) => lib_pairs.push((lib_path, sig_path)),
+                    (false, true) => {
+                        return Err(S3nomiError::update_signature_invalid(format!(
+                            "Orphan detached signature '{}' without corresponding shared library '{lib_name}'",
+                            scrub(&sig_path.display().to_string())
+                        )));
+                    }
+                    (true, false) if strict_dir => {
+                        return Err(S3nomiError::update_signature_invalid(format!(
+                            "Missing detached signature file '{}' for shared library '{lib_name}' in artifacts dir",
+                            scrub(&sig_path.display().to_string())
+                        )));
+                    }
+                    _ => {}
+                }
             }
         }
-    };
+    }
 
-    let shared_lib_verified = if let (Some(so_p), Some(sig_p)) = (eff_so, eff_sig) {
+    let mut shared_libs_verified: Vec<String> = Vec::with_capacity(lib_pairs.len());
+    for (so_p, sig_p) in lib_pairs {
         let (so_size, _, so_b3) = hash_verified_file(&so_p, MAX_LOCAL_ARTIFACT_HASH_BYTES)?;
         let sig_bytes = read_verified_bytes(&sig_p, MAX_DETACHED_SIG_READ_BYTES)?;
         verify_detached_library_digest_with_root(so_size, &so_b3, &sig_bytes, &root).map_err(
             |e| {
                 S3nomiError::update_signature_invalid(format!(
-                    "Detached shared library signature verification failed: {e}"
+                    "Detached shared library signature verification failed for '{}': {e}",
+                    scrub(&so_p.display().to_string())
                 ))
             },
         )?;
-        Some(scrub(&so_p.display().to_string()))
-    } else {
-        None
-    };
+        shared_libs_verified.push(scrub(&so_p.display().to_string()));
+    }
+    let shared_lib_verified = shared_libs_verified.first().cloned();
 
     let out = SelfVerifyOutput {
         compiled_version: COMPILED_APP_VERSION.to_string(),
@@ -2133,6 +2399,7 @@ pub fn cmd_self_verify(
         witness_disposition: witness_disp,
         verified_artifacts,
         shared_lib_verified,
+        shared_libs_verified,
     };
 
     if args.json {
@@ -2167,7 +2434,7 @@ pub fn cmd_self_verify(
                 out.verified_artifacts.join(", ")
             );
         }
-        if let Some(ref so) = out.shared_lib_verified {
+        for so in &out.shared_libs_verified {
             println!("  Detached .so.sig OK:  {so}");
         }
     }
@@ -2733,5 +3000,372 @@ mod release_target_inference_tests {
             err.message
         );
         let _ = std::fs::remove_dir_all(&dup_dir);
+    }
+
+    fn write_test_tar_gz(path: &Path, entries: &[(&str, &[u8])]) {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        let file = std::fs::File::create(path).expect("create tar.gz");
+        let enc = GzEncoder::new(file, Compression::default());
+        let mut builder = tar::Builder::new(enc);
+        for (name, data) in entries {
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(data.len() as u64);
+            hdr.set_mode(0o755);
+            hdr.set_cksum();
+            builder
+                .append_data(&mut hdr, name, &data[..])
+                .expect("append tar entry");
+        }
+        builder
+            .into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gzip");
+    }
+
+    #[test]
+    fn populates_inner_binary_digests_on_cli_and_standalone_targets_while_keeping_installers_unset()
+    {
+        let dir = unique_temp_dir("inner_binary_discovery");
+        let cli_bin_bytes = b"#!/bin/sh\necho s3nomi-cli-v1\n";
+        let cli_b3_hex = hex::encode(blake3::hash(cli_bin_bytes).as_bytes());
+        write_test_tar_gz(
+            &dir.join("s3nomi-cli-1.0.4-linux-x86_64.tar.gz"),
+            &[("bin/s3nomi-cli", cli_bin_bytes)],
+        );
+
+        let appimage_bytes = b"ELF-appimage-standalone-payload";
+        let appimage_b3_hex = hex::encode(blake3::hash(appimage_bytes).as_bytes());
+        std::fs::write(
+            dir.join("s3nomi-app-1.0.4-linux-x86_64.AppImage"),
+            appimage_bytes,
+        )
+        .expect("write appimage");
+
+        let exe_bytes = b"MZ-windows-portable-standalone-payload";
+        let exe_b3_hex = hex::encode(blake3::hash(exe_bytes).as_bytes());
+        std::fs::write(dir.join("s3nomi-app-1.0.4-windows-x86_64.exe"), exe_bytes)
+            .expect("write exe");
+
+        std::fs::write(
+            dir.join("s3nomi-app-1.0.4-macos-universal.dmg"),
+            b"dmg-bytes",
+        )
+        .expect("write dmg");
+        std::fs::write(
+            dir.join("s3nomi-app-1.0.4-android-universal.apk"),
+            b"universal-apk-bytes",
+        )
+        .expect("write apk");
+
+        let targets = collect_targets_from_artifacts_dir(&dir).expect("collect targets");
+
+        let cli_entry = &targets["s3nomi-cli-linux-x86_64"];
+        assert_eq!(
+            cli_entry.inner_binary_rel_path.as_deref(),
+            Some("bin/s3nomi-cli")
+        );
+        assert_eq!(
+            cli_entry.inner_binary_blake3.as_deref(),
+            Some(cli_b3_hex.as_str())
+        );
+
+        let linux_entry = &targets["linux-x86_64"];
+        assert_eq!(
+            linux_entry.inner_binary_rel_path.as_deref(),
+            Some("s3nomi-app-1.0.4-linux-x86_64.AppImage")
+        );
+        assert_eq!(
+            linux_entry.inner_binary_blake3.as_deref(),
+            Some(appimage_b3_hex.as_str())
+        );
+        assert_eq!(linux_entry.blake3, appimage_b3_hex);
+
+        let win_entry = &targets["windows-x86_64"];
+        assert_eq!(
+            win_entry.inner_binary_rel_path.as_deref(),
+            Some("s3nomi-app-1.0.4-windows-x86_64.exe")
+        );
+        assert_eq!(
+            win_entry.inner_binary_blake3.as_deref(),
+            Some(exe_b3_hex.as_str())
+        );
+        assert_eq!(win_entry.blake3, exe_b3_hex);
+
+        assert!(targets["macos-universal"].inner_binary_rel_path.is_none());
+        assert!(targets["macos-universal"].inner_binary_blake3.is_none());
+        for abi_key in ["android-arm64", "android-armv7", "android-x86_64"] {
+            assert_eq!(
+                targets[abi_key].filename,
+                "s3nomi-app-1.0.4-android-universal.apk"
+            );
+            assert!(targets[abi_key].inner_binary_rel_path.is_none());
+            assert!(targets[abi_key].inner_binary_blake3.is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_corrupt_and_missing_binary_cli_archives_during_artifacts_discovery() {
+        let corrupt_dir = unique_temp_dir("corrupt_cli_archive");
+        std::fs::write(
+            corrupt_dir.join("s3nomi-cli-1.0.4-linux-x86_64.tar.gz"),
+            b"not-a-valid-tar-gz",
+        )
+        .expect("write corrupt archive");
+        assert!(collect_targets_from_artifacts_dir(&corrupt_dir).is_err());
+        let _ = std::fs::remove_dir_all(&corrupt_dir);
+
+        let missing_bin_dir = unique_temp_dir("missing_bin_cli_archive");
+        write_test_tar_gz(
+            &missing_bin_dir.join("s3nomi-cli-1.0.4-linux-x86_64.tar.gz"),
+            &[("README.txt", b"missing binary")],
+        );
+        assert!(collect_targets_from_artifacts_dir(&missing_bin_dir).is_err());
+        let _ = std::fs::remove_dir_all(&missing_bin_dir);
+    }
+
+    fn test_global_args() -> GlobalArgs {
+        GlobalArgs {
+            endpoint: None,
+            region: None,
+            tenant: None,
+            bucket: None,
+            access_key: None,
+            secret_key_env: None,
+            secret_key_stdin: false,
+            credentials_file: None,
+            profile: None,
+            local_passphrase_env: None,
+            local_passphrase_file: None,
+            local_passphrase_stdin: false,
+            kit: None,
+            guardian_claim: None,
+            path_mode: None,
+            passphrase_env: None,
+            passphrase_file: None,
+            passphrase_stdin: false,
+            proxy: None,
+            allow_direct_udp_with_proxy: false,
+            allow_enterprise_os_roots: false,
+            oob_seed: Vec::new(),
+            state_dir: None,
+            json: false,
+        }
+    }
+
+    #[test]
+    fn signs_bundled_ffi_library_emitting_only_canonical_sig_verified_by_loader_verifier() {
+        let dir = unique_temp_dir("sign_ffi_lib_only");
+        let key_path = dir.join("signing_key.json");
+        let bundle_lib_dir = dir.join("bundle_lib");
+        std::fs::create_dir_all(&bundle_lib_dir).expect("mkdir bundle_lib");
+        let so_path = bundle_lib_dir.join("librust_lib_s3nomi_app.so");
+        let so_bytes = b"\x7fELF-dummy-native-shared-object-payload";
+        std::fs::write(&so_path, so_bytes).expect("write so");
+
+        generate_signing_keypair_to_file(&key_path, false).expect("keygen");
+        let bundle_keys = load_signing_keys(Some(&key_path), false).expect("load keys");
+
+        let args = test_global_args();
+
+        cmd_sign_ffi_lib(
+            &args,
+            std::slice::from_ref(&so_path),
+            Some(&key_path),
+            false,
+            false,
+            None,
+        )
+        .expect("sign-ffi-lib");
+
+        let mut dir_names: Vec<String> = std::fs::read_dir(&bundle_lib_dir)
+            .expect("readdir")
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        dir_names.sort();
+        assert_eq!(
+            dir_names,
+            vec![
+                "librust_lib_s3nomi_app.so".to_string(),
+                "librust_lib_s3nomi_app.so.sig".to_string(),
+            ],
+            "sign-ffi-lib must not pollute bundle directory with manifests, checksums, or witnesses"
+        );
+
+        let sig_path = bundle_lib_dir.join("librust_lib_s3nomi_app.so.sig");
+        let sig_bytes = std::fs::read(&sig_path).expect("read sig");
+        let parsed: s3nomi_loader_verify::DetachedLibrarySigV1 =
+            serde_json::from_slice(&sig_bytes).expect("parse DetachedLibrarySigV1");
+        assert_eq!(
+            parsed.schema,
+            s3nomi_loader_verify::DETACHED_LIB_SIG_SCHEMA_V1
+        );
+
+        let b3 = *blake3::hash(so_bytes).as_bytes();
+        verify_detached_library_digest_with_root(
+            so_bytes.len() as u64,
+            &b3,
+            &sig_bytes,
+            &bundle_keys.root,
+        )
+        .expect("detached verifier accepts emitted signature");
+
+        // Reject empty --shared-lib list.
+        assert!(cmd_sign_ffi_lib(&args, &[], Some(&key_path), false, false, None).is_err());
+
+        // Reject symlinked --shared-lib.
+        #[cfg(unix)]
+        {
+            let link_path = dir.join("link_lib.so");
+            std::os::unix::fs::symlink(&so_path, &link_path).expect("symlink");
+            assert!(
+                cmd_sign_ffi_lib(&args, &[link_path], Some(&key_path), false, false, None).is_err()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn self_verify_fails_closed_on_missing_manifested_archive_and_tampered_or_orphan_ffi_sigs() {
+        let dir = unique_temp_dir("self_verify_fail_closed");
+        let key_path = dir.join("signing_key.json");
+        let artifacts = dir.join("artifacts");
+        std::fs::create_dir_all(&artifacts).expect("mkdir artifacts");
+
+        generate_signing_keypair_to_file(&key_path, false).expect("keygen");
+        let keys = load_signing_keys(Some(&key_path), false).expect("load keys");
+
+        let cli_archive_name = format!("s3nomi-cli-1.0.4-{}.tar.gz", current_platform_target_key());
+        let cli_archive_path = artifacts.join(&cli_archive_name);
+        write_test_tar_gz(&cli_archive_path, &[("bin/s3nomi-cli", b"cli-binary-v2")]);
+
+        let apk_path = artifacts.join("s3nomi-app-1.0.4-android-universal.apk");
+        std::fs::write(&apk_path, b"universal-apk-v2").expect("write apk");
+
+        let targets = collect_targets_from_artifacts_dir(&artifacts).expect("collect");
+        let unsigned = UnsignedReleaseManifestV1 {
+            schema: RELEASE_MANIFEST_SCHEMA_V1.to_string(),
+            version: "1.0.4".to_string(),
+            monotonic_seq: COMPILED_MONOTONIC_SEQ.saturating_add(1),
+            min_allowed_seq: 1,
+            issued_at_unix: (now_unix_millis().max(0) as u64) / 1_000,
+            expires_at_unix: ((now_unix_millis().max(0) as u64) / 1_000).saturating_add(86_400),
+            targets,
+            web_assets: None,
+        };
+        let (_signed, manifest_bytes, _b3) =
+            sign_release_manifest_v1(unsigned, &keys.ed_seed, &keys.ml_sk).expect("sign manifest");
+        let manifest_path = artifacts.join("release-manifest.v1.json");
+        std::fs::write(&manifest_path, &manifest_bytes).expect("write manifest");
+
+        let args = test_global_args();
+
+        let root_override_json = serde_json::json!({
+            "ed25519_pubkey_hex": keys.root.ed25519_pubkey_hex(),
+            "ml_dsa_65_pubkey_hex": keys.root.ml_dsa_65_pubkey_hex(),
+        })
+        .to_string();
+        struct EnvGuard;
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                std::env::remove_var("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON");
+            }
+        }
+        std::env::set_var("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON", &root_override_json);
+        let _env_guard = EnvGuard;
+
+        // Sign both .so and .dll in artifacts dir and verify success.
+        let so_path = artifacts.join("librust_lib_s3nomi_app.so");
+        let dll_path = artifacts.join("rust_lib_s3nomi_app.dll");
+        std::fs::write(&so_path, b"ELF-so-bytes").expect("write so");
+        std::fs::write(&dll_path, b"MZ-dll-bytes").expect("write dll");
+        cmd_sign_ffi_lib(
+            &args,
+            &[so_path.clone(), dll_path.clone()],
+            Some(&key_path),
+            false,
+            false,
+            None,
+        )
+        .expect("sign so and dll");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let so_file = std::fs::File::open(&so_path).expect("open so");
+            let sig_file = std::fs::File::open(artifacts.join("librust_lib_s3nomi_app.so.sig"))
+                .expect("open so.sig");
+            let rc = s3nomi_loader_verify::s3nomi_verify_detached_lib_fd(
+                so_file.as_raw_fd(),
+                sig_file.as_raw_fd(),
+            );
+            assert_eq!(rc, s3nomi_loader_verify::LOADER_VERIFY_OK);
+        }
+
+        cmd_self_verify(
+            &args,
+            Some(manifest_path.to_str().unwrap()),
+            Some(&artifacts),
+            None,
+            None,
+            true,
+            false,
+        )
+        .expect("self-verify passes when all targets and signed libs match");
+
+        // Orphan .dylib.sig without .dylib fails closed.
+        let orphan_sig = artifacts.join("librust_lib_s3nomi_app.dylib.sig");
+        std::fs::write(&orphan_sig, b"{}").expect("write orphan dylib sig");
+        let orphan_err = cmd_self_verify(
+            &args,
+            Some(manifest_path.to_str().unwrap()),
+            Some(&artifacts),
+            None,
+            None,
+            true,
+            false,
+        )
+        .expect_err("orphan .dylib.sig must fail closed");
+        assert!(orphan_err.message.contains("Orphan"));
+        std::fs::remove_file(&orphan_sig).expect("remove orphan sig");
+
+        // Tampered .dll.sig fails closed.
+        let dll_sig_path = artifacts.join("rust_lib_s3nomi_app.dll.sig");
+        let orig_dll_sig = std::fs::read(&dll_sig_path).expect("read dll sig");
+        std::fs::write(&dll_sig_path, b"{\"schema\":\"tampered\"}").expect("tamper dll sig");
+        assert!(cmd_self_verify(
+            &args,
+            Some(manifest_path.to_str().unwrap()),
+            Some(&artifacts),
+            None,
+            None,
+            true,
+            false,
+        )
+        .is_err());
+        std::fs::write(&dll_sig_path, orig_dll_sig).expect("restore dll sig");
+
+        // Missing manifested archive fails closed with UpdateArchiveTampered.
+        std::fs::remove_file(&apk_path).expect("remove apk");
+        let missing_err = cmd_self_verify(
+            &args,
+            Some(manifest_path.to_str().unwrap()),
+            Some(&artifacts),
+            None,
+            None,
+            true,
+            false,
+        )
+        .expect_err("missing manifested archive must fail closed");
+        assert_eq!(
+            missing_err.code,
+            rust_lib_s3nomi_app::errors::S3nomiErrorCode::UpdateArchiveTampered
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

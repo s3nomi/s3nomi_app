@@ -11,9 +11,18 @@ set(BINARY_NAME "s3nomi_app")
 cmake_policy(VERSION 3.14...3.25)
 
 # Define build configuration option.
+set(_s3nomi_official_signed_release_default OFF)
+if(DEFINED ENV{S3NOMI_OFFICIAL_SIGNED_RELEASE})
+  string(TOUPPER "$ENV{S3NOMI_OFFICIAL_SIGNED_RELEASE}" _s3nomi_official_signed_release_env)
+  if(_s3nomi_official_signed_release_env STREQUAL "1"
+     OR _s3nomi_official_signed_release_env STREQUAL "ON"
+     OR _s3nomi_official_signed_release_env STREQUAL "TRUE")
+    set(_s3nomi_official_signed_release_default ON)
+  endif()
+endif()
 option(S3NOMI_OFFICIAL_SIGNED_RELEASE
   "Require detached hybrid-PQ .sig verification for bundled native libraries at startup"
-  OFF)
+  ${_s3nomi_official_signed_release_default})
 get_property(IS_MULTICONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if(IS_MULTICONFIG)
   set(CMAKE_CONFIGURATION_TYPES "Debug;Profile;Release"

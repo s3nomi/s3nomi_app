@@ -841,5 +841,143 @@ void main() {
         expect(corruptSoRes.exitCode, isNot(equals(0)));
       },
     );
+
+    test('linux and windows CMake propagate S3NOMI_OFFICIAL_SIGNED_RELEASE env and reserve 8 MiB Win32 stack', () {
+      for (final relPath in <String>[
+        'linux/CMakeLists.txt',
+        'windows/CMakeLists.txt',
+      ]) {
+        final cmake = File(relPath).readAsStringSync();
+        expect(
+          cmake,
+          contains(r'DEFINED ENV{S3NOMI_OFFICIAL_SIGNED_RELEASE}'),
+          reason: '$relPath must inspect S3NOMI_OFFICIAL_SIGNED_RELEASE env',
+        );
+        expect(
+          cmake,
+          contains(r'string(TOUPPER "$ENV{S3NOMI_OFFICIAL_SIGNED_RELEASE}"'),
+          reason: '$relPath must compare env value case-insensitively',
+        );
+        expect(cmake, contains('STREQUAL "1"'));
+        expect(cmake, contains('STREQUAL "ON"'));
+        expect(cmake, contains('STREQUAL "TRUE"'));
+        expect(
+          cmake,
+          isNot(
+            contains(
+              'set(S3NOMI_OFFICIAL_SIGNED_RELEASE ON CACHE BOOL "" FORCE)',
+            ),
+          ),
+          reason:
+              '$relPath must still honor explicit -DS3NOMI_OFFICIAL_SIGNED_RELEASE=... overrides',
+        );
+      }
+
+      final winRunnerCmake = File('windows/runner/CMakeLists.txt')
+          .readAsStringSync();
+      expect(winRunnerCmake, contains('if(MSVC)'));
+      expect(
+        winRunnerCmake,
+        contains(
+          r'target_link_options(${BINARY_NAME} PRIVATE "/STACK:8388608")',
+        ),
+      );
+    });
+
+    test('appimage packager enforces detached FFI signature when --require-ffi-sig or env is set', () {
+      final tmp = Directory.systemTemp.createTempSync('s3nomi_appimage_sig_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final bundleDir = Directory('${tmp.path}/bundle')..createSync();
+      final libDir = Directory('${bundleDir.path}/lib')..createSync();
+      final exeFile = File('${bundleDir.path}/s3nomi_app')
+        ..writeAsBytesSync(utf8.encode('fake-elf-exe'));
+      Process.runSync('chmod', <String>['0755', exeFile.path]);
+      final soFile = File('${libDir.path}/librust_lib_s3nomi_app.so')
+        ..writeAsBytesSync(utf8.encode('fake-elf-so'));
+      final sigFile = File('${libDir.path}/librust_lib_s3nomi_app.so.sig');
+      final outImage = File('${tmp.path}/out.AppImage');
+
+      // Missing .so.sig with explicit --require-ffi-sig fails closed.
+      final missingRes = Process.runSync('python3', <String>[
+        'tool/package_linux_appimage.py',
+        '--bundle-dir',
+        bundleDir.path,
+        '--output',
+        outImage.path,
+        '--require-ffi-sig',
+      ]);
+      expect(missingRes.exitCode, isNot(equals(0)));
+      expect(outImage.existsSync(), isFalse);
+
+      // Missing .so.sig with S3NOMI_OFFICIAL_SIGNED_RELEASE=true also fails closed.
+      final envRes = Process.runSync(
+        'python3',
+        <String>[
+          'tool/package_linux_appimage.py',
+          '--bundle-dir',
+          bundleDir.path,
+          '--output',
+          outImage.path,
+        ],
+        environment: <String, String>{
+          ...Platform.environment,
+          'S3NOMI_OFFICIAL_SIGNED_RELEASE': 'true',
+        },
+      );
+      expect(envRes.exitCode, isNot(equals(0)));
+      expect(outImage.existsSync(), isFalse);
+
+      // Empty .so.sig fails closed.
+      sigFile.writeAsBytesSync(const <int>[]);
+      final emptyRes = Process.runSync('python3', <String>[
+        'tool/package_linux_appimage.py',
+        '--bundle-dir',
+        bundleDir.path,
+        '--output',
+        outImage.path,
+        '--require-ffi-sig',
+      ]);
+      expect(emptyRes.exitCode, isNot(equals(0)));
+
+      // Symlinked .so.sig fails closed.
+      sigFile.deleteSync();
+      final outsideSig = File('${tmp.path}/outside.sig')
+        ..writeAsBytesSync(utf8.encode('{"schema":"s3nomi-lib-sig-v1"}'));
+      Link(sigFile.path).createSync(outsideSig.path);
+      final symlinkRes = Process.runSync('python3', <String>[
+        'tool/package_linux_appimage.py',
+        '--bundle-dir',
+        bundleDir.path,
+        '--output',
+        outImage.path,
+        '--require-ffi-sig',
+      ]);
+      expect(symlinkRes.exitCode, isNot(equals(0)));
+
+      // Valid regular non-empty .so.sig is accepted and preserved inside AppDir/usr/bundle/lib/.
+      sigFile.deleteSync();
+      sigFile.writeAsBytesSync(utf8.encode('{"schema":"s3nomi-lib-sig-v1"}'));
+      expect(soFile.existsSync(), isTrue);
+      final appDirCheck = Process.runSync('python3', <String>[
+        '-c',
+        '''
+import pathlib, sys
+sys.path.insert(0, "tool")
+import package_linux_appimage as pkg
+appdir = pathlib.Path(sys.argv[2])
+pkg._populate_appdir(pathlib.Path(sys.argv[1]), appdir, require_ffi_sig=True)
+sig = appdir / "usr/bundle/lib/librust_lib_s3nomi_app.so.sig"
+assert sig.is_file() and not sig.is_symlink() and sig.stat().st_size > 0
+''',
+        bundleDir.path,
+        '${tmp.path}/appdir',
+      ]);
+      expect(
+        appDirCheck.exitCode,
+        equals(0),
+        reason: '${appDirCheck.stdout}\n${appDirCheck.stderr}',
+      );
+    });
   });
 }

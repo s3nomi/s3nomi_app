@@ -168,6 +168,20 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
             out_dir,
             *overwrite,
         ),
+        Commands::SignFfiLib {
+            shared_libs,
+            signing_key_file,
+            signing_key_stdin,
+            verify_embedded_root,
+            out_dir,
+        } => release_cmds::cmd_sign_ffi_lib(
+            &cli.global,
+            shared_libs,
+            signing_key_file.as_deref(),
+            *signing_key_stdin,
+            *verify_embedded_root,
+            out_dir.as_deref(),
+        ),
         Commands::SelfVerify {
             manifest,
             artifacts_dir,

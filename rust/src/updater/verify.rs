@@ -15,7 +15,9 @@ use crate::s3_client::{
 };
 use crate::s3_utils::ensure_endpoint_secure_transport;
 use crate::updater::apk::{stage_verified_apk_update_from_reader, StagedAndroidApkUpdate};
-use crate::updater::extract::normalize_archive_relative_path;
+use crate::updater::extract::{
+    normalize_archive_relative_path, MAX_UPDATE_ARCHIVE_ENTRIES, MAX_UPDATE_EXTRACTED_BYTES,
+};
 use crate::updater::manifest::{
     canonical_release_manifest_preimage, current_android_apk_target_key,
     current_platform_target_key, decode_fixed_lower_hex, resolve_manifest_target_for_key,
@@ -30,10 +32,14 @@ use ant_protocol::XorName;
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use fips204::ml_dsa_65;
 use fips204::traits::{SerDes, Signer};
+use flate2::read::GzDecoder;
+use std::collections::HashSet;
+use std::io::{BufReader, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use zeroize::Zeroizing;
+use zip::ZipArchive;
 
 /// Monotonic high-water mark of verified `monotonic_seq` observed by this device across restarts.
 static PERSISTED_UPDATER_MAX_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -979,4 +985,411 @@ pub fn check_for_app_updates(
 
     restore_persisted_updater_max_seq(outcome.verified.next_persisted_max_seen_seq);
     Ok(outcome)
+}
+
+/// Canonical inner relative paths recognized when auto-discovering the CLI executable inside a
+/// `s3nomi-cli-*` release archive.
+pub const CANONICAL_CLI_ARCHIVE_INNER_PATHS: &[&str] = &[
+    "bin/s3nomi-cli",
+    "s3nomi-cli",
+    "bin/s3nomi-cli.exe",
+    "s3nomi-cli.exe",
+];
+
+const MAX_INSPECT_TAR_STREAM_OVERHEAD_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_INSPECT_ARCHIVE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Verified inner executable metadata discovered by bounded stream inspection of a release archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InspectedInnerBinary {
+    pub rel_path: String,
+    pub blake3_hex: String,
+    pub size: u64,
+}
+
+struct BoundedInspectReader<R> {
+    inner: R,
+    bytes_read: u64,
+    max_bytes: u64,
+}
+
+impl<R: Read> BoundedInspectReader<R> {
+    fn new(inner: R, max_bytes: u64) -> Self {
+        Self {
+            inner,
+            bytes_read: 0,
+            max_bytes,
+        }
+    }
+}
+
+impl<R: Read> Read for BoundedInspectReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self
+            .max_bytes
+            .saturating_add(1)
+            .saturating_sub(self.bytes_read);
+        if remaining == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Decompressed archive stream exceeded safety budget",
+            ));
+        }
+        let want = (buf.len() as u64).min(remaining) as usize;
+        let n = self.inner.read(&mut buf[..want])?;
+        self.bytes_read = self.bytes_read.saturating_add(n as u64);
+        if self.bytes_read > self.max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Decompressed archive stream exceeded safety budget",
+            ));
+        }
+        Ok(n)
+    }
+}
+
+fn rel_path_to_canonical_slash(rel: &Path) -> String {
+    rel.components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+struct ArchiveInspectTracker {
+    entry_count: usize,
+    total_bytes: u64,
+    seen_paths: HashSet<String>,
+    seen_lower_paths: HashSet<String>,
+    expected_rel: Option<String>,
+    matched: Option<InspectedInnerBinary>,
+    scratch: Vec<u8>,
+}
+
+impl ArchiveInspectTracker {
+    fn new(expected_rel: Option<String>) -> Self {
+        Self {
+            entry_count: 0,
+            total_bytes: 0,
+            seen_paths: HashSet::new(),
+            seen_lower_paths: HashSet::new(),
+            expected_rel,
+            matched: None,
+            scratch: vec![0u8; 64 * 1024],
+        }
+    }
+
+    fn bump_entry(&mut self) -> Result<(), S3nomiError> {
+        self.entry_count = self.entry_count.saturating_add(1);
+        if self.entry_count > MAX_UPDATE_ARCHIVE_ENTRIES {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Release archive exceeds maximum {MAX_UPDATE_ARCHIVE_ENTRIES} entries"
+            )));
+        }
+        Ok(())
+    }
+
+    fn register_path(&mut self, canonical: &str) -> Result<(), S3nomiError> {
+        let lower = canonical.to_ascii_lowercase();
+        if !self.seen_paths.insert(canonical.to_string()) || !self.seen_lower_paths.insert(lower) {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Release archive contains duplicate or case-colliding path '{canonical}'"
+            )));
+        }
+        Ok(())
+    }
+
+    fn is_target_binary(&self, canonical: &str) -> bool {
+        match self.expected_rel {
+            Some(ref expected) => canonical == expected,
+            None => CANONICAL_CLI_ARCHIVE_INNER_PATHS.contains(&canonical),
+        }
+    }
+
+    fn consume_regular_file<R: Read>(
+        &mut self,
+        canonical: &str,
+        declared_size: u64,
+        reader: &mut R,
+    ) -> Result<(), S3nomiError> {
+        self.register_path(canonical)?;
+        if declared_size > MAX_UPDATE_EXTRACTED_BYTES {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Release archive entry '{canonical}' exceeds maximum extracted byte budget"
+            )));
+        }
+        let is_match = self.is_target_binary(canonical);
+        if is_match && self.matched.is_some() {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Release archive contains duplicate matching CLI binary '{canonical}'"
+            )));
+        }
+
+        let mut hasher = is_match.then(blake3::Hasher::new);
+        let mut entry_bytes = 0u64;
+        loop {
+            let n = reader.read(&mut self.scratch).map_err(|e| {
+                S3nomiError::update_archive_tampered(format!(
+                    "Failed reading release archive entry '{canonical}': {e}"
+                ))
+            })?;
+            if n == 0 {
+                break;
+            }
+            let chunk_len = n as u64;
+            entry_bytes = entry_bytes.saturating_add(chunk_len);
+            self.total_bytes = self.total_bytes.saturating_add(chunk_len);
+            if entry_bytes > declared_size || self.total_bytes > MAX_UPDATE_EXTRACTED_BYTES {
+                return Err(S3nomiError::update_archive_tampered(format!(
+                    "Release archive entry '{canonical}' exceeded declared or total safety byte limit"
+                )));
+            }
+            if let Some(ref mut h) = hasher {
+                h.update(&self.scratch[..n]);
+            }
+        }
+        if entry_bytes != declared_size {
+            return Err(S3nomiError::update_archive_tampered(format!(
+                "Release archive entry '{canonical}' size mismatch (declared {declared_size}, read {entry_bytes})"
+            )));
+        }
+        if let Some(h) = hasher {
+            if entry_bytes == 0 {
+                return Err(S3nomiError::update_archive_tampered(format!(
+                    "Matched inner binary '{canonical}' inside release archive is empty"
+                )));
+            }
+            self.matched = Some(InspectedInnerBinary {
+                rel_path: canonical.to_string(),
+                blake3_hex: hex::encode(h.finalize().as_bytes()),
+                size: entry_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(self, filename: &str) -> Result<InspectedInnerBinary, S3nomiError> {
+        self.matched.ok_or_else(|| {
+            let expected_desc = self
+                .expected_rel
+                .unwrap_or_else(|| CANONICAL_CLI_ARCHIVE_INNER_PATHS.join(" | "));
+            S3nomiError::update_archive_tampered(format!(
+                "Release archive '{filename}' does not contain expected inner binary ({expected_desc})"
+            ))
+        })
+    }
+}
+
+fn inspect_tar_gz_archive(
+    file: std::fs::File,
+    tracker: &mut ArchiveInspectTracker,
+) -> Result<(), S3nomiError> {
+    let gz = GzDecoder::new(BufReader::new(file));
+    let bounded = BoundedInspectReader::new(
+        gz,
+        MAX_UPDATE_EXTRACTED_BYTES.saturating_add(MAX_INSPECT_TAR_STREAM_OVERHEAD_BYTES),
+    );
+    let mut archive = tar::Archive::new(bounded);
+    let entries = archive.entries().map_err(|e| {
+        S3nomiError::update_archive_tampered(format!("Malformed tar.gz release archive: {e}"))
+    })?;
+
+    for entry_res in entries {
+        tracker.bump_entry()?;
+        let mut entry = entry_res.map_err(|e| {
+            S3nomiError::update_archive_tampered(format!("Malformed tar.gz entry: {e}"))
+        })?;
+        let entry_type = entry.header().entry_type();
+        let is_dir = match entry_type {
+            tar::EntryType::Regular => false,
+            tar::EntryType::Directory => true,
+            tar::EntryType::Symlink => {
+                return Err(S3nomiError::update_archive_tampered(
+                    "Refusing symlink entry inside release tar.gz archive",
+                ));
+            }
+            tar::EntryType::Link => {
+                return Err(S3nomiError::update_archive_tampered(
+                    "Refusing hardlink entry inside release tar.gz archive",
+                ));
+            }
+            tar::EntryType::Char | tar::EntryType::Block | tar::EntryType::Fifo => {
+                return Err(S3nomiError::update_archive_tampered(
+                    "Refusing device/FIFO node inside release tar.gz archive",
+                ));
+            }
+            other => {
+                return Err(S3nomiError::update_archive_tampered(format!(
+                    "Refusing unsupported tar entry type {other:?} inside release archive"
+                )));
+            }
+        };
+        match entry.header().link_name() {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => {
+                return Err(S3nomiError::update_archive_tampered(
+                    "Refusing tar entry with non-empty link_name",
+                ));
+            }
+        }
+        let mode = entry.header().mode().map_err(|e| {
+            S3nomiError::update_archive_tampered(format!("Invalid tar mode field: {e}"))
+        })?;
+        let file_type_bits = mode & 0o170000;
+        if file_type_bits != 0 {
+            if is_dir && file_type_bits != 0o040000 {
+                return Err(S3nomiError::update_archive_tampered(
+                    "Refusing tar directory entry with non-directory mode bits",
+                ));
+            }
+            if !is_dir && file_type_bits != 0o100000 {
+                return Err(S3nomiError::update_archive_tampered(
+                    "Refusing tar regular entry with special file mode bits",
+                ));
+            }
+        }
+        let raw_path = entry
+            .path()
+            .map_err(|e| {
+                S3nomiError::update_archive_tampered(format!("Malformed tar entry path: {e}"))
+            })?
+            .to_str()
+            .ok_or_else(|| {
+                S3nomiError::update_archive_tampered("Refusing non-UTF-8 tar entry path")
+            })?
+            .to_string();
+        let Some(rel_path) = normalize_archive_relative_path(&raw_path, is_dir)? else {
+            continue;
+        };
+        let canonical = rel_path_to_canonical_slash(&rel_path);
+        if is_dir {
+            tracker.register_path(&canonical)?;
+        } else {
+            let declared_size = entry.header().size().map_err(|e| {
+                S3nomiError::update_archive_tampered(format!("Malformed tar entry size: {e}"))
+            })?;
+            tracker.consume_regular_file(&canonical, declared_size, &mut entry)?;
+        }
+    }
+    Ok(())
+}
+
+fn inspect_zip_archive(
+    file: std::fs::File,
+    archive_wire_size: u64,
+    tracker: &mut ArchiveInspectTracker,
+) -> Result<(), S3nomiError> {
+    let mut archive = ZipArchive::new(file).map_err(|e| {
+        S3nomiError::update_archive_tampered(format!("Malformed ZIP release archive: {e}"))
+    })?;
+    if archive.len() > MAX_UPDATE_ARCHIVE_ENTRIES {
+        return Err(S3nomiError::update_archive_tampered(format!(
+            "Release ZIP archive exceeds maximum {MAX_UPDATE_ARCHIVE_ENTRIES} entries"
+        )));
+    }
+    for idx in 0..archive.len() {
+        tracker.bump_entry()?;
+        let mut zfile = archive.by_index(idx).map_err(|e| {
+            S3nomiError::update_archive_tampered(format!("Malformed ZIP entry #{idx}: {e}"))
+        })?;
+        if zfile.encrypted() {
+            return Err(S3nomiError::update_archive_tampered(
+                "Refusing encrypted entry inside release ZIP archive",
+            ));
+        }
+        if zfile.is_symlink() {
+            return Err(S3nomiError::update_archive_tampered(
+                "Refusing symlink entry inside release ZIP archive",
+            ));
+        }
+        let raw_high_mode = zfile.external_attributes() >> 16;
+        let unix_mode = if (raw_high_mode & 0o170000) != 0 {
+            Some(raw_high_mode)
+        } else {
+            zfile.unix_mode()
+        };
+        if let Some(mode) = unix_mode {
+            let file_type_bits = mode & 0o170000;
+            if file_type_bits != 0 {
+                if zfile.is_dir() && file_type_bits != 0o040000 {
+                    return Err(S3nomiError::update_archive_tampered(
+                        "Refusing ZIP directory entry with non-directory Unix mode",
+                    ));
+                }
+                if !zfile.is_dir() && file_type_bits != 0o100000 {
+                    return Err(S3nomiError::update_archive_tampered(
+                        "Refusing ZIP file entry with special Unix mode bits",
+                    ));
+                }
+            }
+        }
+        if zfile.compressed_size() > archive_wire_size {
+            return Err(S3nomiError::update_archive_tampered(
+                "ZIP entry compressed size exceeds archive file size",
+            ));
+        }
+        let raw_name = zfile
+            .name()
+            .map_err(|e| {
+                S3nomiError::update_archive_tampered(format!("Non-UTF-8 ZIP entry name: {e}"))
+            })?
+            .into_owned();
+        let is_dir = zfile.is_dir();
+        let Some(rel_path) = normalize_archive_relative_path(&raw_name, is_dir)? else {
+            continue;
+        };
+        let canonical = rel_path_to_canonical_slash(&rel_path);
+        if is_dir {
+            tracker.register_path(&canonical)?;
+        } else {
+            let declared_size = zfile.size();
+            tracker.consume_regular_file(&canonical, declared_size, &mut zfile)?;
+        }
+    }
+    Ok(())
+}
+
+/// Safely stream-inspects a `s3nomi-cli-*` `.tar.gz`/`.tgz` or `.zip` archive with bounded
+/// decompression limits, symlink/special-entry rejection, and path-traversal guards.
+///
+/// When `expected_rel_path` is `None`, matches exactly one canonical CLI binary path from
+/// [`CANONICAL_CLI_ARCHIVE_INNER_PATHS`]. When `Some(rel)`, matches strictly that normalized
+/// relative path.
+pub fn inspect_release_archive_inner_binary(
+    archive_path: &Path,
+    filename: &str,
+    expected_rel_path: Option<&str>,
+) -> Result<InspectedInnerBinary, S3nomiError> {
+    let normalized_expected = match expected_rel_path {
+        Some(raw) => {
+            let norm = normalize_archive_relative_path(raw, false)?.ok_or_else(|| {
+                S3nomiError::update_archive_tampered("Expected inner_binary_rel_path cannot be '.'")
+            })?;
+            Some(rel_path_to_canonical_slash(&norm))
+        }
+        None => None,
+    };
+
+    let path_str = archive_path
+        .to_str()
+        .ok_or_else(|| S3nomiError::filesystem_security("Archive path contains invalid UTF-8"))?;
+    let (file, wire_size) = crate::fs_security::open_verified_regular_file_read(
+        path_str,
+        MAX_INSPECT_ARCHIVE_FILE_BYTES,
+    )?;
+
+    let mut tracker = ArchiveInspectTracker::new(normalized_expected);
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        inspect_tar_gz_archive(file, &mut tracker)?;
+    } else if lower.ends_with(".zip") {
+        inspect_zip_archive(file, wire_size, &mut tracker)?;
+    } else {
+        return Err(S3nomiError::update_archive_tampered(format!(
+            "Unsupported archive format for inner binary inspection: '{filename}'"
+        )));
+    }
+    tracker.finish(filename)
 }

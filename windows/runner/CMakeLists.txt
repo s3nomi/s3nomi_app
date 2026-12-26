@@ -36,6 +36,12 @@ else()
   target_compile_definitions(${BINARY_NAME} PRIVATE "S3NOMI_OFFICIAL_SIGNED_RELEASE=0")
 endif()
 
+# Reserve an 8 MiB main-thread stack so ML-DSA-65 detached library verification and
+# startup stack buffers never overflow Win32's 1 MiB default PE stack.
+if(MSVC)
+  target_link_options(${BINARY_NAME} PRIVATE "/STACK:8388608")
+endif()
+
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)

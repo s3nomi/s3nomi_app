@@ -27,9 +27,18 @@ if(FLUTTER_TARGET_PLATFORM_SYSROOT)
 endif()
 
 # Define build configuration options.
+set(_s3nomi_official_signed_release_default OFF)
+if(DEFINED ENV{S3NOMI_OFFICIAL_SIGNED_RELEASE})
+  string(TOUPPER "$ENV{S3NOMI_OFFICIAL_SIGNED_RELEASE}" _s3nomi_official_signed_release_env)
+  if(_s3nomi_official_signed_release_env STREQUAL "1"
+     OR _s3nomi_official_signed_release_env STREQUAL "ON"
+     OR _s3nomi_official_signed_release_env STREQUAL "TRUE")
+    set(_s3nomi_official_signed_release_default ON)
+  endif()
+endif()
 option(S3NOMI_OFFICIAL_SIGNED_RELEASE
   "Require detached hybrid-PQ .sig verification for bundled native libraries at startup"
-  OFF)
+  ${_s3nomi_official_signed_release_default})
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE "Debug" CACHE
     STRING "Flutter build mode" FORCE)

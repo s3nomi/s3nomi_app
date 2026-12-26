@@ -391,18 +391,63 @@ def _normalize_bundle_modes(bundle_dst: Path) -> None:
             os.chmod(fp, 0o755 if is_exec else 0o644)
 
 
-def _populate_appdir(bundle_dir: Path, appdir: Path) -> None:
+import stat
+
+MAX_DETACHED_LIB_SIG_BYTES = 32 * 1024
+
+
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "on", "true")
+
+
+def _verify_bundled_ffi_sig(bundle_root: Path, *, context: str) -> None:
+    lib_dir = bundle_root / "lib"
+    if lib_dir.is_symlink() or not lib_dir.is_dir():
+        raise RuntimeError(
+            f"Refusing to package {context}: missing or symlinked lib/ directory at {lib_dir}"
+        )
+    so_path = lib_dir / "librust_lib_s3nomi_app.so"
+    sig_path = lib_dir / "librust_lib_s3nomi_app.so.sig"
+    if so_path.is_symlink() or not so_path.exists():
+        raise RuntimeError(
+            f"Refusing to package {context}: missing or symlinked {so_path}"
+        )
+    so_stat = os.lstat(so_path)
+    if not stat.S_ISREG(so_stat.st_mode) or so_stat.st_size == 0:
+        raise RuntimeError(
+            f"Refusing to package {context}: {so_path} must be a non-empty regular file"
+        )
+    if sig_path.is_symlink() or not sig_path.exists():
+        raise RuntimeError(
+            f"Refusing to package {context}: missing required detached FFI signature {sig_path}"
+        )
+    sig_stat = os.lstat(sig_path)
+    if not stat.S_ISREG(sig_stat.st_mode) or sig_stat.st_size == 0:
+        raise RuntimeError(
+            f"Refusing to package {context}: {sig_path} must be a non-empty regular file"
+        )
+    if sig_stat.st_size > MAX_DETACHED_LIB_SIG_BYTES:
+        raise RuntimeError(
+            f"Refusing to package {context}: {sig_path} exceeds {MAX_DETACHED_LIB_SIG_BYTES} bytes"
+        )
+
+
+def _populate_appdir(bundle_dir: Path, appdir: Path, *, require_ffi_sig: bool = False) -> None:
     if not bundle_dir.is_dir():
         raise FileNotFoundError(f"Bundle directory does not exist: {bundle_dir}")
     app_exe = bundle_dir / "s3nomi_app"
     if not app_exe.is_file():
         raise FileNotFoundError(f"Expected s3nomi_app binary inside {bundle_dir}")
+    if require_ffi_sig:
+        _verify_bundled_ffi_sig(bundle_dir, context="bundle")
 
     appdir.mkdir(parents=True, exist_ok=True)
     bundle_dst = appdir / "usr/bundle"
     bundle_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(bundle_dir, bundle_dst, symlinks=True)
     _normalize_bundle_modes(bundle_dst)
+    if require_ffi_sig:
+        _verify_bundled_ffi_sig(bundle_dst, context="AppDir/usr/bundle")
 
     apprun = appdir / "AppRun"
     apprun.write_text(
@@ -450,7 +495,7 @@ exec "$APPDIR/usr/bundle/s3nomi_app" "$@"
     os.chmod(icon_svg_dir / "com.s3nomi.app.svg", 0o644)
 
 
-def package_appimage(bundle_dir: Path, output_path: Path) -> None:
+def package_appimage(bundle_dir: Path, output_path: Path, *, require_ffi_sig: bool = False) -> None:
     mtime = _source_date_epoch()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="s3nomi_appimage_") as tmp_str:
@@ -459,7 +504,7 @@ def package_appimage(bundle_dir: Path, output_path: Path) -> None:
         sq_img = tmp / "payload.squashfs"
         runtime_bin = tmp / "appimage_runtime"
 
-        _populate_appdir(bundle_dir, appdir)
+        _populate_appdir(bundle_dir, appdir, require_ffi_sig=require_ffi_sig)
         _build_squashfs(appdir, sq_img, mtime)
         _compile_runtime(runtime_bin)
 
@@ -509,8 +554,22 @@ def main() -> None:
         required=True,
         help="Output .AppImage file path",
     )
+    parser.add_argument(
+        "--require-ffi-sig",
+        action="store_true",
+        help=(
+            "Fail closed unless lib/librust_lib_s3nomi_app.so.sig is a non-symlink, "
+            "non-empty regular file alongside lib/librust_lib_s3nomi_app.so "
+            "(auto-enabled when S3NOMI_OFFICIAL_SIGNED_RELEASE is 1/on/true)"
+        ),
+    )
     args = parser.parse_args()
-    package_appimage(args.bundle_dir.resolve(), args.output.resolve())
+    require_ffi_sig = args.require_ffi_sig or _env_truthy("S3NOMI_OFFICIAL_SIGNED_RELEASE")
+    package_appimage(
+        args.bundle_dir.resolve(),
+        args.output.resolve(),
+        require_ffi_sig=require_ffi_sig,
+    )
 
 
 if __name__ == "__main__":

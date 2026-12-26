@@ -329,6 +329,25 @@ pub enum Commands {
         overwrite: bool,
     },
 
+    /// Sign one or more bundled native shared libraries in-place emitting only canonical <lib>.sig files
+    SignFfiLib {
+        /// Path to native shared library (e.g. librust_lib_s3nomi_app.so or rust_lib_s3nomi_app.dll) to sign (repeatable)
+        #[arg(long = "shared-lib", value_name = "LIB_PATH", required = true)]
+        shared_libs: Vec<PathBuf>,
+        /// Path to 2-of-2 signing key JSON produced by sign-release --keygen (opened with O_NOFOLLOW)
+        #[arg(long, value_name = "PATH", conflicts_with = "signing_key_stdin")]
+        signing_key_file: Option<PathBuf>,
+        /// Read 2-of-2 signing key JSON from stdin
+        #[arg(long, conflicts_with = "signing_key_file")]
+        signing_key_stdin: bool,
+        /// Verify signing key pubkey matches compiled s3nomi_loader_verify::RELEASE_ROOT_PUBKEY byte-for-byte
+        #[arg(long)]
+        verify_embedded_root: bool,
+        /// Output directory for <filename>.sig files (defaults to each library's parent directory)
+        #[arg(long, value_name = "DIR")]
+        out_dir: Option<PathBuf>,
+    },
+
     /// Verify compiled 2-of-2 root fingerprints, local release manifests, archives, and detached .so.sig
     SelfVerify {
         /// Release manifest path or URL (auto-checks ./release-manifest.v1.json or ./latest.json if present)

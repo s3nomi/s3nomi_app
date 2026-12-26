@@ -1751,3 +1751,213 @@ fn test_cli_binary_claim_pair_rotate_profile_and_siv_interop() {
     let _ = TcpStream::connect(addr);
     let _ = srv_handle.join();
 }
+
+#[test]
+fn cli_sign_release_artifacts_dir_enables_update_apply_and_sign_ffi_lib_stays_isolated() {
+    let tmp = TempDirGuard::new("s3nomi_artifacts_dir_apply");
+    let state_dir = tmp.path().join("state");
+    let artifacts_dir = tmp.path().join("artifacts");
+    let bundle_dir = tmp.path().join("bundle");
+    std::fs::create_dir_all(&artifacts_dir).expect("mkdir artifacts");
+    std::fs::create_dir_all(&bundle_dir).expect("mkdir bundle");
+
+    let key_file = tmp.path().join("release_key.json");
+    let keygen_out = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "sign-release",
+            "--keygen",
+            &key_file.display().to_string(),
+        ])
+        .output()
+        .expect("run keygen");
+    assert!(
+        keygen_out.status.success(),
+        "keygen failed: {}",
+        String::from_utf8_lossy(&keygen_out.stderr)
+    );
+    let key_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&key_file).expect("read key")).expect("parse key");
+    let debug_root_env = serde_json::json!({
+        "ed25519_pubkey_hex": key_json["ed25519_pubkey_hex"].as_str().expect("ed pk"),
+        "ml_dsa_65_pubkey_hex": key_json["ml_dsa_65_pubkey_hex"].as_str().expect("ml pk"),
+    })
+    .to_string();
+
+    // Build a CLI .tar.gz for the current platform + universal Android APK inside artifacts_dir.
+    let cli_archive_name = format!("s3nomi-cli-1.0.4-{}.tar.gz", current_platform_target_key());
+    let new_cli_bytes = b"#!/bin/sh\necho s3nomi-cli-upgraded\n";
+    {
+        let f = std::fs::File::create(artifacts_dir.join(&cli_archive_name)).expect("create gz");
+        let enc = GzEncoder::new(f, Compression::default());
+        let mut tar_b = tar::Builder::new(enc);
+        let mut hdr = tar::Header::new_gnu();
+        hdr.set_size(new_cli_bytes.len() as u64);
+        hdr.set_mode(0o755);
+        hdr.set_cksum();
+        tar_b
+            .append_data(&mut hdr, "bin/s3nomi-cli", &new_cli_bytes[..])
+            .expect("append bin");
+        tar_b
+            .into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gz");
+    }
+    let apk_name = "s3nomi-app-1.0.4-android-universal.apk";
+    std::fs::write(artifacts_dir.join(apk_name), b"universal-apk-fixture").expect("write apk");
+
+    let next_seq = (COMPILED_MONOTONIC_SEQ + 2).to_string();
+    let sign_out = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "sign-release",
+            "--version",
+            "1.0.4",
+            "--monotonic-seq",
+            &next_seq,
+            "--artifacts-dir",
+            &artifacts_dir.display().to_string(),
+            "--signing-key-file",
+            &key_file.display().to_string(),
+            "--out-dir",
+            &artifacts_dir.display().to_string(),
+        ])
+        .output()
+        .expect("run sign-release --artifacts-dir");
+    assert!(
+        sign_out.status.success(),
+        "sign-release --artifacts-dir failed: {}",
+        String::from_utf8_lossy(&sign_out.stderr)
+    );
+
+    let manifest_path = artifacts_dir.join("release-manifest.v1.json");
+    let manifest_val: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+            .expect("parse manifest");
+    let cli_target_key = format!("s3nomi-cli-{}", current_platform_target_key());
+    let expected_inner_b3 = hex::encode(blake3::hash(new_cli_bytes).as_bytes());
+    assert_eq!(
+        manifest_val["targets"][&cli_target_key]["inner_binary_rel_path"].as_str(),
+        Some("bin/s3nomi-cli")
+    );
+    assert_eq!(
+        manifest_val["targets"][&cli_target_key]["inner_binary_blake3"].as_str(),
+        Some(expected_inner_b3.as_str())
+    );
+    for abi_key in ["android-arm64", "android-armv7", "android-x86_64"] {
+        assert_eq!(
+            manifest_val["targets"][abi_key]["filename"].as_str(),
+            Some(apk_name)
+        );
+        assert!(manifest_val["targets"][abi_key]["inner_binary_blake3"].is_null());
+    }
+    let sums_text = std::fs::read_to_string(artifacts_dir.join("SHA256SUMS")).expect("read sums");
+    assert_eq!(
+        sums_text
+            .lines()
+            .filter(|line| line.ends_with(apk_name))
+            .count(),
+        1
+    );
+
+    // End-to-end `update --apply` succeeds using the manifest generated strictly from `--artifacts-dir`.
+    let staging_dir = tmp.path().join("staging");
+    let install_target = tmp.path().join("live_s3nomi_cli");
+    std::fs::write(&install_target, b"old-cli-binary").expect("write old cli");
+    let upd_out = Command::new(cli_bin())
+        .env("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON", &debug_root_env)
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "update",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--staging-dir",
+            &staging_dir.display().to_string(),
+            "--apply",
+            "--install-target",
+            &install_target.display().to_string(),
+            "--yes",
+        ])
+        .output()
+        .expect("run update --apply");
+    assert!(
+        upd_out.status.success(),
+        "update --apply failed: {}",
+        String::from_utf8_lossy(&upd_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&install_target).expect("read updated cli"),
+        new_cli_bytes
+    );
+
+    // Standalone `sign-ffi-lib` writes only <lib>.sig into bundle_dir and passes `self-verify`.
+    let bundled_so = bundle_dir.join("librust_lib_s3nomi_app.so");
+    std::fs::write(&bundled_so, b"\x7fELF-bundled-so-fixture").expect("write bundled so");
+    let sign_lib_out = Command::new(cli_bin())
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "sign-ffi-lib",
+            "--shared-lib",
+            &bundled_so.display().to_string(),
+            "--signing-key-file",
+            &key_file.display().to_string(),
+        ])
+        .output()
+        .expect("run sign-ffi-lib");
+    assert!(
+        sign_lib_out.status.success(),
+        "sign-ffi-lib failed: {}",
+        String::from_utf8_lossy(&sign_lib_out.stderr)
+    );
+    let mut bundle_entries: Vec<String> = std::fs::read_dir(&bundle_dir)
+        .expect("readdir bundle")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    bundle_entries.sort();
+    assert_eq!(
+        bundle_entries,
+        vec![
+            "librust_lib_s3nomi_app.so".to_string(),
+            "librust_lib_s3nomi_app.so.sig".to_string(),
+        ]
+    );
+
+    let sv_bundle = Command::new(cli_bin())
+        .env("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON", &debug_root_env)
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "self-verify",
+            "--offline",
+            "--shared-lib",
+            &bundled_so.display().to_string(),
+        ])
+        .output()
+        .expect("run self-verify on bundle");
+    assert!(
+        sv_bundle.status.success(),
+        "self-verify on sign-ffi-lib output failed: {}",
+        String::from_utf8_lossy(&sv_bundle.stderr)
+    );
+
+    // `self-verify --offline --artifacts-dir` fails closed when a manifested archive is missing.
+    std::fs::remove_file(artifacts_dir.join(apk_name)).expect("delete apk");
+    let sv_missing = Command::new(cli_bin())
+        .env("S3NOMI_DEBUG_TEST_ROOT_PUBKEY_JSON", &debug_root_env)
+        .args([
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "self-verify",
+            "--offline",
+            "--artifacts-dir",
+            &artifacts_dir.display().to_string(),
+        ])
+        .output()
+        .expect("run self-verify missing archive");
+    assert!(!sv_missing.status.success());
+}

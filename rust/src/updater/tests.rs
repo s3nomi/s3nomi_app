@@ -2201,3 +2201,195 @@ fn evaluates_store_build_env_flag_with_case_insensitive_falsy_parity() {
         );
     }
 }
+
+#[test]
+fn inspects_cli_tar_gz_and_zip_archives_for_canonical_inner_binary_digests() {
+    let dir = unique_test_staging_dir("inspect_cli_archives_ok");
+    std::fs::create_dir_all(&dir).expect("create temp test dir");
+    let bin_bytes: &[u8] = b"#!/bin/sh\necho s3nomi-cli\n";
+    let expected_b3 = hex::encode(blake3::hash(bin_bytes).as_bytes());
+
+    let tar_path = dir.join("s3nomi-cli-1.0.4-linux-x86_64.tar.gz");
+    let tar_bytes = build_sample_tar_gz(&[
+        ("README.txt", b"docs", 0o644),
+        ("bin/s3nomi-cli", bin_bytes, 0o755),
+    ]);
+    std::fs::write(&tar_path, &tar_bytes).expect("write tar.gz");
+    let tar_info = inspect_release_archive_inner_binary(
+        &tar_path,
+        "s3nomi-cli-1.0.4-linux-x86_64.tar.gz",
+        None,
+    )
+    .expect("inspect tar.gz");
+    assert_eq!(tar_info.rel_path, "bin/s3nomi-cli");
+    assert_eq!(tar_info.blake3_hex, expected_b3);
+    assert_eq!(tar_info.size, bin_bytes.len() as u64);
+
+    let root_tar_path = dir.join("s3nomi-cli-1.0.4-macos-universal.tar.gz");
+    let root_tar_bytes = build_sample_tar_gz(&[("s3nomi-cli", bin_bytes, 0o755)]);
+    std::fs::write(&root_tar_path, &root_tar_bytes).expect("write root tar.gz");
+    let root_tar_info = inspect_release_archive_inner_binary(
+        &root_tar_path,
+        "s3nomi-cli-1.0.4-macos-universal.tar.gz",
+        None,
+    )
+    .expect("inspect root tar.gz");
+    assert_eq!(root_tar_info.rel_path, "s3nomi-cli");
+    assert_eq!(root_tar_info.blake3_hex, expected_b3);
+
+    let exe_bytes: &[u8] = b"MZ-fake-windows-cli-binary-payload";
+    let expected_exe_b3 = hex::encode(blake3::hash(exe_bytes).as_bytes());
+    let zip_path = dir.join("s3nomi-cli-1.0.4-windows-x86_64.zip");
+    let zip_bytes = build_sample_zip(&[("bin/s3nomi-cli.exe", exe_bytes, 0o755)]);
+    std::fs::write(&zip_path, &zip_bytes).expect("write zip");
+    let zip_info = inspect_release_archive_inner_binary(
+        &zip_path,
+        "s3nomi-cli-1.0.4-windows-x86_64.zip",
+        None,
+    )
+    .expect("inspect zip");
+    assert_eq!(zip_info.rel_path, "bin/s3nomi-cli.exe");
+    assert_eq!(zip_info.blake3_hex, expected_exe_b3);
+    assert_eq!(zip_info.size, exe_bytes.len() as u64);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_duplicate_missing_empty_corrupt_symlink_and_traversal_cli_archives() {
+    let dir = unique_test_staging_dir("inspect_cli_archives_reject");
+    std::fs::create_dir_all(&dir).expect("create temp test dir");
+
+    // Duplicate matching CLI binaries in the same archive.
+    let dup_path = dir.join("s3nomi-cli-dup.tar.gz");
+    std::fs::write(
+        &dup_path,
+        build_sample_tar_gz(&[
+            ("bin/s3nomi-cli", b"first" as &[u8], 0o755),
+            ("s3nomi-cli", b"second" as &[u8], 0o755),
+        ]),
+    )
+    .expect("write dup tar.gz");
+    assert_eq!(
+        inspect_release_archive_inner_binary(&dup_path, "s3nomi-cli-dup.tar.gz", None)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // Missing CLI binary.
+    let missing_path = dir.join("s3nomi-cli-missing.zip");
+    std::fs::write(
+        &missing_path,
+        build_sample_zip(&[("README.md", b"no binary", 0o644)]),
+    )
+    .expect("write missing zip");
+    assert_eq!(
+        inspect_release_archive_inner_binary(&missing_path, "s3nomi-cli-missing.zip", None)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // Empty 0-byte CLI binary.
+    let empty_bin_path = dir.join("s3nomi-cli-empty.tar.gz");
+    std::fs::write(
+        &empty_bin_path,
+        build_sample_tar_gz(&[("bin/s3nomi-cli", b"", 0o755)]),
+    )
+    .expect("write empty bin tar.gz");
+    assert_eq!(
+        inspect_release_archive_inner_binary(&empty_bin_path, "s3nomi-cli-empty.tar.gz", None)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // Corrupt tar.gz and corrupt zip bytes.
+    let corrupt_gz = dir.join("s3nomi-cli-corrupt.tar.gz");
+    std::fs::write(&corrupt_gz, b"not-gzip-data").expect("write corrupt gz");
+    assert_eq!(
+        inspect_release_archive_inner_binary(&corrupt_gz, "s3nomi-cli-corrupt.tar.gz", None)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+    let corrupt_zip = dir.join("s3nomi-cli-corrupt.zip");
+    std::fs::write(&corrupt_zip, b"not-zip-data").expect("write corrupt zip");
+    assert_eq!(
+        inspect_release_archive_inner_binary(&corrupt_zip, "s3nomi-cli-corrupt.zip", None)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // Symlink entry inside tar.gz.
+    let symlink_tar_path = dir.join("s3nomi-cli-symlink.tar.gz");
+    {
+        let mut out = Vec::new();
+        {
+            let enc = GzEncoder::new(&mut out, Compression::default());
+            let mut tar_b = tar::Builder::new(enc);
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_entry_type(tar::EntryType::Symlink);
+            hdr.set_size(0);
+            hdr.set_mode(0o777);
+            hdr.set_cksum();
+            tar_b
+                .append_link(&mut hdr, "bin/s3nomi-cli", "/bin/sh")
+                .expect("append symlink");
+            tar_b
+                .into_inner()
+                .expect("finish tar")
+                .finish()
+                .expect("finish gz");
+        }
+        std::fs::write(&symlink_tar_path, out).expect("write symlink tar.gz");
+    }
+    assert_eq!(
+        inspect_release_archive_inner_binary(&symlink_tar_path, "s3nomi-cli-symlink.tar.gz", None)
+            .unwrap_err()
+            .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    // Path traversal entry inside tar.gz.
+    let traversal_tar_path = dir.join("s3nomi-cli-traversal.tar.gz");
+    {
+        let mut out = Vec::new();
+        {
+            let enc = GzEncoder::new(&mut out, Compression::default());
+            let tar_b = tar::Builder::new(enc);
+            let mut hdr = tar::Header::new_gnu();
+            let payload = b"evil";
+            hdr.set_size(payload.len() as u64);
+            hdr.set_mode(0o755);
+            hdr.set_cksum();
+            // Write raw header bypassing tar::Builder traversal guard.
+            let path_bytes = b"../bin/s3nomi-cli";
+            hdr.as_gnu_mut().unwrap().name[..path_bytes.len()].copy_from_slice(path_bytes);
+            hdr.set_cksum();
+            let mut enc_inner = tar_b.into_inner().expect("unwrap");
+            use std::io::Write;
+            enc_inner.write_all(hdr.as_bytes()).expect("write hdr");
+            let mut block = [0u8; 512];
+            block[..payload.len()].copy_from_slice(payload);
+            enc_inner.write_all(&block).expect("write payload");
+            enc_inner.write_all(&[0u8; 1024]).expect("write eof");
+            enc_inner.finish().expect("finish gz");
+        }
+        std::fs::write(&traversal_tar_path, out).expect("write traversal tar.gz");
+    }
+    assert_eq!(
+        inspect_release_archive_inner_binary(
+            &traversal_tar_path,
+            "s3nomi-cli-traversal.tar.gz",
+            None
+        )
+        .unwrap_err()
+        .code,
+        S3nomiErrorCode::UpdateArchiveTampered
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
