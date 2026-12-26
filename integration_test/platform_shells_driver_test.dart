@@ -224,6 +224,7 @@ void main() {
         await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettle();
 
+        expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
         expect(
           find.byKey(AppKeys.breadcrumbSegment('material_docs')),
           findsOneWidget,
@@ -233,7 +234,7 @@ void main() {
 
         await tester.tap(upNavBtn);
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
+        expect(find.byKey(AppKeys.crumbRoot), findsNothing);
 
         // 9. Material Folder Deletion Dialog: Test CANCEL then CONFIRM
         final folderOptionsBtn = find.byKey(AppKeys.folderOptions(0));
@@ -345,6 +346,7 @@ void main() {
         await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettle();
 
+        expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
         expect(
           find.byKey(AppKeys.breadcrumbSegment('cupertino_docs')),
           findsOneWidget,
@@ -354,7 +356,7 @@ void main() {
 
         await tester.tap(cupertinoUpBtn);
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
+        expect(find.byKey(AppKeys.crumbRoot), findsNothing);
 
         // 4. Cupertino Folder Deletion Dialog: Test CANCEL then CONFIRM
         final cupertinoFolderOptions = find.byKey(AppKeys.folderOptions(0));
@@ -487,6 +489,7 @@ void main() {
         await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettle();
 
+        expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
         expect(
           find.byKey(AppKeys.breadcrumbSegment('fluent_docs')),
           findsOneWidget,
@@ -496,7 +499,7 @@ void main() {
 
         await tester.tap(fluentUpBtn);
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
+        expect(find.byKey(AppKeys.crumbRoot), findsNothing);
 
         // 4. Fluent Folder Deletion Dialog: Test CANCEL then CONFIRM
         final fluentFolderOptions = find.byKey(AppKeys.folderOptions(0));

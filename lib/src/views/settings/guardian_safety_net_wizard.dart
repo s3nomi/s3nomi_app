@@ -17,6 +17,7 @@ import '../../transfers/single_file_transfer_service.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart'
@@ -488,7 +489,12 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
           summary.total,
         ),
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_setup_wizard',
+        stackTrace: st,
+      );
       if (!mounted || _didClose) return;
       final formatted = S3nomiErrorFormatter.format(e, l10n);
       setState(() {
@@ -636,7 +642,12 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
       if (hasSaved) {
         AppAccessibility.announce(context, '$suggestedFilename $savedTarget');
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_setup_wizard',
+        stackTrace: st,
+      );
       if (!mounted || _didClose) return;
       final formatted = S3nomiErrorFormatter.format(e, l10n);
       setState(() {
@@ -784,7 +795,12 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
           isFluent: style.isFluent,
         ),
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_setup_wizard',
+        stackTrace: st,
+      );
       if (!mounted || _didClose) return;
       final formatted = S3nomiErrorFormatter.format(e, l10n);
       setState(() => _errorText = formatted);
@@ -1822,8 +1838,14 @@ class _FamilySharesHeldSettingsCardState
       if (mounted) {
         setState(() => _shares = const <HeldGuardianShareInfo>[]);
       }
-    } catch (e) {
-      if (!mounted || !reportPassiveErrors) return;
+    } catch (e, st) {
+      if (!reportPassiveErrors) return;
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_setup_wizard',
+        stackTrace: st,
+      );
+      if (!mounted) return;
       setState(() {
         _errorText = S3nomiErrorFormatter.format(e, context.l10n);
       });
@@ -1983,7 +2005,12 @@ class _FamilySharesHeldSettingsCardState
       } else {
         setState(() => _isBusy = false);
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_setup_wizard',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final formatted = S3nomiErrorFormatter.format(e, l10n);
       setState(() {
@@ -2011,7 +2038,12 @@ class _FamilySharesHeldSettingsCardState
       if (!mounted) return;
       setState(() => _isBusy = false);
       AppAccessibility.announce(context, '${info.nickname} ${info.setBadge}');
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_setup_wizard',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final formatted = S3nomiErrorFormatter.format(e, l10n);
       setState(() {
@@ -2350,7 +2382,12 @@ class _ForwardHeldShareDialogState extends State<_ForwardHeldShareDialog> {
       );
       if (!mounted || _didClose) return;
       _closeWithResult(true);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'guardian_setup_wizard',
+        stackTrace: st,
+      );
       if (!mounted || _didClose) return;
       final formatted = S3nomiErrorFormatter.format(e, l10n);
       setState(() {

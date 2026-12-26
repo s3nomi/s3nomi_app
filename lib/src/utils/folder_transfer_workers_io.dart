@@ -10,6 +10,7 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
 import '../transfers/worker_batch_runner.dart';
+import 'diagnostic_logger.dart';
 import 's3nomi_error_formatter.dart';
 
 DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
@@ -35,7 +36,9 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
           }
         }
       } catch (e) {
-        debugPrint('Directory scan warning: $e');
+        debugPrint(
+          'Directory scan warning: ${AppDiagnosticLogger.instance.redact('$e')}',
+        );
       }
     },
   );
@@ -212,8 +215,14 @@ Future<bool> runDirectoryUploadIsolatePool({
       transferGroupId: groupId,
       releaseTransferGroupOnExit: false,
       onPoolError: (spawnErr, st) {
-        final msg =
-            'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload';
+        AppDiagnosticLogger.instance.recordOperationalError(
+          spawnErr,
+          source: 'transfer.upload_isolate_pool',
+          stackTrace: st,
+        );
+        final msg = AppDiagnosticLogger.instance.redact(
+          'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload',
+        );
         debugPrint(msg);
         try {
           stderr.writeln(msg);
@@ -251,13 +260,20 @@ Future<bool> runDirectoryUploadIsolatePool({
             );
             final errPort = RawReceivePort((dynamic err) {
               if (isWorkerCompletedOrShutDown() || channelClosed) return;
-              final logMsg =
-                  'Directory upload background isolate $workerId error: $err';
+              final logMsg = AppDiagnosticLogger.instance.redact(
+                'Directory upload background isolate $workerId error: $err',
+              );
               debugPrint(logMsg);
               try {
                 stderr.writeln(logMsg);
               } catch (_) {}
-              final primary = (err is List && err.isNotEmpty) ? err.first : err;
+              final Object primary = (err is List && err.isNotEmpty)
+                  ? (err.first as Object? ?? 'Unknown isolate error')
+                  : (err as Object? ?? 'Unknown isolate error');
+              AppDiagnosticLogger.instance.recordOperationalError(
+                primary,
+                source: 'transfer.upload_isolate_error',
+              );
               receivePort.sendPort.send({
                 'type': 'fatal_error',
                 'workerId': workerId,
@@ -291,8 +307,15 @@ Future<bool> runDirectoryUploadIsolatePool({
                 0,
               );
               if (workerId == 0) rethrow;
+              AppDiagnosticLogger.instance.recordOperationalError(
+                spawnErr,
+                source: 'transfer.upload_isolate_spawn',
+                stackTrace: st,
+              );
               debugPrint(
-                'Upload isolate $workerId spawn failed ($spawnErr); running slice in-process\n$st',
+                AppDiagnosticLogger.instance.redact(
+                  'Upload isolate $workerId spawn failed ($spawnErr); running slice in-process\n$st',
+                ),
               );
               final fallbackKey = derivedVaultKey != null
                   ? Uint8List.fromList(derivedVaultKey)

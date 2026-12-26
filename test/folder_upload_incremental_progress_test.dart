@@ -1113,14 +1113,14 @@ void main() {
                   isFluent: false,
                   onNavigateUp: () {},
                   onNavigateToPrefix: (_) {},
-                  onNewFolder: () {},
                 ),
               ),
             ),
           ),
         );
         await tester.pump();
-        final rootCrumbText = tester.widget<Text>(find.text('my-bucket'));
+        expect(find.text('my-bucket'), findsNothing);
+        final rootCrumbText = tester.widget<Text>(find.text('root'));
         expect(rootCrumbText.style?.color, equals(customPrimary));
       },
     );

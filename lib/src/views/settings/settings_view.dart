@@ -107,9 +107,12 @@ class _SettingsViewState extends State<SettingsView> {
   static String _redactApkInstallerDiagnostic(String? raw) {
     final input = (raw ?? '').trim();
     if (input.isEmpty) return 'unknown';
-    var cleaned = AppDiagnosticLogger.instance.redact(input);
-    cleaned = cleaned
-        .replaceAll(_androidPrivatePathPattern, '<app-private-path>')
+    final preScrubbed = input.replaceAll(
+      _androidPrivatePathPattern,
+      '<app-private-path>',
+    );
+    var cleaned = AppDiagnosticLogger.instance
+        .redact(preScrubbed)
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (cleaned.isEmpty) return 'unknown';
@@ -372,7 +375,12 @@ class _SettingsViewState extends State<SettingsView> {
           _bucketVersioningMode = fetchedVersioning;
         }
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'settings_telemetry_refresh',
+        stackTrace: st,
+      );
       if (S3nomiErrorFormatter.codeOf(e) ==
               S3nomiErrorCode.subscriptionLapsedNaturalExpiry &&
           mounted &&

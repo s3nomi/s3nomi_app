@@ -309,7 +309,9 @@ class SettingsAppearanceSection extends StatelessWidget {
       ),
       child: OutlinedButton(
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(48, 54),
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          tapTargetSize: MaterialTapTargetSize.padded,
           backgroundColor: isSelected
               ? theme.colorScheme.primaryContainer
               : null,
@@ -321,25 +323,29 @@ class SettingsAppearanceSection extends StatelessWidget {
           ),
         ),
         onPressed: () => onThemeModeSelected(mode),
-        child: Column(
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               icon,
-              size: 20,
+              size: 16,
               color: isSelected
                   ? theme.colorScheme.primary
                   : theme.colorScheme.onSurface,
             ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                color: isSelected
-                    ? theme.colorScheme.onPrimaryContainer
-                    : theme.colorScheme.onSurface,
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                  color: isSelected
+                      ? theme.colorScheme.onPrimaryContainer
+                      : theme.colorScheme.onSurface,
+                ),
               ),
             ),
           ],
@@ -502,6 +508,100 @@ class SettingsAppearanceSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (onLanguageSelected != null) ...[
+          Semantics(
+            header: true,
+            child: Text(
+              l10n.languageSectionTitle,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          RadioGroup<AppLanguagePreference>(
+            groupValue: currentLanguagePref,
+            onChanged: (val) {
+              if (val != null) onLanguageSelected!(val);
+            },
+            child: Column(
+              children: [
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefSystem,
+                  value: AppLanguagePreference.system,
+                  isSelected:
+                      currentLanguagePref == AppLanguagePreference.system,
+                  title: l10n.languagePrefSystemTitle,
+                  subtitle: l10n.languagePrefSystemSubtitle(
+                    localizedLocaleAutonym(
+                      l10n,
+                      resolveSystemLocale(
+                        WidgetsBinding.instance.platformDispatcher.locales,
+                      ),
+                    ),
+                  ),
+                  icon: Icons.translate,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefEn,
+                  value: AppLanguagePreference.en,
+                  isSelected: currentLanguagePref == AppLanguagePreference.en,
+                  title: l10n.languagePrefEnglishTitle,
+                  subtitle: l10n.languagePrefEnglishSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefEs,
+                  value: AppLanguagePreference.es,
+                  isSelected: currentLanguagePref == AppLanguagePreference.es,
+                  title: l10n.languagePrefSpanishTitle,
+                  subtitle: l10n.languagePrefSpanishSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefAr,
+                  value: AppLanguagePreference.ar,
+                  isSelected: currentLanguagePref == AppLanguagePreference.ar,
+                  title: l10n.languagePrefArabicTitle,
+                  subtitle: l10n.languagePrefArabicSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefZh,
+                  value: AppLanguagePreference.zh,
+                  isSelected: currentLanguagePref == AppLanguagePreference.zh,
+                  title: l10n.languagePrefMandarinTitle,
+                  subtitle: l10n.languagePrefMandarinSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefRu,
+                  value: AppLanguagePreference.ru,
+                  isSelected: currentLanguagePref == AppLanguagePreference.ru,
+                  title: l10n.languagePrefRussianTitle,
+                  subtitle: l10n.languagePrefRussianSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+                SettingsRadioTile<AppLanguagePreference>(
+                  tileKey: AppKeys.languagePrefHi,
+                  value: AppLanguagePreference.hi,
+                  isSelected: currentLanguagePref == AppLanguagePreference.hi,
+                  title: l10n.languagePrefHindiTitle,
+                  subtitle: l10n.languagePrefHindiSubtitle,
+                  icon: Icons.language,
+                  onSelected: onLanguageSelected!,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
         Semantics(
           header: true,
           child: Text(
@@ -514,26 +614,17 @@ class SettingsAppearanceSection extends StatelessWidget {
         const SizedBox(height: 8),
         LayoutBuilder(
           builder: (modeCtx, modeConstraints) {
-            final textScaled = MediaQuery.textScalerOf(modeCtx).scale(14.0);
-            final stackCompact =
-                modeConstraints.maxWidth < 420.0 || textScaled > 20.0;
-            if (stackCompact) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < themeModeButtons.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 8),
-                    themeModeButtons[i],
-                  ],
-                ],
-              );
-            }
-            return Row(
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                for (var i = 0; i < themeModeButtons.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  Expanded(child: themeModeButtons[i]),
-                ],
+                for (final button in themeModeButtons)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: modeConstraints.maxWidth,
+                    ),
+                    child: button,
+                  ),
               ],
             );
           },
@@ -683,100 +774,6 @@ class SettingsAppearanceSection extends StatelessWidget {
             ],
           ),
         ),
-        if (onLanguageSelected != null) ...[
-          const SizedBox(height: 24),
-          Semantics(
-            header: true,
-            child: Text(
-              l10n.languageSectionTitle,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          RadioGroup<AppLanguagePreference>(
-            groupValue: currentLanguagePref,
-            onChanged: (val) {
-              if (val != null) onLanguageSelected!(val);
-            },
-            child: Column(
-              children: [
-                SettingsRadioTile<AppLanguagePreference>(
-                  tileKey: AppKeys.languagePrefSystem,
-                  value: AppLanguagePreference.system,
-                  isSelected:
-                      currentLanguagePref == AppLanguagePreference.system,
-                  title: l10n.languagePrefSystemTitle,
-                  subtitle: l10n.languagePrefSystemSubtitle(
-                    localizedLocaleAutonym(
-                      l10n,
-                      resolveSystemLocale(
-                        WidgetsBinding.instance.platformDispatcher.locales,
-                      ),
-                    ),
-                  ),
-                  icon: Icons.translate,
-                  onSelected: onLanguageSelected!,
-                ),
-                SettingsRadioTile<AppLanguagePreference>(
-                  tileKey: AppKeys.languagePrefEn,
-                  value: AppLanguagePreference.en,
-                  isSelected: currentLanguagePref == AppLanguagePreference.en,
-                  title: l10n.languagePrefEnglishTitle,
-                  subtitle: l10n.languagePrefEnglishSubtitle,
-                  icon: Icons.language,
-                  onSelected: onLanguageSelected!,
-                ),
-                SettingsRadioTile<AppLanguagePreference>(
-                  tileKey: AppKeys.languagePrefEs,
-                  value: AppLanguagePreference.es,
-                  isSelected: currentLanguagePref == AppLanguagePreference.es,
-                  title: l10n.languagePrefSpanishTitle,
-                  subtitle: l10n.languagePrefSpanishSubtitle,
-                  icon: Icons.language,
-                  onSelected: onLanguageSelected!,
-                ),
-                SettingsRadioTile<AppLanguagePreference>(
-                  tileKey: AppKeys.languagePrefAr,
-                  value: AppLanguagePreference.ar,
-                  isSelected: currentLanguagePref == AppLanguagePreference.ar,
-                  title: l10n.languagePrefArabicTitle,
-                  subtitle: l10n.languagePrefArabicSubtitle,
-                  icon: Icons.language,
-                  onSelected: onLanguageSelected!,
-                ),
-                SettingsRadioTile<AppLanguagePreference>(
-                  tileKey: AppKeys.languagePrefZh,
-                  value: AppLanguagePreference.zh,
-                  isSelected: currentLanguagePref == AppLanguagePreference.zh,
-                  title: l10n.languagePrefMandarinTitle,
-                  subtitle: l10n.languagePrefMandarinSubtitle,
-                  icon: Icons.language,
-                  onSelected: onLanguageSelected!,
-                ),
-                SettingsRadioTile<AppLanguagePreference>(
-                  tileKey: AppKeys.languagePrefRu,
-                  value: AppLanguagePreference.ru,
-                  isSelected: currentLanguagePref == AppLanguagePreference.ru,
-                  title: l10n.languagePrefRussianTitle,
-                  subtitle: l10n.languagePrefRussianSubtitle,
-                  icon: Icons.language,
-                  onSelected: onLanguageSelected!,
-                ),
-                SettingsRadioTile<AppLanguagePreference>(
-                  tileKey: AppKeys.languagePrefHi,
-                  value: AppLanguagePreference.hi,
-                  isSelected: currentLanguagePref == AppLanguagePreference.hi,
-                  title: l10n.languagePrefHindiTitle,
-                  subtitle: l10n.languagePrefHindiSubtitle,
-                  icon: Icons.language,
-                  onSelected: onLanguageSelected!,
-                ),
-              ],
-            ),
-          ),
-        ],
       ],
     );
   }

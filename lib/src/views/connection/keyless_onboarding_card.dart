@@ -2088,6 +2088,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
       if (payload == null || payload.trim().isEmpty || !mounted) return;
       await widget.onImportClaimQr(payload);
     } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
         source: 'onboarding_qr_file',
@@ -2148,6 +2149,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
         widget.onLocalError(msg);
       }
     } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
       if (!errorHandledInsideFrame) {
         AppDiagnosticLogger.instance.recordOperationalError(
           e,
@@ -2194,15 +2196,15 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
       widget.onClipboardScrubbed();
       final trimmed = clip?.trim() ?? '';
       if (trimmed.isEmpty) {
-        widget.onLocalError(
-          S3nomiErrorFormatter.format(
-            const S3nomiError(
-              code: S3nomiErrorCode.internal,
-              message: 'Clipboard is empty',
-            ),
-            l10n,
-          ),
+        const emptyClipError = S3nomiError(
+          code: S3nomiErrorCode.internal,
+          message: 'Clipboard is empty',
         );
+        AppDiagnosticLogger.instance.recordOperationalError(
+          emptyClipError,
+          source: 'onboarding_paste_token',
+        );
+        widget.onLocalError(S3nomiErrorFormatter.format(emptyClipError, l10n));
         return;
       }
       bytes = Uint8List.fromList(utf8.encode(trimmed));
@@ -2210,6 +2212,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
           widget.onPasteSetupTokenBytes ?? widget.onImportKitBytes;
       await pasteHandler(bytes);
     } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
         source: 'onboarding_paste_token',
@@ -2293,6 +2296,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
         }
       }
     } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
         source: 'onboarding_kit_file',
@@ -2389,6 +2393,7 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
         }
       }
     } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
         source: 'onboarding_guardian_claim',

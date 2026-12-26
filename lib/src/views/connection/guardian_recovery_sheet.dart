@@ -535,6 +535,7 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
         widget.controller.reportPostureError(msg, _announce);
       }
     } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
       if (!errorHandledInsideFrame) {
         AppDiagnosticLogger.instance.recordOperationalError(
           e,
@@ -593,6 +594,7 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
         }
       }
     } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
         source: 'guardian_share_file',
@@ -618,6 +620,13 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
     setState(() => _localRecoveryError = null);
     final raw = _manualShareUriCtrl.text.trim();
     if (raw.isEmpty) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        const S3nomiError(
+          code: S3nomiErrorCode.guardianShareCorrupt,
+          message: 'Guardian share input is empty',
+        ),
+        source: 'guardian_stage',
+      );
       final msg = S3nomiErrorFormatter.localizedSummary(
         S3nomiErrorCode.guardianShareCorrupt,
         context.l10n,

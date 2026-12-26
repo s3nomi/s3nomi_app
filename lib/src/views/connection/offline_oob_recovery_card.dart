@@ -16,6 +16,7 @@ import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
@@ -812,7 +813,12 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
         _pickedArchive = next;
         _errorMessage = null;
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'offline_oob_recovery',
+        stackTrace: st,
+      );
       if (!mounted) return;
       setState(() {
         _errorMessage = S3nomiErrorFormatter.format(e, context.l10n);
@@ -838,7 +844,12 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
         _pickedKitFile = next;
         _errorMessage = null;
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'offline_oob_recovery',
+        stackTrace: st,
+      );
       if (!mounted) return;
       setState(() {
         _errorMessage = S3nomiErrorFormatter.format(e, context.l10n);
@@ -864,7 +875,12 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
         _pickedSealedProfileFile = next;
         _errorMessage = null;
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'offline_oob_recovery',
+        stackTrace: st,
+      );
       if (!mounted) return;
       setState(() {
         _errorMessage = S3nomiErrorFormatter.format(e, context.l10n);
@@ -888,7 +904,12 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
         _pickedGuardianFiles.addAll(nextList);
         _errorMessage = null;
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'offline_oob_recovery',
+        stackTrace: st,
+      );
       if (!mounted) return;
       setState(() {
         _errorMessage = S3nomiErrorFormatter.format(e, context.l10n);
@@ -1267,7 +1288,12 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
           );
       if (!mounted) return;
       Navigator.of(context).pop(summary);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'offline_oob_recovery',
+        stackTrace: st,
+      );
       scrubPlatformOobWebCaches();
       if (!mounted) return;
       setState(() {
@@ -1861,7 +1887,12 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
       _scrubGuardianFiles();
       if (!mounted) return;
       Navigator.of(context).pop(summary);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'offline_oob_recovery',
+        stackTrace: st,
+      );
       scrubPlatformOobWebCaches();
       if (!mounted) return;
       setState(() {

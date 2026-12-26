@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api/client.dart';
+import 'diagnostic_logger.dart';
 import 'platform_io.dart';
 import 's3nomi_error_formatter.dart';
 import 's3nomi_ffi_validators.dart';
@@ -127,8 +128,16 @@ abstract final class AndroidSafBridge {
       )) {
         try {
           listener();
-        } catch (e) {
-          debugPrint('AndroidSafBridge expiration listener error: $e');
+        } catch (e, st) {
+          AppDiagnosticLogger.instance.recordOperationalError(
+            e,
+            source: 'android_saf.expiration_listener',
+            stackTrace: st,
+          );
+          debugPrint(
+            'AndroidSafBridge expiration listener error: '
+            '${AppDiagnosticLogger.instance.redact('$e')}',
+          );
         }
       }
       return true;
@@ -153,8 +162,16 @@ abstract final class AndroidSafBridge {
           )) {
             try {
               listener(event);
-            } catch (e) {
-              debugPrint('AndroidSafBridge APK install listener error: $e');
+            } catch (e, st) {
+              AppDiagnosticLogger.instance.recordOperationalError(
+                e,
+                source: 'android_saf.apk_install_listener',
+                stackTrace: st,
+              );
+              debugPrint(
+                'AndroidSafBridge APK install listener error: '
+                '${AppDiagnosticLogger.instance.redact('$e')}',
+              );
             }
           }
           return true;
@@ -300,11 +317,25 @@ abstract final class AndroidSafBridge {
       }
     } on MissingPluginException {
       // Headless widget tests without a registered storage mock channel.
-    } on PlatformException catch (e) {
-      debugPrint('AndroidSafBridge.initAndroidDownloadsDirBridge error: $e');
-    } catch (e) {
+    } on PlatformException catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'android_saf.downloads_dir',
+        stackTrace: st,
+      );
       debugPrint(
-        'AndroidSafBridge.initAndroidDownloadsDirBridge unexpected error: $e',
+        'AndroidSafBridge.initAndroidDownloadsDirBridge error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'android_saf.downloads_dir',
+        stackTrace: st,
+      );
+      debugPrint(
+        'AndroidSafBridge.initAndroidDownloadsDirBridge unexpected error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
       );
     }
     return null;
@@ -323,8 +354,16 @@ abstract final class AndroidSafBridge {
       return await channel.invokeMethod<int>('beginBackgroundTransfer', args);
     } on MissingPluginException {
       return null;
-    } on PlatformException catch (e) {
-      debugPrint('AndroidSafBridge.beginBackgroundTransfer error: $e');
+    } on PlatformException catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'android_saf.background_transfer_begin',
+        stackTrace: st,
+      );
+      debugPrint(
+        'AndroidSafBridge.beginBackgroundTransfer error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
       return null;
     }
   }
@@ -339,8 +378,16 @@ abstract final class AndroidSafBridge {
       );
     } on MissingPluginException {
       // Headless widget tests without a registered storage mock channel.
-    } on PlatformException catch (e) {
-      debugPrint('AndroidSafBridge.endBackgroundTransfer error: $e');
+    } on PlatformException catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'android_saf.background_transfer_end',
+        stackTrace: st,
+      );
+      debugPrint(
+        'AndroidSafBridge.endBackgroundTransfer error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
     }
   }
 

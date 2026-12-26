@@ -6,6 +6,7 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
 import '../transfers/worker_batch_runner.dart';
+import 'diagnostic_logger.dart';
 import 'platform_io.dart';
 import 's3nomi_ffi_validators.dart';
 
@@ -26,7 +27,9 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
           onDir(rel.startsWith('/') ? rel.substring(1) : rel);
         }
       } catch (e) {
-        debugPrint('Web directory scan warning: $e');
+        debugPrint(
+          'Web directory scan warning: ${AppDiagnosticLogger.instance.redact('$e')}',
+        );
       }
     },
   );
@@ -169,8 +172,17 @@ Future<bool> runDirectoryUploadIsolatePool({
     },
     onMessage: onMessage,
     transferGroupId: groupId,
-    onPoolError: (err, st) =>
-        debugPrint('Web upload worker pool error: $err\n$st'),
+    onPoolError: (err, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        err,
+        source: 'transfer.web_upload_worker_pool',
+        stackTrace: st,
+      );
+      debugPrint(
+        'Web upload worker pool error: '
+        '${AppDiagnosticLogger.instance.redact('$err\n$st')}',
+      );
+    },
     launchWorkerSlice:
         ({
           required workerId,

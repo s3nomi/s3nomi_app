@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
+import '../utils/diagnostic_logger.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
 
@@ -656,7 +657,8 @@ Future<void> runUploadWorkerBatchSlice({
           : null,
     });
   } catch (e, st) {
-    debugPrint('$workerLogLabel $workerId fatal error: $e\n$st');
+    final redactedWorkerErr = AppDiagnosticLogger.instance.redact('$e\n$st');
+    debugPrint('$workerLogLabel $workerId fatal error: $redactedWorkerErr');
     final skippedCount = skipKeys == null
         ? 0
         : fileKeys.where(skipKeys.contains).length;

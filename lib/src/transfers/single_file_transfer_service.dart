@@ -816,9 +816,14 @@ class SingleFileTransferService {
         );
       }
     } catch (e, st) {
-      debugPrint('File picker upload error: $e\n$st');
-      logStderr('File picker upload error: $e\n$st');
       if (!cancelled) {
+        if (!S3nomiErrorFormatter.isCancelled(e)) {
+          final redactedPickerErr = AppDiagnosticLogger.instance.redact(
+            '$e\n$st',
+          );
+          debugPrint('File picker upload error: $redactedPickerErr');
+          logStderr('File picker upload error: $redactedPickerErr');
+        }
         AppDiagnosticLogger.instance.recordOperationalError(
           e,
           source: 'file_upload',

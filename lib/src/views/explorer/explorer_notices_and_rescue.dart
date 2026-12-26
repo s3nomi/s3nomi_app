@@ -14,6 +14,7 @@ import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
@@ -526,7 +527,12 @@ Future<bool> executeLapsedManifestRescue({
       context.l10n.offlineRecoveryMountedAnnouncement(safeBucket, objCount),
     );
     return true;
-  } catch (e) {
+  } catch (e, st) {
+    AppDiagnosticLogger.instance.recordOperationalError(
+      e,
+      source: 'lapsed_manifest_rescue',
+      stackTrace: st,
+    );
     if (!context.mounted) return false;
     final formatted = S3nomiErrorFormatter.format(e, context.l10n);
     AppAccessibility.announce(context, formatted);
@@ -732,7 +738,12 @@ class _AccountNoticesDialogState extends State<_AccountNoticesDialog> {
         _notices = fetched;
         _isLoading = false;
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'account_notices_fetch',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final formatted = S3nomiErrorFormatter.format(
         e,
@@ -785,7 +796,12 @@ class _AccountNoticesDialogState extends State<_AccountNoticesDialog> {
         context,
         l10n.noticeAcknowledgedAnnouncement(notice.noticeId),
       );
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'account_notice_ack',
+        stackTrace: st,
+      );
       if (!mounted) return;
       final formatted = S3nomiErrorFormatter.format(
         e,

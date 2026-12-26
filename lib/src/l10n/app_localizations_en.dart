@@ -1242,8 +1242,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
-    return 'Root Contents in $bucket ($folderCount folders, $fileCount files)';
+  String rootContentsHeader(int folderCount, int fileCount) {
+    return '$folderCount folders, $fileCount files';
   }
 
   @override
@@ -1491,14 +1491,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get credentialPersistenceSectionTitle => 'OS Keychain & Vault Lock';
-
-  @override
-  String get webKeychainUnavailableNotice =>
-      'Non-sensitive profile & appearance settings are saved locally. Secrets remain strictly in memory and are never written to browser localStorage.';
-
-  @override
-  String get desktopKeychainUnavailableNotice =>
-      'OS Keychain service is unavailable on this session. Secrets remain strictly in memory.';
 
   @override
   String get lockVaultButton => 'Lock Vault';
@@ -2536,10 +2528,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get vaultPostureSealedProfileTitle =>
       'Sealed Local Profile (.s3nomi-profile.v3)';
-
-  @override
-  String get vaultPostureSealedProfileSubtitle =>
-      'Encrypts credentials and Vault Key on disk under a 64 MiB Argon2id Local Unlock Passphrase and anti-downgrade security epoch.';
 
   @override
   String get vaultPostureEphemeralTitle => 'Ephemeral';

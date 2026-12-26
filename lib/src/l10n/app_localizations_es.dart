@@ -1261,8 +1261,8 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
-    return 'Contenido Raíz en $bucket ($folderCount carpetas, $fileCount archivos)';
+  String rootContentsHeader(int folderCount, int fileCount) {
+    return '$folderCount carpetas, $fileCount archivos';
   }
 
   @override
@@ -1510,14 +1510,6 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get credentialPersistenceSectionTitle =>
       'Llavero del sistema y bloqueo de bóveda';
-
-  @override
-  String get webKeychainUnavailableNotice =>
-      'La configuración no sensible se guarda localmente. Los secretos permanecen solo en memoria y nunca se guardan en localStorage del navegador.';
-
-  @override
-  String get desktopKeychainUnavailableNotice =>
-      'El servicio de llavero del sistema no está disponible en esta sesión. Los secretos permanecen solo en memoria.';
 
   @override
   String get lockVaultButton => 'Bloquear bóveda';
@@ -2577,10 +2569,6 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get vaultPostureSealedProfileTitle =>
       'Perfil local sellado (.s3nomi-profile.v3)';
-
-  @override
-  String get vaultPostureSealedProfileSubtitle =>
-      'Cifra las credenciales y la Clave de Bóveda en disco bajo una frase de desbloqueo local Argon2id de 64 MiB y una época de seguridad antidegradación.';
 
   @override
   String get vaultPostureEphemeralTitle => 'Efímero';

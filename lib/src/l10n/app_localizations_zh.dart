@@ -1186,8 +1186,8 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
-    return '$bucket 根目录内容（$folderCount 个文件夹，$fileCount 个文件）';
+  String rootContentsHeader(int folderCount, int fileCount) {
+    return '$folderCount 个文件夹，$fileCount 个文件';
   }
 
   @override
@@ -1423,13 +1423,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get credentialPersistenceSectionTitle => '系统钥匙串与保险库锁定';
-
-  @override
-  String get webKeychainUnavailableNotice =>
-      '非敏感连接配置与外观偏好保存在本地。所有密钥仅保留在内存中，绝不会写入浏览器 localStorage。';
-
-  @override
-  String get desktopKeychainUnavailableNotice => '当前会话无法访问系统钥匙串服务，所有密钥仅保留在内存中。';
 
   @override
   String get lockVaultButton => '锁定保险库';
@@ -2395,10 +2388,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get vaultPostureSealedProfileTitle => '密封本地配置文件 (.s3nomi-profile.v3)';
-
-  @override
-  String get vaultPostureSealedProfileSubtitle =>
-      '使用 64 MiB Argon2id 本地解锁口令和防降级安全纪元在磁盘上加密凭据与保险库密钥。';
 
   @override
   String get vaultPostureEphemeralTitle => '临时';

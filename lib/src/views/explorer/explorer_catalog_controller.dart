@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../rust/api/client.dart';
 import '../../utils/app_persistence.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/multipart_housekeeping.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
@@ -231,8 +232,16 @@ class ExplorerCatalogController extends ChangeNotifier {
       final appliedUtc = _clock().toUtc();
       _lastObservedUtcMonth = appliedUtc.year * 12 + appliedUtc.month;
       refreshLocalStateFromRust();
-    } catch (e) {
-      debugPrint('Month-rollover quota metadata refresh error: $e');
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'explorer.quota_rollover_refresh',
+        stackTrace: st,
+      );
+      debugPrint(
+        'Month-rollover quota metadata refresh error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
     } finally {
       if (refreshGen == _quotaRefreshGeneration) {
         _quotaMetadataRefreshInFlight = false;
@@ -349,14 +358,25 @@ class ExplorerCatalogController extends ChangeNotifier {
         onDatamapsConfirmed?.call(updated);
       }
       return updated;
-    } catch (e) {
-      debugPrint('Datamap polling error: $e');
+    } catch (e, st) {
+      debugPrint(
+        'Datamap polling error: ${AppDiagnosticLogger.instance.redact('$e')}',
+      );
       if (isPollCurrent() &&
           (S3nomiErrorFormatter.isServerFakeCommitDetected(e) ||
               S3nomiErrorFormatter.isServerObjectSwapDetected(e) ||
               S3nomiErrorFormatter.isServerRollbackDetected(e))) {
-        _gatewaySyncError = S3nomiErrorFormatter.cleanMessage(e);
-        _gatewaySyncErrorCode = S3nomiErrorFormatter.codeOf(e);
+        final cleanErr = S3nomiErrorFormatter.cleanMessage(e);
+        final errCode = S3nomiErrorFormatter.codeOf(e);
+        if (_gatewaySyncError != cleanErr || _gatewaySyncErrorCode != errCode) {
+          AppDiagnosticLogger.instance.recordOperationalError(
+            e,
+            source: 'explorer_datamap_poll',
+            stackTrace: st,
+          );
+        }
+        _gatewaySyncError = cleanErr;
+        _gatewaySyncErrorCode = errCode;
         notifyListeners();
       }
       return 0;
@@ -468,8 +488,16 @@ class ExplorerCatalogController extends ChangeNotifier {
   void refreshLocalStateFromRust({bool notify = true}) {
     try {
       refreshFromSession(notify: notify);
-    } catch (e) {
-      debugPrint('Error loading local state from Rust: $e');
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'explorer.local_state_refresh',
+        stackTrace: st,
+      );
+      debugPrint(
+        'Error loading local state from Rust: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
     }
   }
 
@@ -684,8 +712,10 @@ class ExplorerCatalogController extends ChangeNotifier {
             );
           }
         }
-      } catch (e) {
-        debugPrint('Gateway sync error: $e');
+      } catch (e, st) {
+        debugPrint(
+          'Gateway sync error: ${AppDiagnosticLogger.instance.redact('$e')}',
+        );
         if (!_isDisposed &&
             identical(capturedSession, _session) &&
             generation == _syncGeneration) {
@@ -695,6 +725,13 @@ class ExplorerCatalogController extends ChangeNotifier {
           final errCode = S3nomiErrorFormatter.codeOf(e);
           final changed =
               _gatewaySyncError != cleanErr || _gatewaySyncErrorCode != errCode;
+          if (changed || showSyncErrorSnackBar) {
+            AppDiagnosticLogger.instance.recordOperationalError(
+              e,
+              source: 'explorer_gateway_sync',
+              stackTrace: st,
+            );
+          }
           _gatewaySyncError = cleanErr;
           _gatewaySyncErrorCode = errCode;
           notifyListeners();
@@ -715,8 +752,16 @@ class ExplorerCatalogController extends ChangeNotifier {
           generation == _syncGeneration) {
         refreshFromSession();
       }
-    } catch (e) {
-      debugPrint('Error loading state from Rust: $e');
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'explorer.sync_state_load',
+        stackTrace: st,
+      );
+      debugPrint(
+        'Error loading state from Rust: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
     }
   }
 
@@ -888,8 +933,16 @@ class ExplorerCatalogController extends ChangeNotifier {
         }
         _fastMode = newSession.isFastMode();
         _refreshFromSessionComparing(prevBuckets: prevBuckets, notify: false);
-      } catch (e) {
-        debugPrint('Error refreshing state during bucket/session reset: $e');
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'explorer.session_reset_refresh',
+          stackTrace: st,
+        );
+        debugPrint(
+          'Error refreshing state during bucket/session reset: '
+          '${AppDiagnosticLogger.instance.redact('$e')}',
+        );
         _onListingUpdated?.call(_subfolders, _files);
         if (!listEquals(prevBuckets, _buckets)) {
           _onBucketsChanged?.call();

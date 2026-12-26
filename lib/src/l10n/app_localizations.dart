@@ -1959,8 +1959,8 @@ abstract class AppLocalizations {
   /// Section header in Storage Explorer summarizing folder and file counts at the bucket root.
   ///
   /// In en, this message translates to:
-  /// **'Root Contents in {bucket} ({folderCount} folders, {fileCount} files)'**
-  String rootContentsHeader(String bucket, int folderCount, int fileCount);
+  /// **'{folderCount} folders, {fileCount} files'**
+  String rootContentsHeader(int folderCount, int fileCount);
 
   /// Section header in Storage Explorer summarizing folder and file counts inside a nested prefix.
   ///
@@ -2292,18 +2292,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'OS Keychain & Vault Lock'**
   String get credentialPersistenceSectionTitle;
-
-  /// Security notice on Web explaining that secrets stay strictly in RAM and never touch browser localStorage.
-  ///
-  /// In en, this message translates to:
-  /// **'Non-sensitive profile & appearance settings are saved locally. Secrets remain strictly in memory and are never written to browser localStorage.'**
-  String get webKeychainUnavailableNotice;
-
-  /// Fallback notice shown when no OS Keychain service is available in the current desktop session.
-  ///
-  /// In en, this message translates to:
-  /// **'OS Keychain service is unavailable on this session. Secrets remain strictly in memory.'**
-  String get desktopKeychainUnavailableNotice;
 
   /// Button caption that wipes the in-memory and keychain-persisted vault encryption key.
   ///
@@ -3953,12 +3941,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sealed Local Profile (.s3nomi-profile.v3)'**
   String get vaultPostureSealedProfileTitle;
-
-  /// Subtitle explaining 64 MiB Argon2id encryption and anti-downgrade security epoch binding for .s3nomi-profile.v3.
-  ///
-  /// In en, this message translates to:
-  /// **'Encrypts credentials and Vault Key on disk under a 64 MiB Argon2id Local Unlock Passphrase and anti-downgrade security epoch.'**
-  String get vaultPostureSealedProfileSubtitle;
 
   /// Radio option title for Ephemeral Session Only (Amnesic) posture with zero persistent disk secrets.
   ///

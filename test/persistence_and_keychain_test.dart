@@ -429,6 +429,7 @@ void main() {
         // Open Settings, switch theme to Dark & toggle default upload durability mode, verify persisted
         await tester.tap(find.byKey(AppKeys.openSettingsButton));
         await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(find.byKey(AppKeys.themeModeDark));
         await tester.tap(find.byKey(AppKeys.themeModeDark));
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(find.byKey(AppKeys.settingsCategoryStorage));

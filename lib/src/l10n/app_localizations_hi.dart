@@ -1246,8 +1246,8 @@ class AppLocalizationsHi extends AppLocalizations {
   }
 
   @override
-  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
-    return '$bucket में रूट सामग्री ($folderCount फ़ोल्डर, $fileCount फ़ाइलें)';
+  String rootContentsHeader(int folderCount, int fileCount) {
+    return '$folderCount फ़ोल्डर, $fileCount फ़ाइलें';
   }
 
   @override
@@ -1496,14 +1496,6 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get credentialPersistenceSectionTitle => 'OS कीचेन और वॉल्ट लॉक';
-
-  @override
-  String get webKeychainUnavailableNotice =>
-      'गैर-संवेदनशील प्रोफ़ाइल और रूप-रंग सेटिंग्स स्थानीय रूप से सहेजी जाती हैं। गुप्त कुंजियाँ केवल मेमोरी में रहती हैं और कभी भी ब्राउज़र localStorage में नहीं लिखी जातीं।';
-
-  @override
-  String get desktopKeychainUnavailableNotice =>
-      'इस सत्र में OS कीचेन सेवा अनुपलब्ध है। सभी गुप्त कुंजियाँ केवल मेमोरी में रहेंगी।';
 
   @override
   String get lockVaultButton => 'वॉल्ट लॉक करें';
@@ -2544,10 +2536,6 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get vaultPostureSealedProfileTitle =>
       'सील की गई स्थानीय प्रोफ़ाइल (.s3nomi-profile.v3)';
-
-  @override
-  String get vaultPostureSealedProfileSubtitle =>
-      '64 MiB Argon2id स्थानीय अनलॉक पासफ़्रेज़ और एंटी-डाउनग्रेड सुरक्षा युग के अंतर्गत डिस्क पर क्रेडेंशियल और वॉल्ट कुंजी को एन्क्रिप्ट करता है।';
 
   @override
   String get vaultPostureEphemeralTitle => 'अस्थायी';

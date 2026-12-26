@@ -1625,7 +1625,7 @@ void main() {
 
   group('Standalone Explorer Row, Toolbar, and FAB Widgets', () {
     testWidgets(
-      'ExplorerFolderRow, ExplorerObjectRow, ExplorerHeaderToolbar, and ExplorerUploadFab meet >= 48x48dp at 1.0x and render with zero overflow at 2.0x in EN and ES across all 3 shells',
+      'ExplorerFolderRow, ExplorerObjectRow, ExplorerHeaderToolbar, and ExplorerUploadFab meet >= 48x48dp at 1.0x and render with zero overflow at 2.0x across all 6 locales and all 3 shells',
       (tester) async {
         tester.view.physicalSize = const Size(375, 812);
         tester.view.devicePixelRatio = 1.0;
@@ -1640,6 +1640,7 @@ void main() {
         final oScope = FocusNode();
         final oTile = FocusNode();
         final oOpts = FocusNode();
+        final newFolderNode = FocusNode();
         final fastNode = FocusNode();
         final refreshNode = FocusNode();
         final fabNode = FocusNode();
@@ -1651,6 +1652,7 @@ void main() {
             oScope,
             oTile,
             oOpts,
+            newFolderNode,
             fastNode,
             refreshNode,
             fabNode,
@@ -1668,7 +1670,14 @@ void main() {
           fileLength: BigInt.from(4096),
         );
 
-        for (final locale in const [Locale('en'), Locale('es')]) {
+        for (final locale in const [
+          Locale('en'),
+          Locale('es'),
+          Locale('ar'),
+          Locale('zh'),
+          Locale('ru'),
+          Locale('hi'),
+        ]) {
           for (final textScale in const [1.0, 2.0]) {
             for (final system in const [
               AppDesignSystem.material,
@@ -1677,6 +1686,7 @@ void main() {
             ]) {
               Offset? folderMenuAnchor;
               Offset? fileMenuAnchor;
+              var newFolderClicks = 0;
               bool? toggledFastMode;
               var refreshCount = 0;
               var fabClicks = 0;
@@ -1703,8 +1713,10 @@ void main() {
                             fileCount: 1,
                             availableWidth: 351,
                             fastMode: true,
+                            newFolderFocusNode: newFolderNode,
                             fastModeFocusNode: fastNode,
                             refreshButtonFocusNode: refreshNode,
+                            onNewFolder: () => newFolderClicks++,
                             onFastModeChanged: (v) => toggledFastMode = v,
                             onRefresh: () => refreshCount++,
                           ),
@@ -1760,6 +1772,7 @@ void main() {
               );
 
               for (final key in [
+                AppKeys.btnNewFolder,
                 AppKeys.btnToggleFastMode,
                 AppKeys.btnRefreshObjects,
                 AppKeys.btnRetryGatewaySync,
@@ -1800,6 +1813,11 @@ void main() {
               }
 
               if (locale.languageCode == 'en' && textScale == 2.0) {
+                await tester.ensureVisible(find.byKey(AppKeys.btnNewFolder));
+                await tester.tap(find.byKey(AppKeys.btnNewFolder));
+                await tester.pump();
+                expect(newFolderClicks, equals(1), reason: ctxTag);
+
                 await tester.ensureVisible(
                   find.byKey(AppKeys.btnToggleFastMode),
                 );
@@ -2813,6 +2831,304 @@ void main() {
               'A gateway sync below MAX_ACTIVE_BUCKET_OBJECTS must never '
               'raise the partial-catalog ingest-cap diagnostic',
         );
+      },
+    );
+  });
+
+  group('Explorer Header Toolbar Consolidation & Locked Drop Redirect', () {
+    testWidgets(
+      'ExplorerHeaderToolbar displays only folder and file counts at root, aligns New Folder, Fast Mode, and Refresh on one row on wide viewports, and hides New Folder when read-only',
+      (tester) async {
+        tester.view.physicalSize = const Size(1024, 768);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final newFolderNode = FocusNode();
+        final fastNode = FocusNode();
+        final refreshNode = FocusNode();
+        addTearDown(() {
+          newFolderNode.dispose();
+          fastNode.dispose();
+          refreshNode.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapWithL10nAndThemes(
+            system: AppDesignSystem.material,
+            locale: const Locale('en'),
+            textScale: 1.0,
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: ExplorerHeaderToolbar(
+                selectedBucket: 'alpha-vault',
+                currentPrefix: '',
+                totalFolderCount: 2,
+                fileCount: 5,
+                availableWidth: 960,
+                fastMode: false,
+                newFolderFocusNode: newFolderNode,
+                fastModeFocusNode: fastNode,
+                refreshButtonFocusNode: refreshNode,
+                onNewFolder: () {},
+                onFastModeChanged: (_) {},
+                onRefresh: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('2 folders, 5 files'), findsOneWidget);
+        expect(find.textContaining('Root Contents in'), findsNothing);
+        expect(find.textContaining('alpha-vault'), findsNothing);
+
+        final countCenter = tester.getCenter(find.text('2 folders, 5 files'));
+        final newFolderCenter = tester.getCenter(
+          find.byKey(AppKeys.btnNewFolder),
+        );
+        final fastCenter = tester.getCenter(
+          find.byKey(AppKeys.btnToggleFastMode),
+        );
+        final refreshCenter = tester.getCenter(
+          find.byKey(AppKeys.btnRefreshObjects),
+        );
+
+        expect((countCenter.dy - newFolderCenter.dy).abs(), lessThan(6.0));
+        expect((newFolderCenter.dy - fastCenter.dy).abs(), lessThan(6.0));
+        expect((fastCenter.dy - refreshCenter.dy).abs(), lessThan(6.0));
+        expect(newFolderCenter.dx, lessThan(fastCenter.dx));
+        expect(fastCenter.dx, lessThan(refreshCenter.dx));
+
+        await tester.pumpWidget(
+          _wrapWithL10nAndThemes(
+            system: AppDesignSystem.material,
+            locale: const Locale('en'),
+            textScale: 1.0,
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: ExplorerHeaderToolbar(
+                selectedBucket: 'alpha-vault',
+                currentPrefix: '',
+                totalFolderCount: 2,
+                fileCount: 5,
+                availableWidth: 960,
+                fastMode: false,
+                isReadOnly: true,
+                newFolderFocusNode: newFolderNode,
+                fastModeFocusNode: fastNode,
+                refreshButtonFocusNode: refreshNode,
+                onNewFolder: () {},
+                onFastModeChanged: (_) {},
+                onRefresh: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('2 folders, 5 files'), findsOneWidget);
+        expect(find.byKey(AppKeys.btnNewFolder), findsNothing);
+        expect(find.byKey(AppKeys.btnToggleFastMode), findsNothing);
+        expect(find.byKey(AppKeys.btnRefreshObjects), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'ExplorerHeaderToolbar renders root counts cleanly with zero overflow across all 6 locales and 3 shells at 375 dp and 2.0x text scale',
+      (tester) async {
+        tester.view.physicalSize = const Size(375, 812);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final newFolderNode = FocusNode();
+        final fastNode = FocusNode();
+        final refreshNode = FocusNode();
+        addTearDown(() {
+          newFolderNode.dispose();
+          fastNode.dispose();
+          refreshNode.dispose();
+        });
+
+        const expectedHeaders = <String, String>{
+          'en': '3 folders, 4 files',
+          'es': '3 carpetas, 4 archivos',
+          'ar': '3 مجلدات، 4 ملفات',
+          'zh': '3 个文件夹，4 个文件',
+          'ru': 'Папок: 3, файлов: 4',
+          'hi': '3 फ़ोल्डर, 4 फ़ाइलें',
+        };
+
+        for (final entry in expectedHeaders.entries) {
+          for (final system in const [
+            AppDesignSystem.material,
+            AppDesignSystem.cupertino,
+            AppDesignSystem.fluent,
+          ]) {
+            final tag = 'locale=${entry.key} system=$system';
+            await tester.pumpWidget(
+              _wrapWithL10nAndThemes(
+                system: system,
+                locale: Locale(entry.key),
+                textScale: 2.0,
+                SingleChildScrollView(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: ExplorerHeaderToolbar(
+                      selectedBucket: 'hidden-bucket-name',
+                      currentPrefix: '',
+                      totalFolderCount: 3,
+                      fileCount: 4,
+                      availableWidth: 351,
+                      fastMode: false,
+                      newFolderFocusNode: newFolderNode,
+                      fastModeFocusNode: fastNode,
+                      refreshButtonFocusNode: refreshNode,
+                      onNewFolder: () {},
+                      onFastModeChanged: (_) {},
+                      onRefresh: () {},
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull, reason: tag);
+            expect(find.text(entry.value), findsOneWidget, reason: tag);
+            expect(
+              find.textContaining('hidden-bucket-name'),
+              findsNothing,
+              reason: tag,
+            );
+            for (final key in [
+              AppKeys.btnNewFolder,
+              AppKeys.btnToggleFastMode,
+              AppKeys.btnRefreshObjects,
+            ]) {
+              final size = tester.getSize(find.byKey(key));
+              expect(size.width, greaterThanOrEqualTo(48.0), reason: tag);
+              expect(size.height, greaterThanOrEqualTo(48.0), reason: tag);
+            }
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'StorageExplorerView omits ExplorerBreadcrumbBar at root and displays rootCrumbLabel inside a subfolder',
+      (tester) async {
+        final cfg = mockServer.config(bucket: 'hdr-nav-bucket');
+        final session = S3NomiSession(config: cfg);
+        addTearDown(session.dispose);
+        await tester.runAsync(() => session.createFolder(folderPath: 'docs/'));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                selectedBucket: 'hdr-nav-bucket',
+                onInspectDurability: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byType(ExplorerBreadcrumbBar), findsNothing);
+        expect(find.byKey(AppKeys.crumbRoot), findsNothing);
+        expect(find.text('1 folders, 0 files'), findsOneWidget);
+        expect(find.textContaining('Root Contents in'), findsNothing);
+        expect(find.byKey(AppKeys.btnNewFolder), findsOneWidget);
+
+        await tester.tap(find.byKey(AppKeys.folderTile(0)));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byType(ExplorerBreadcrumbBar), findsOneWidget);
+        expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.crumbRoot),
+            matching: find.text('root'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(AppKeys.crumbRoot),
+            matching: find.text('hdr-nav-bucket'),
+          ),
+          findsNothing,
+        );
+        expect(find.byKey(AppKeys.breadcrumbSegment('docs')), findsOneWidget);
+
+        await tester.tap(find.byKey(AppKeys.btnNavigateUp));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byType(ExplorerBreadcrumbBar), findsNothing);
+        expect(find.byKey(AppKeys.crumbRoot), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'StorageExplorerView redirects locked drop attempts via onRequireUnlock without starting an upload',
+      (tester) async {
+        final session = S3NomiSession(
+          config: const ConnectionConfig(
+            endpoint: '',
+            tenant: 'locked-drop-tenant',
+            bucket: 'locked-drop-bucket',
+            accessKey: '',
+            secretKey: '',
+            passphrase: '',
+          ),
+        );
+        addTearDown(session.dispose);
+        expect(session.hasVaultKey(), isFalse);
+
+        var unlockRequests = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                selectedBucket: 'locked-drop-bucket',
+                onInspectDurability: (_) {},
+                onRequireUnlock: () => unlockRequests++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
+        dropTarget.onDragDone!(
+          DropDoneDetails(
+            files: [
+              _InMemoryDropItem(
+                '/tmp/locked.txt',
+                'locked.txt',
+                Uint8List.fromList(utf8.encode('hello')),
+              ),
+            ],
+            localPosition: Offset.zero,
+            globalPosition: Offset.zero,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(unlockRequests, equals(1));
+        expect(find.byKey(AppKeys.sheetUploadPicker), findsNothing);
+        expect(find.byKey(AppKeys.progressSyncUpload), findsNothing);
       },
     );
   });

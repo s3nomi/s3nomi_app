@@ -3437,6 +3437,215 @@ void main() {
       expect(controller.canSaveSealedProfileListenable.value, isTrue);
       expect(controller.sealedProfileWipeSucceeded, isTrue);
     });
+
+    testWidgets(
+      'KeychainPersistenceCard unlock panel omits OS keychain disclaimer and sealed profile subtitle',
+      (tester) async {
+        final session = S3NomiSession(
+          config: const ConnectionConfig(
+            endpoint: '',
+            tenant: 'unlock-card-tenant',
+            bucket: 'unlock-card-bucket',
+            accessKey: '',
+            secretKey: '',
+            passphrase: '',
+          ),
+        );
+        addTearDown(session.dispose);
+        final passFlag = ValueNotifier<bool>(false);
+        final credFlag = ValueNotifier<bool>(false);
+        final saveFlag = ValueNotifier<bool>(false);
+        addTearDown(() {
+          passFlag.dispose();
+          credFlag.dispose();
+          saveFlag.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: KeychainPersistenceCard(
+                  session: session,
+                  unlockPosture: VaultUnlockPosture.sealedLocalProfile,
+                  isActiveSession: false,
+                  isManifestRecoveryActive: false,
+                  allowLowEntropyTabletPin: false,
+                  lowEntropyPinWarningActive: false,
+                  webSealedProfileConsent: false,
+                  hasSavedSealedProfile: true,
+                  isBusy: false,
+                  hasPassphraseTextListenable: passFlag,
+                  hasCredentialTextListenable: credFlag,
+                  canSaveSealedProfileListenable: saveFlag,
+                  onUnlockPostureChanged: (_) {},
+                  onAllowLowEntropyTabletPinChanged: (_) {},
+                  onWebSealedProfileConsentChanged: (_) {},
+                  onUnlockSealedProfile: (_) async {},
+                  onSealAndSaveLocalProfile: (_) async => false,
+                  onWipeSealedLocalProfile: () async {},
+                  onLockVault: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          find.byKey(AppKeys.panelUnlockSavedLocalProfile),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.inputLocalUnlockPassphrase), findsOneWidget);
+        expect(find.byKey(AppKeys.noticeKeychainUnavailable), findsNothing);
+        expect(
+          find.textContaining('64 MiB Argon2id Local Unlock Passphrase'),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'tapping upload FAB in Material, Cupertino, and Fluent shells while locked redirects to ConnectionView and focuses Sealed Local Profile passphrase input',
+      (tester) async {
+        final prevInstance = AppPersistenceService.instance;
+        final tmpDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('s3nomi_locked_fab_redirect_'),
+        );
+        addTearDown(() async {
+          AppPersistenceService.debugSetInstance(prevInstance);
+          ConnectionAuthController.debugCustomSealedProfilePathOverride = null;
+          if (tmpDir != null && tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+        final profilePath = '${tmpDir!.path}/locked.s3nomi-profile.v3';
+        ConnectionAuthController.debugCustomSealedProfilePathOverride =
+            profilePath;
+
+        final prefs = InMemoryPreferencesBackend();
+        final service = AppPersistenceService(
+          prefs: prefs,
+          forceWebMode: false,
+        );
+        AppPersistenceService.debugSetInstance(service);
+
+        final seedSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'redirect-tenant',
+            bucket: 'redirect-bucket',
+            accessKey: 'AKIA_REDIRECT',
+            secretKey: 'SECRET_REDIRECT',
+            passphrase: 'Redirect-Master-Passphrase!2026',
+          ),
+        );
+        addTearDown(seedSession.dispose);
+        await tester.runAsync(() async {
+          await seedSession.warmVaultKey();
+          await seedSession.saveSealedProfileToDisk(
+            localPassphrase: 'Redirect-Local-Unlock!2026',
+            allowLowEntropyTabletPin: false,
+            minSecurityEpoch: 1,
+            customPath: profilePath,
+          );
+        });
+        expect(File(profilePath).existsSync(), isTrue);
+
+        final lockedSession = S3NomiSession(
+          config: const ConnectionConfig(
+            endpoint: '',
+            tenant: 'redirect-tenant',
+            bucket: 'redirect-bucket',
+            accessKey: '',
+            secretKey: '',
+            passphrase: '',
+          ),
+        );
+        addTearDown(lockedSession.dispose);
+        expect(lockedSession.hasVaultKey(), isFalse);
+
+        final cases = <(String, Widget)>[
+          (
+            'material',
+            MaterialShell(
+              key: const ValueKey('shell_locked_fab_mat'),
+              session: lockedSession,
+              onThemeChanged: () {},
+              locale: const Locale('en'),
+            ),
+          ),
+          (
+            'cupertino',
+            CupertinoShell(
+              key: const ValueKey('shell_locked_fab_cup'),
+              session: lockedSession,
+              onThemeChanged: () {},
+              locale: const Locale('en'),
+            ),
+          ),
+          (
+            'fluent',
+            FluentShell(
+              key: const ValueKey('shell_locked_fab_flu'),
+              session: lockedSession,
+              onThemeChanged: () {},
+              locale: const Locale('en'),
+            ),
+          ),
+        ];
+
+        for (final (shellName, shellWidget) in cases) {
+          await tester.pumpWidget(shellWidget);
+          await tester.pumpAndSettleAsync();
+
+          await tester.tap(find.byKey(AppKeys.navExplorer));
+          await tester.pumpAndSettleAsync();
+
+          expect(
+            find.byKey(AppKeys.fabUpload),
+            findsOneWidget,
+            reason: shellName,
+          );
+          await tester.tap(find.byKey(AppKeys.fabUpload));
+          await tester.pumpAndSettleAsync();
+
+          expect(
+            find.byKey(AppKeys.sheetUploadPicker),
+            findsNothing,
+            reason: shellName,
+          );
+          expect(
+            find.byKey(AppKeys.panelUnlockSavedLocalProfile),
+            findsOneWidget,
+            reason: shellName,
+          );
+          expect(
+            find.byKey(AppKeys.noticeKeychainUnavailable),
+            findsNothing,
+            reason: shellName,
+          );
+          expect(
+            find.textContaining('64 MiB Argon2id Local Unlock Passphrase'),
+            findsNothing,
+            reason: shellName,
+          );
+
+          final inputFinder = find.byKey(AppKeys.inputLocalUnlockPassphrase);
+          expect(inputFinder, findsOneWidget, reason: shellName);
+          final inputWidget = tester.widget(inputFinder);
+          final bool hasFocus = switch (inputWidget) {
+            TextField f => f.focusNode?.hasFocus ?? false,
+            cupertino.CupertinoTextField f => f.focusNode?.hasFocus ?? false,
+            fluent.TextBox f => f.focusNode?.hasFocus ?? false,
+            _ => false,
+          };
+          expect(hasFocus, isTrue, reason: shellName);
+        }
+      },
+    );
   });
 }
 

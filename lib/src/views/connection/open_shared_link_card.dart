@@ -14,6 +14,7 @@ import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/background_transfer_keepalive.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show s3SanitizeBridgeFilename;
@@ -535,7 +536,12 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
         _openedSummary = summary;
         _isFetching = false;
       });
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'open_shared_link',
+        stackTrace: st,
+      );
       if (!mounted) return;
       setState(() {
         _isFetching = false;
@@ -620,7 +626,12 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
         prePickedAndroidDoc = await AndroidSafBridge.createDocument(
           fileName: prePickedSafeLeaf,
         );
-      } catch (e) {
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'open_shared_link',
+          stackTrace: st,
+        );
         if (!mounted) return;
         setState(() {
           _isDownloading = false;
@@ -735,7 +746,12 @@ class _OpenSharedLinkDialogState extends State<_OpenSharedLinkDialog> {
         _successText = msg;
       });
       AppAccessibility.announce(context, msg);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'open_shared_link',
+        stackTrace: st,
+      );
       if (!mounted) return;
       setState(() {
         _isDownloading = false;

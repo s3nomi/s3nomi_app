@@ -748,8 +748,8 @@ class ExplorerObjectRow extends StatelessWidget {
   }
 }
 
-/// Standalone header toolbar rendering bucket/prefix counts, Fast/Sync Mode
-/// toggle, and Refresh button across responsive breakpoints and shells.
+/// Standalone header toolbar rendering folder/file counts, New Folder button,
+/// Fast/Sync Mode toggle, and Refresh button across responsive breakpoints and shells.
 class ExplorerHeaderToolbar extends StatelessWidget {
   final String selectedBucket;
   final String currentPrefix;
@@ -759,8 +759,10 @@ class ExplorerHeaderToolbar extends StatelessWidget {
   final bool fastMode;
   final bool isReadOnly;
   final AdaptiveShellStyle? adaptiveStyle;
+  final FocusNode? newFolderFocusNode;
   final FocusNode fastModeFocusNode;
   final FocusNode refreshButtonFocusNode;
+  final VoidCallback? onNewFolder;
   final ValueChanged<bool> onFastModeChanged;
   final VoidCallback onRefresh;
 
@@ -774,11 +776,115 @@ class ExplorerHeaderToolbar extends StatelessWidget {
     required this.fastMode,
     this.isReadOnly = false,
     this.adaptiveStyle,
+    this.newFolderFocusNode,
     required this.fastModeFocusNode,
     required this.refreshButtonFocusNode,
+    this.onNewFolder,
     required this.onFastModeChanged,
     required this.onRefresh,
   });
+
+  Widget _buildNewFolderButton(BuildContext context, AdaptiveShellStyle style) {
+    final l10n = context.l10n;
+    final Widget button;
+    if (style.isCupertino) {
+      final isDark = style.isDark;
+      button = Tooltip(
+        message: l10n.createNewFolderSemantic,
+        child: cupertino.CupertinoButton(
+          key: AppKeys.btnNewFolder,
+          focusNode: newFolderFocusNode,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          minimumSize: const Size(48, 48),
+          color: isDark ? const Color(0xFF2C2C2E) : const Color(0xFFD1D1D6),
+          borderRadius: BorderRadius.circular(8),
+          onPressed: onNewFolder,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                cupertino.CupertinoIcons.folder_badge_plus,
+                size: 16,
+                color: isDark ? Colors.white : Colors.black87,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  l10n.newFolderButton,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else if (style.isFluent) {
+      button = ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        child: Tooltip(
+          message: l10n.createNewFolderSemantic,
+          child: fluent.Button(
+            key: AppKeys.btnNewFolder,
+            focusNode: newFolderFocusNode,
+            onPressed: onNewFolder,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(fluent.FluentIcons.new_folder, size: 14),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    l10n.newFolderButton,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: AdaptiveShellStyle.fluentFontFamily,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else {
+      button = Tooltip(
+        message: l10n.createNewFolderSemantic,
+        child: OutlinedButton.icon(
+          key: AppKeys.btnNewFolder,
+          focusNode: newFolderFocusNode,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          ),
+          onPressed: onNewFolder,
+          icon: const Icon(Icons.create_new_folder_outlined, size: 16),
+          label: Text(
+            l10n.newFolderButton,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      );
+    }
+
+    return Semantics(
+      button: true,
+      attributedLabel: AppAccessibility.attributed(
+        context,
+        l10n.createNewFolderSemantic,
+      ),
+      child: Focus(skipTraversal: true, child: button),
+    );
+  }
 
   Widget _buildFastModeToggle(BuildContext context, AdaptiveShellStyle style) {
     final l10n = context.l10n;
@@ -970,7 +1076,7 @@ class ExplorerHeaderToolbar extends StatelessWidget {
     final l10n = context.l10n;
     final style = adaptiveStyle ?? context.adaptiveStyle;
     final headerText = currentPrefix.isEmpty
-        ? l10n.rootContentsHeader(selectedBucket, totalFolderCount, fileCount)
+        ? l10n.rootContentsHeader(totalFolderCount, fileCount)
         : l10n.prefixContentsHeader(
             selectedBucket,
             currentPrefix,
@@ -984,19 +1090,46 @@ class ExplorerHeaderToolbar extends StatelessWidget {
     if (isReadOnly) {
       return Semantics(header: true, child: titleWidget);
     }
-    final controlsRow = Row(
-      mainAxisSize: MainAxisSize.min,
+    final textScale = MediaQuery.textScalerOf(context).scale(14.0) / 14.0;
+    final useWideRow = availableWidth >= 560 && textScale <= 1.35;
+    final controlsWrap = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      alignment: useWideRow ? WrapAlignment.end : WrapAlignment.start,
       children: [
-        Flexible(child: _buildFastModeToggle(context, style)),
-        const SizedBox(width: 8),
-        _buildRefreshButton(context, style),
+        if (onNewFolder != null)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: availableWidth),
+            child: _buildNewFolderButton(context, style),
+          ),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: availableWidth),
+          child: _buildFastModeToggle(context, style),
+        ),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: availableWidth),
+          child: _buildRefreshButton(context, style),
+        ),
       ],
     );
 
     return Semantics(
       header: true,
-      child: availableWidth < 520
-          ? Wrap(
+      child: useWideRow
+          ? Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: titleWidget),
+                const SizedBox(width: 12),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: availableWidth * 0.72),
+                  child: controlsWrap,
+                ),
+              ],
+            )
+          : Wrap(
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               spacing: 8,
@@ -1005,17 +1138,7 @@ class ExplorerHeaderToolbar extends StatelessWidget {
                 titleWidget,
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: availableWidth),
-                  child: controlsRow,
-                ),
-              ],
-            )
-          : Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(child: titleWidget),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: availableWidth * 0.65),
-                  child: controlsRow,
+                  child: controlsWrap,
                 ),
               ],
             ),

@@ -28,6 +28,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   String selectedBucket = '';
   int connectionRevision = 0;
   int explorerRevision = 0;
+  int focusSealedProfileUnlockRevision = 0;
   bool isShellSessionAuthenticated = false;
   ObjectMetadata? inspectingItem;
   bool _isDeletingBucket = false;
@@ -252,6 +253,19 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     );
   }
 
+  void handleRequireUnlockFromExplorer() {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+    setState(() {
+      inspectingItem = null;
+      selectedBucket = shellSession.isDisposed
+          ? ''
+          : shellSession.currentBucket();
+      focusSealedProfileUnlockRevision++;
+      currentIndex = 0;
+    });
+  }
+
   Widget buildShellIndexedStack() {
     final stack = IndexedStack(
       index: inspectingItem != null ? 2 : currentIndex,
@@ -259,6 +273,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
         ConnectionView(
           session: shellSession,
           securityRevision: connectionRevision,
+          focusSealedProfileUnlockRevision: focusSealedProfileUnlockRevision,
           isShellSessionAuthenticated: isShellSessionAuthenticated,
           onVaultLocked: handleShellVaultLocked,
           onOfflineRecoveryMounted: handleOfflineOobRecoveryMounted,
@@ -282,6 +297,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           isActive: inspectingItem == null && currentIndex == 1,
           selectedBucket: selectedBucket.isNotEmpty ? selectedBucket : null,
           onExitOfflineRecovery: handleExitOfflineOobRecovery,
+          onRequireUnlock: handleRequireUnlockFromExplorer,
           onBucketsUpdated: () {
             if (mounted) {
               setState(() {

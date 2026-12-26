@@ -12,6 +12,7 @@ import '../../utils/android_saf_bridge.dart';
 import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
 import '../../utils/background_transfer_keepalive.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 
@@ -673,11 +674,16 @@ class PayloadStudioController extends ChangeNotifier {
         displayPathOrName: displayPathOrName,
         notifyNow: false,
       );
-    } catch (e) {
+    } catch (e, st) {
       if (payload != null && !payload.isDisposed) {
         payload.dispose();
         payload = null;
       }
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'payload_studio',
+        stackTrace: st,
+      );
       return PayloadStudioLoadFailed(error: e);
     } finally {
       if (payload != null && !payload.isDisposed) {
@@ -703,6 +709,13 @@ class PayloadStudioController extends ChangeNotifier {
     S3NomiPayload? payload;
     try {
       if (!localFileExistsSync(filePath)) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          const S3nomiError(
+            code: S3nomiErrorCode.notFound,
+            message: 'Selected local file could not be found',
+          ),
+          source: 'payload_studio',
+        );
         return PayloadStudioFileNotFound(filePath: filePath);
       }
       final parts = filePath
@@ -736,10 +749,15 @@ class PayloadStudioController extends ChangeNotifier {
         fileName: fileName,
         displayPathOrName: filePath,
       );
-    } catch (e) {
+    } catch (e, st) {
       if (payload != null && !payload.isDisposed) {
         payload.dispose();
       }
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'payload_studio',
+        stackTrace: st,
+      );
       return PayloadStudioLoadFailed(error: e);
     }
   }
@@ -808,10 +826,15 @@ class PayloadStudioController extends ChangeNotifier {
       _sliceInfo = null;
       notifyListeners();
       return PayloadStudioEncrypted(entropy: nextEntropy, blake3Hash: hash);
-    } catch (e) {
+    } catch (e, st) {
       if (_isDisposed || _sessionEpoch != opEpoch) {
         return const PayloadStudioCryptoAborted();
       }
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'payload_studio',
+        stackTrace: st,
+      );
       return PayloadStudioCryptoFailed(error: e);
     }
   }
@@ -883,13 +906,18 @@ class PayloadStudioController extends ChangeNotifier {
       _isPreparingCrypto = false;
       notifyListeners();
       return PayloadStudioEncrypted(entropy: nextEntropy, blake3Hash: hash);
-    } catch (e) {
+    } catch (e, st) {
       if (candidate != null && !candidate.isDisposed) {
         candidate.dispose();
       }
       if (_isDisposed || _sessionEpoch != opEpoch) {
         return const PayloadStudioCryptoAborted();
       }
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'payload_studio',
+        stackTrace: st,
+      );
       return PayloadStudioCryptoFailed(error: e);
     } finally {
       final wasPreparing = _isPreparingCrypto;
@@ -922,10 +950,15 @@ class PayloadStudioController extends ChangeNotifier {
       _sliceInfo = info;
       notifyListeners();
       return PayloadStudioSliced(infoText: info, hashPrefix: hashPrefix);
-    } catch (e) {
+    } catch (e, st) {
       if (chunk != null && !chunk.isDisposed) {
         chunk.dispose();
       }
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'payload_studio',
+        stackTrace: st,
+      );
       return PayloadStudioSliceFailed(error: e);
     }
   }
@@ -944,7 +977,12 @@ class PayloadStudioController extends ChangeNotifier {
     final String key;
     try {
       key = s3ValidateUploadFileKey(rawKey);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'payload_studio',
+        stackTrace: st,
+      );
       return PayloadStudioSubmitInvalidKey(error: e);
     }
 
@@ -1092,13 +1130,18 @@ class PayloadStudioController extends ChangeNotifier {
         return const PayloadStudioSubmitAborted();
       }
       return PayloadStudioSubmitUploaded(item: item);
-    } catch (e) {
+    } catch (e, st) {
       if (_uploadCancelIssued ||
           _isDisposed ||
           _sessionEpoch != opEpoch ||
           !identical(targetSession, _activeSession)) {
         return const PayloadStudioSubmitAborted();
       }
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'payload_studio',
+        stackTrace: st,
+      );
       return PayloadStudioSubmitUploadFailed(error: e);
     } finally {
       if (scopedUpload != null &&

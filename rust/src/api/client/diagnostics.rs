@@ -35,30 +35,6 @@ fn normalize_scope_key(scope: Option<&str>) -> &str {
 
 const DIAGNOSTIC_OOM_FALLBACK: &str = "[redacted:oom]";
 
-#[inline]
-fn is_already_redacted_marker(tail: &str) -> bool {
-    const MARKER: &str = "[REDACTED]";
-    if let Some(after) = tail.strip_prefix(MARKER) {
-        return after.is_empty()
-            || matches!(
-                after.as_bytes()[0],
-                b' ' | b'\t'
-                    | b'\r'
-                    | b'\n'
-                    | b'"'
-                    | b'\''
-                    | b','
-                    | b';'
-                    | b')'
-                    | b'}'
-                    | b']'
-                    | b'>'
-                    | b'&'
-            );
-    }
-    false
-}
-
 fn try_reserve_capacity(buf: &mut String, additional: usize) -> Result<(), ()> {
     buf.try_reserve(additional).map_err(|_| ())
 }
@@ -185,7 +161,140 @@ fn is_sensitive_field_name(raw_ident: &str) -> bool {
             | "appx25519sk"
             | "receivedguardianshareb64"
             | "receivedguardianmanifestb64"
+            | "proxyauthorization"
     )
+}
+
+fn looks_like_plain_host_port(prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    if prefix.starts_with('[') {
+        let Some(close) = prefix.find(']') else {
+            return false;
+        };
+        let ipv6 = &prefix[1..close];
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return false;
+        }
+        let after = &prefix[close + 1..];
+        return after.is_empty()
+            || (after.starts_with(':')
+                && after.len() > 1
+                && after[1..].bytes().all(|b| b.is_ascii_digit()));
+    }
+    let host = if let Some(colon) = prefix.find(':') {
+        let port = &prefix[colon + 1..];
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        &prefix[..colon]
+    } else {
+        prefix
+    };
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && (host.contains('.') || host.eq_ignore_ascii_case("localhost"))
+}
+
+fn is_email_like_kv_key(raw_ident: &str) -> bool {
+    let mut norm = [0u8; 24];
+    let mut len = 0usize;
+    for b in raw_ident.bytes() {
+        if b == b'_' || b == b'-' || b == b'.' {
+            continue;
+        }
+        if len >= norm.len() {
+            return false;
+        }
+        norm[len] = b.to_ascii_lowercase();
+        len += 1;
+    }
+    let Ok(s) = std::str::from_utf8(&norm[..len]) else {
+        return false;
+    };
+    matches!(
+        s,
+        "email"
+            | "mail"
+            | "mailto"
+            | "useremail"
+            | "owneremail"
+            | "contact"
+            | "from"
+            | "to"
+            | "sender"
+            | "recipient"
+    )
+}
+
+fn starts_with_email_kv_assignment(raw_tail: &str) -> bool {
+    let tail = raw_tail.trim_start_matches([' ', '\t']);
+    let bytes = tail.as_bytes();
+    if bytes.is_empty() || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    let mut k = 1usize;
+    while k < bytes.len()
+        && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'-' | b'.'))
+    {
+        k += 1;
+    }
+    k < bytes.len()
+        && bytes[k] == b'='
+        && k + 1 < bytes.len()
+        && bytes[k + 1] != b'='
+        && is_email_like_kv_key(&tail[..k])
+}
+
+fn is_preceded_by_kv_equals(before_scheme_sep: &str) -> bool {
+    let bytes = before_scheme_sep.as_bytes();
+    let mut k = bytes.len();
+    while k > 0
+        && (bytes[k - 1].is_ascii_alphanumeric() || matches!(bytes[k - 1], b'+' | b'-' | b'.'))
+    {
+        k -= 1;
+    }
+    k < bytes.len() && k > 0 && bytes[k - 1] == b'='
+}
+
+fn find_kv_boundary_before_at(
+    candidate: &str,
+    domain_after_at: &str,
+    trailing_after_raw_authority: &str,
+    preceded_by_kv_eq: bool,
+) -> Option<usize> {
+    if domain_after_at.is_empty()
+        || domain_after_at.contains(':')
+        || trailing_after_raw_authority.starts_with(['/', '?', '#'])
+    {
+        return None;
+    }
+    for (idx, ch) in candidate.char_indices() {
+        if ch != ',' && ch != ';' && ch != '&' {
+            continue;
+        }
+        if !starts_with_email_kv_assignment(&candidate[idx + 1..]) {
+            continue;
+        }
+        let prefix = &candidate[..idx];
+        if let Some(prev_at) = prefix.rfind('@') {
+            if !prefix[..prev_at].is_empty() && looks_like_plain_host_port(&prefix[prev_at + 1..]) {
+                return Some(idx);
+            }
+        } else if preceded_by_kv_eq && !prefix.contains(':') && looks_like_plain_host_port(prefix) {
+            // Note: `host:port` prefixes without an existing `@` intentionally fail closed
+            // (not splitting) because `url=https://user:1234,email=SECRET@host` is ambiguous.
+            return Some(idx);
+        }
+    }
+    None
 }
 
 /// Redacts URL userinfo credentials (`http(s)://user:pass@host` -> `http(s)://[REDACTED]@host`).
@@ -195,13 +304,31 @@ fn redact_url_userinfo(input: &str) -> Result<String, ()> {
     let mut rest = input;
 
     while let Some(scheme_pos) = rest.find("://") {
+        let preceded_by_kv_eq = is_preceded_by_kv_equals(&rest[..scheme_pos]);
         let after_scheme_idx = scheme_pos + 3;
         try_push_str(&mut out, &rest[..after_scheme_idx])?;
         let after_scheme = &rest[after_scheme_idx..];
 
-        let authority_end = after_scheme
-            .find(['/', '?', '#', ' ', '\t', '\r', '\n', '"', '\'', ')', ']'])
+        let raw_authority_end = after_scheme
+            .find([
+                '/', '?', '#', ' ', '\t', '\r', '\n', '"', '\'', ')', ']', '}', '>',
+            ])
             .unwrap_or(after_scheme.len());
+        let raw_authority = &after_scheme[..raw_authority_end];
+        let trailing = &after_scheme[raw_authority_end..];
+        let authority_end = if let Some(at_pos) = raw_authority.rfind('@') {
+            find_kv_boundary_before_at(
+                &raw_authority[..at_pos],
+                &raw_authority[at_pos + 1..],
+                trailing,
+                preceded_by_kv_eq,
+            )
+            .unwrap_or(raw_authority_end)
+        } else {
+            raw_authority
+                .find([',', ';', '&'])
+                .unwrap_or(raw_authority_end)
+        };
         let authority = &after_scheme[..authority_end];
 
         if let Some(at_pos) = authority.rfind('@') {
@@ -217,6 +344,395 @@ fn redact_url_userinfo(input: &str) -> Result<String, ()> {
     }
     try_push_str(&mut out, rest)?;
     Ok(out)
+}
+
+fn scan_quoted_secret_end(input: &str, open_quote_idx: usize) -> usize {
+    let bytes = input.as_bytes();
+    let quote = bytes[open_quote_idx];
+    let mut end = open_quote_idx + 1;
+    while end < bytes.len() {
+        if bytes[end] == b'\\' && end + 1 < bytes.len() {
+            let next_len = input[end + 1..].chars().next().map_or(0, char::len_utf8);
+            if bytes[end + 1] != b'\n' && bytes[end + 1] != b'\r' {
+                end += 1 + next_len;
+                continue;
+            }
+        }
+        if bytes[end] == b'\n' || bytes[end] == b'\r' {
+            break;
+        }
+        if bytes[end] == quote {
+            if quote == b'\'' && end + 1 < bytes.len() {
+                if bytes[end + 1] == b'\'' {
+                    end += 2;
+                    continue;
+                }
+                if bytes[end + 1].is_ascii_alphanumeric() || bytes[end + 1] == b'_' {
+                    end += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
+fn is_outer_log_wrapper_kv_key(raw_ident: &str) -> bool {
+    let mut norm = [0u8; 24];
+    let mut len = 0usize;
+    for b in raw_ident.bytes() {
+        if b == b'_' || b == b'-' {
+            continue;
+        }
+        if len >= norm.len() {
+            return false;
+        }
+        norm[len] = b.to_ascii_lowercase();
+        len += 1;
+    }
+    let Ok(s) = std::str::from_utf8(&norm[..len]) else {
+        return false;
+    };
+    matches!(
+        s,
+        "next"
+            | "ok"
+            | "status"
+            | "statuscode"
+            | "httpstatus"
+            | "code"
+            | "err"
+            | "error"
+            | "msg"
+            | "message"
+            | "reason"
+            | "retry"
+            | "attempt"
+            | "elapsed"
+            | "duration"
+            | "bucket"
+            | "endpoint"
+            | "url"
+            | "host"
+            | "path"
+            | "file"
+            | "method"
+            | "line"
+            | "source"
+    )
+}
+
+/// Parses `<ident>=` at the start of `s` (after optional horizontal spaces), returning
+/// `(ident_slice, eq_offset_in_input)` when `<ident>` is not an outer log-wrapper key.
+fn parse_auth_param_assignment(input: &str, from: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut s = from;
+    while s < bytes.len() && (bytes[s] == b' ' || bytes[s] == b'\t') {
+        s += 1;
+    }
+    if s >= bytes.len() || !(bytes[s].is_ascii_alphabetic() || bytes[s] == b'_') {
+        return None;
+    }
+    let mut k = s + 1;
+    while k < bytes.len() && is_key_ident_char(bytes[k]) {
+        k += 1;
+    }
+    if k >= bytes.len() || bytes[k] != b'=' || is_outer_log_wrapper_kv_key(&input[s..k]) {
+        return None;
+    }
+    Some(k)
+}
+
+fn scan_unquoted_auth_atom_end(input: &str, start: usize, allow_semicolon_in_atom: bool) -> usize {
+    let bytes = input.as_bytes();
+    let mut end = start;
+    while end < bytes.len() {
+        let b = bytes[end];
+        if b == b'[' {
+            let mut probe = end + 1;
+            let mut depth = 1usize;
+            while probe < bytes.len() && depth > 0 {
+                let pb = bytes[probe];
+                if pb == b'\r' || pb == b'\n' {
+                    break;
+                }
+                if pb == b'[' {
+                    depth += 1;
+                } else if pb == b']' {
+                    depth -= 1;
+                }
+                probe += 1;
+            }
+            if depth == 0 {
+                end = probe;
+                continue;
+            }
+            return scan_unclosed_bracket_tail_end(bytes, end + 1);
+        }
+        if matches!(
+            b,
+            b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b')' | b']' | b'{'
+        ) {
+            break;
+        }
+        if b == b';' {
+            if !allow_semicolon_in_atom
+                || end + 1 >= bytes.len()
+                || matches!(bytes[end + 1], b' ' | b'\t' | b'\r' | b'\n')
+                || parse_auth_param_assignment(input, end + 1).is_some()
+            {
+                break;
+            }
+            end += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            if end + 1 < bytes.len() {
+                if bytes[end + 1] == b {
+                    end += 2;
+                    continue;
+                }
+                if !matches!(
+                    bytes[end + 1],
+                    b' ' | b'\t' | b'\r' | b'\n' | b',' | b';' | b'}' | b')' | b']' | b'{'
+                ) {
+                    end += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
+fn scan_auth_param_value_end(input: &str, after_eq: usize) -> usize {
+    let bytes = input.as_bytes();
+    let mut p = after_eq;
+    while p < bytes.len() && (bytes[p] == b' ' || bytes[p] == b'\t') {
+        p += 1;
+    }
+    if p < bytes.len() && (bytes[p] == b'"' || bytes[p] == b'\'') {
+        let q = bytes[p];
+        let q_end = scan_quoted_secret_end(input, p);
+        if q_end < bytes.len() && bytes[q_end] == q {
+            q_end + 1
+        } else {
+            q_end
+        }
+    } else {
+        scan_unquoted_auth_atom_end(input, p, true)
+    }
+}
+
+fn scan_unquoted_auth_header_end(input: &str, cursor: usize) -> usize {
+    let bytes = input.as_bytes();
+    let mut allow_space_param_continuation = false;
+    // Case 0: starts directly with `<param>=<val>` (no scheme word).
+    let mut end = if let Some(eq_idx) = parse_auth_param_assignment(input, cursor) {
+        allow_space_param_continuation = true;
+        scan_auth_param_value_end(input, eq_idx + 1)
+    } else {
+        let first_end = scan_unquoted_auth_atom_end(input, cursor, true);
+        if first_end == cursor {
+            return cursor;
+        }
+        let mut ws = first_end;
+        while ws < bytes.len() && (bytes[ws] == b' ' || bytes[ws] == b'\t') {
+            ws += 1;
+        }
+        if ws == first_end || ws >= bytes.len() {
+            first_end
+        } else if let Some(eq_idx) = parse_auth_param_assignment(input, ws) {
+            // Shape B parameterized scheme (`<scheme> <param>=<val>`).
+            allow_space_param_continuation = true;
+            scan_auth_param_value_end(input, eq_idx + 1)
+        } else {
+            // If followed by an outer log-wrapper key (`next=1`, `derivedKeyHex=...`),
+            // `first_end` was already a complete schemeless token.
+            let mut k = ws;
+            if bytes[k].is_ascii_alphabetic() || bytes[k] == b'_' {
+                k += 1;
+                while k < bytes.len() && is_key_ident_char(bytes[k]) {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b'=' {
+                    return first_end;
+                }
+            }
+            // Shape A (`<scheme> <single_token_or_quoted_token>`, e.g. `Bearer`, `Basic`),
+            // falling through to allow `, <param>=<val>` / `; <param>=<val>` continuations.
+            if bytes[ws] == b'"' || bytes[ws] == b'\'' {
+                let q = bytes[ws];
+                let q_end = scan_quoted_secret_end(input, ws);
+                if q_end < bytes.len() && bytes[q_end] == q {
+                    q_end + 1
+                } else {
+                    q_end
+                }
+            } else {
+                let cred_end = scan_unquoted_auth_atom_end(input, ws, true);
+                if cred_end > ws {
+                    cred_end
+                } else {
+                    first_end
+                }
+            }
+        }
+    };
+
+    // Continuation loop: consume subsequent `, <param>=<val>`, `; <param>=<val>`,
+    // or (for parameterized schemes) `<space><param>=<val>` auth parameters.
+    loop {
+        let mut ws = end;
+        while ws < bytes.len() && (bytes[ws] == b' ' || bytes[ws] == b'\t') {
+            ws += 1;
+        }
+        if ws < bytes.len() && (bytes[ws] == b',' || bytes[ws] == b';') {
+            if let Some(eq_idx) = parse_auth_param_assignment(input, ws + 1) {
+                end = scan_auth_param_value_end(input, eq_idx + 1);
+                continue;
+            }
+            break;
+        }
+        if allow_space_param_continuation && ws > end {
+            if let Some(eq_idx) = parse_auth_param_assignment(input, ws) {
+                end = scan_auth_param_value_end(input, eq_idx + 1);
+                continue;
+            }
+        }
+        break;
+    }
+    end
+}
+
+fn scan_unclosed_bracket_tail_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() {
+        let b = bytes[end];
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            break;
+        }
+        if b == b'}'
+            && (end + 1 == bytes.len()
+                || matches!(
+                    bytes[end + 1],
+                    b' ' | b'\t' | b'\r' | b'\n' | b',' | b';' | b'}' | b']' | b')'
+                ))
+        {
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
+fn is_non_quote_uri_delim(b: u8) -> bool {
+    matches!(
+        b,
+        b' ' | b'\t' | b'\r' | b'\n' | b',' | b';' | b')' | b'}' | b']' | b'>'
+    )
+}
+
+fn scan_uri_secret_value_end_with_quote(
+    input: &str,
+    start: usize,
+    open_quote: Option<u8>,
+) -> usize {
+    let bytes = input.as_bytes();
+    let mut end = start;
+    while end < bytes.len() {
+        let b = bytes[end];
+        if b == b'\\' && end + 1 < bytes.len() {
+            let next = bytes[end + 1];
+            if next == b'"' || next == b'\'' || next == b'\\' {
+                end += 2;
+                continue;
+            }
+        }
+        if b == b'[' {
+            let mut probe = end + 1;
+            let mut depth = 1usize;
+            while probe < bytes.len() && depth > 0 {
+                let pb = bytes[probe];
+                if pb == b'\r' || pb == b'\n' {
+                    break;
+                }
+                if pb == b'[' {
+                    depth += 1;
+                } else if pb == b']' {
+                    depth -= 1;
+                }
+                probe += 1;
+            }
+            if depth == 0 {
+                end = probe;
+                continue;
+            }
+            return scan_unclosed_bracket_tail_end(bytes, end + 1);
+        }
+        if b == b'"' || b == b'\'' {
+            if open_quote == Some(b) {
+                if b == b'\'' && end + 1 < bytes.len() && bytes[end + 1] == b'\'' {
+                    end += 2;
+                    continue;
+                }
+                break;
+            }
+            if end > start && bytes[end - 1] == b'=' {
+                let mut q_end = end + 1;
+                while q_end < bytes.len() {
+                    let qb = bytes[q_end];
+                    if qb == b'\r' || qb == b'\n' {
+                        break;
+                    }
+                    if qb == b'\\' && q_end + 1 < bytes.len() {
+                        let q_next = bytes[q_end + 1];
+                        if q_next != b'\r' && q_next != b'\n' {
+                            let q_next_len =
+                                input[q_end + 1..].chars().next().map_or(1, char::len_utf8);
+                            q_end += 1 + q_next_len;
+                            continue;
+                        }
+                    }
+                    if open_quote == Some(qb) {
+                        break;
+                    }
+                    if qb == b {
+                        if b == b'\'' && q_end + 1 < bytes.len() && bytes[q_end + 1] == b'\'' {
+                            q_end += 2;
+                            continue;
+                        }
+                        q_end += 1;
+                        break;
+                    }
+                    q_end += 1;
+                }
+                end = q_end;
+                continue;
+            }
+            if end + 1 < bytes.len() {
+                let next_b = bytes[end + 1];
+                if next_b == b {
+                    end += 2;
+                    continue;
+                }
+                if !is_non_quote_uri_delim(next_b) && next_b != b'"' && next_b != b'\'' {
+                    end += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        if is_non_quote_uri_delim(b) {
+            break;
+        }
+        end += 1;
+    }
+    end
 }
 
 /// Redacts URL `#<fragment>` secrets (such as `/s/<share_id>#<43-char-capsule_key>` or
@@ -244,19 +760,22 @@ fn redact_url_and_share_fragments(input: &str) -> Result<String, ()> {
 
     while i < bytes.len() {
         if bytes[i] == b'#' {
-            let frag_start = i + 1;
-            let mut frag_end = frag_start;
-            while frag_end < bytes.len() && !is_uri_delim(bytes[frag_end]) {
-                frag_end += 1;
+            let mut tok_start = i;
+            while tok_start > 0 && !is_uri_delim(bytes[tok_start - 1]) {
+                tok_start -= 1;
             }
+            let open_quote = if tok_start > 0
+                && (bytes[tok_start - 1] == b'"' || bytes[tok_start - 1] == b'\'')
+            {
+                Some(bytes[tok_start - 1])
+            } else {
+                None
+            };
+            let frag_start = i + 1;
+            let frag_end = scan_uri_secret_value_end_with_quote(input, frag_start, open_quote);
             let frag = &input[frag_start..frag_end];
-            if !frag.is_empty() && !is_already_redacted_marker(&input[frag_start..]) {
-                // Find start of enclosing non-delimiter token preceding `#`.
-                let mut tok_start = i;
-                while tok_start > 0 && !is_uri_delim(bytes[tok_start - 1]) {
-                    tok_start -= 1;
-                }
-                let prefix = &input[tok_start..i];
+            if !frag.is_empty() && frag != "[REDACTED]" {
+                let prefix = input[tok_start..i].to_ascii_lowercase();
                 let is_url_or_share_path = prefix.contains("://")
                     || prefix.contains("/s/")
                     || prefix.starts_with("s/")
@@ -285,6 +804,57 @@ fn redact_url_and_share_fragments(input: &str) -> Result<String, ()> {
     Ok(out)
 }
 
+/// Redacts standalone guardian QR share URIs (`s3nomi://guardian/v1/{/,#,?}<payload>`),
+/// keyless claim URIs (`s3nomi://claim/v1{#,/,?}<payload>`), and recovery-kit tokens
+/// (`s3nomi-kit-v1:<token>`) before key-value redaction so query/kit payloads containing
+/// sensitive parameter names (`?passphrase="x"&token=...`) scrub as a single URI token.
+fn redact_standalone_secret_uris(input: &str) -> Result<String, ()> {
+    let bytes = input.as_bytes();
+    let mut out = String::new();
+    try_reserve_capacity(&mut out, input.len().min(64 * 1024))?;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let mut matched_uri = false;
+        for uri_prefix in [
+            b"s3nomi://guardian/v1/".as_slice(),
+            b"s3nomi://guardian/v1#".as_slice(),
+            b"s3nomi://guardian/v1?".as_slice(),
+            b"s3nomi://claim/v1#".as_slice(),
+            b"s3nomi://claim/v1/".as_slice(),
+            b"s3nomi://claim/v1?".as_slice(),
+            b"s3nomi-kit-v1:".as_slice(),
+        ] {
+            if i + uri_prefix.len() < bytes.len()
+                && bytes[i..i + uri_prefix.len()].eq_ignore_ascii_case(uri_prefix)
+            {
+                let open_quote = if i > 0 && (bytes[i - 1] == b'"' || bytes[i - 1] == b'\'') {
+                    Some(bytes[i - 1])
+                } else {
+                    None
+                };
+                let cursor = i + uri_prefix.len();
+                let end = scan_uri_secret_value_end_with_quote(input, cursor, open_quote);
+                if end > cursor && &input[cursor..end] != "[REDACTED]" {
+                    try_push_str(&mut out, &input[last_copied..cursor])?;
+                    try_push_str(&mut out, "[REDACTED]")?;
+                    last_copied = end;
+                    i = end;
+                    matched_uri = true;
+                    break;
+                }
+            }
+        }
+        if !matched_uri {
+            i += 1;
+        }
+    }
+
+    try_push_str(&mut out, &input[last_copied..])?;
+    Ok(out)
+}
+
 /// Redacts `Authorization: ...` header values (`Bearer`, `AWS4-HMAC-SHA256`, `Basic`, etc.).
 fn redact_authorization_headers(input: &str) -> Result<String, ()> {
     let bytes = input.as_bytes();
@@ -295,8 +865,19 @@ fn redact_authorization_headers(input: &str) -> Result<String, ()> {
     let mut idx = 0usize;
 
     while idx + needle.len() <= bytes.len() {
-        let prev_is_ident = idx > 0 && is_key_ident_char(bytes[idx - 1]);
-        if !prev_is_ident && bytes[idx..idx + needle.len()].eq_ignore_ascii_case(needle) {
+        let prev_is_delim_or_start = idx == 0
+            || !is_key_ident_char(bytes[idx - 1])
+            || bytes[idx - 1] == b'-'
+            || bytes[idx - 1] == b'_';
+        let has_proxy_camel = idx >= 5
+            && bytes[idx - 5..idx].eq_ignore_ascii_case(b"proxy")
+            && (idx == 5
+                || !is_key_ident_char(bytes[idx - 6])
+                || bytes[idx - 6] == b'-'
+                || bytes[idx - 6] == b'_');
+        if (prev_is_delim_or_start || has_proxy_camel)
+            && bytes[idx..idx + needle.len()].eq_ignore_ascii_case(needle)
+        {
             let mut cursor = idx + needle.len();
             if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
                 cursor += 1;
@@ -309,38 +890,33 @@ fn redact_authorization_headers(input: &str) -> Result<String, ()> {
                 while cursor < bytes.len() && (bytes[cursor] == b' ' || bytes[cursor] == b'\t') {
                     cursor += 1;
                 }
+                if cursor >= bytes.len() {
+                    break;
+                }
+                if bytes[cursor] == b'"' || bytes[cursor] == b'\'' {
+                    let quote = bytes[cursor];
+                    try_push_str(&mut out, &input[last_copied..cursor])?;
+                    try_push_char(&mut out, quote as char)?;
+                    let end = scan_quoted_secret_end(input, cursor);
+                    try_push_str(&mut out, "[REDACTED]")?;
+                    last_copied = end;
+                    idx = end;
+                    continue;
+                }
+                let end = scan_unquoted_auth_header_end(input, cursor);
+                let trimmed_end = input[cursor..end].trim_end().len() + cursor;
+                if trimmed_end == cursor {
+                    idx = cursor;
+                    continue;
+                }
+                if &input[cursor..trimmed_end] == "[REDACTED]" {
+                    idx = trimmed_end;
+                    continue;
+                }
                 try_push_str(&mut out, &input[last_copied..cursor])?;
-                let val_end =
-                    if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
-                        let quote = bytes[cursor];
-                        try_push_char(&mut out, quote as char)?;
-                        cursor += 1;
-                        let mut end = cursor;
-                        while end < bytes.len()
-                            && bytes[end] != quote
-                            && bytes[end] != b'\n'
-                            && bytes[end] != b'\r'
-                        {
-                            end += 1;
-                        }
-                        try_push_str(&mut out, "[REDACTED]")?;
-                        end
-                    } else {
-                        let mut end = cursor;
-                        while end < bytes.len()
-                            && !matches!(
-                                bytes[end],
-                                b'\r' | b'\n' | b',' | b';' | b'"' | b'\'' | b'}' | b')'
-                            )
-                        {
-                            end += 1;
-                        }
-                        let trimmed_end = input[cursor..end].trim_end().len() + cursor;
-                        try_push_str(&mut out, "[REDACTED]")?;
-                        trimmed_end
-                    };
-                last_copied = val_end;
-                idx = val_end;
+                try_push_str(&mut out, "[REDACTED]")?;
+                last_copied = trimmed_end;
+                idx = trimmed_end;
                 continue;
             }
         }
@@ -349,6 +925,42 @@ fn redact_authorization_headers(input: &str) -> Result<String, ()> {
 
     try_push_str(&mut out, &input[last_copied..])?;
     Ok(out)
+}
+
+fn scan_bare_kv_value_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() {
+        let b = bytes[end];
+        if b == b'[' {
+            let mut probe = end + 1;
+            let mut depth = 1usize;
+            while probe < bytes.len() && depth > 0 {
+                let pb = bytes[probe];
+                if pb == b'\r' || pb == b'\n' {
+                    break;
+                }
+                if pb == b'[' {
+                    depth += 1;
+                } else if pb == b']' {
+                    depth -= 1;
+                }
+                probe += 1;
+            }
+            if depth == 0 {
+                end = probe;
+                continue;
+            }
+            return scan_unclosed_bracket_tail_end(bytes, end + 1);
+        }
+        if matches!(
+            b,
+            b' ' | b'\t' | b'\r' | b'\n' | b'&' | b',' | b';' | b'}' | b')' | b']' | b'"' | b'\''
+        ) {
+            break;
+        }
+        end += 1;
+    }
+    end
 }
 
 /// Redacts sensitive key-value assignments in JSON, query strings, env vars, and structured logs.
@@ -381,43 +993,52 @@ fn redact_sensitive_key_values(input: &str) -> Result<String, ()> {
                     {
                         cursor += 1;
                     }
-                    try_push_str(&mut out, &input[last_copied..cursor])?;
-                    if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
+                    if cursor >= bytes.len() {
+                        break;
+                    }
+                    if bytes[cursor] == b'"' || bytes[cursor] == b'\'' {
                         let quote = bytes[cursor];
+                        try_push_str(&mut out, &input[last_copied..cursor])?;
                         try_push_char(&mut out, quote as char)?;
-                        cursor += 1;
-                        let mut end = cursor;
-                        while end < bytes.len() {
-                            if bytes[end] == b'\\' && end + 1 < bytes.len() {
-                                let next_len =
-                                    input[end + 1..].chars().next().map_or(0, char::len_utf8);
-                                end += 1 + next_len;
-                                continue;
-                            }
-                            if bytes[end] == quote || bytes[end] == b'\n' || bytes[end] == b'\r' {
-                                break;
-                            }
-                            end += 1;
-                        }
+                        let end = scan_quoted_secret_end(input, cursor);
                         try_push_str(&mut out, "[REDACTED]")?;
                         last_copied = end;
                         i = end;
                         continue;
-                    } else if cursor < bytes.len() && bytes[cursor] == b'[' {
+                    } else if bytes[cursor] == b'[' {
                         let mut end = cursor + 1;
                         let mut depth = 1usize;
                         let mut in_quote: Option<u8> = None;
                         let limit = (cursor + 16 * 1024).min(bytes.len());
                         while end < limit && depth > 0 {
                             let b = bytes[end];
+                            if b == b'\r' || b == b'\n' {
+                                break;
+                            }
                             if let Some(q) = in_quote {
-                                if b == b'\\' && end + 1 < limit {
+                                if b == b'\\'
+                                    && end + 1 < limit
+                                    && bytes[end + 1] != b'\r'
+                                    && bytes[end + 1] != b'\n'
+                                {
                                     let next_len =
                                         input[end + 1..].chars().next().map_or(0, char::len_utf8);
                                     end += 1 + next_len;
                                     continue;
                                 }
                                 if b == q {
+                                    if q == b'\'' && end + 1 < limit {
+                                        if bytes[end + 1] == b'\'' {
+                                            end += 2;
+                                            continue;
+                                        }
+                                        if bytes[end + 1].is_ascii_alphanumeric()
+                                            || bytes[end + 1] == b'_'
+                                        {
+                                            end += 1;
+                                            continue;
+                                        }
+                                    }
                                     in_quote = None;
                                 }
                             } else if b == b'"' || b == b'\'' {
@@ -429,46 +1050,48 @@ fn redact_sensitive_key_values(input: &str) -> Result<String, ()> {
                             }
                             end += 1;
                         }
-                        if depth != 0 {
+                        if depth == 0 {
+                            end = scan_bare_kv_value_end(bytes, end);
+                        } else {
                             end = cursor + 1;
-                            while end < bytes.len() && !matches!(bytes[end], b'\r' | b'\n' | b'}') {
+                            while end < bytes.len() {
+                                let b = bytes[end];
+                                if b == b'\r' || b == b'\n' {
+                                    break;
+                                }
+                                if b == b'}'
+                                    && (end + 1 == bytes.len()
+                                        || matches!(
+                                            bytes[end + 1],
+                                            b' ' | b'\t'
+                                                | b'\r'
+                                                | b'\n'
+                                                | b','
+                                                | b';'
+                                                | b'}'
+                                                | b']'
+                                                | b')'
+                                        ))
+                                {
+                                    break;
+                                }
                                 end += 1;
                             }
                         }
+                        try_push_str(&mut out, &input[last_copied..cursor])?;
                         try_push_str(&mut out, "[REDACTED]")?;
                         last_copied = end;
                         i = end;
                         continue;
                     } else {
-                        let mut end = cursor;
-                        while end < bytes.len()
-                            && !matches!(
-                                bytes[end],
-                                b' ' | b'\t'
-                                    | b'\r'
-                                    | b'\n'
-                                    | b'&'
-                                    | b','
-                                    | b';'
-                                    | b'}'
-                                    | b')'
-                                    | b']'
-                                    | b'"'
-                                    | b'\''
-                            )
-                        {
-                            end += 1;
+                        let end = scan_bare_kv_value_end(bytes, cursor);
+                        if end == cursor {
+                            continue;
                         }
-                        if is_already_redacted_marker(&input[cursor..]) {
-                            let next = cursor + "[REDACTED]".len();
-                            try_push_str(&mut out, &input[last_copied..next])?;
-                            last_copied = next;
-                            i = next;
-                        } else {
-                            try_push_str(&mut out, "[REDACTED]")?;
-                            last_copied = end;
-                            i = end;
-                        }
+                        try_push_str(&mut out, &input[last_copied..cursor])?;
+                        try_push_str(&mut out, "[REDACTED]")?;
+                        last_copied = end;
+                        i = end;
                         continue;
                     }
                 }
@@ -502,16 +1125,54 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
             while cursor < bytes.len() && (bytes[cursor] == b' ' || bytes[cursor] == b'\t') {
                 cursor += 1;
             }
-            let mut end = cursor;
-            while end < bytes.len()
-                && !matches!(
-                    bytes[end],
-                    b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b',' | b';' | b')' | b'}' | b']'
-                )
-            {
-                end += 1;
+            if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
+                let quote = bytes[cursor];
+                let inner_start = cursor + 1;
+                let mut end = inner_start;
+                while end < bytes.len() {
+                    if bytes[end] == b'\\' && end + 1 < bytes.len() {
+                        let next_len = input[end + 1..].chars().next().map_or(0, char::len_utf8);
+                        if bytes[end + 1] != b'\n' && bytes[end + 1] != b'\r' {
+                            end += 1 + next_len;
+                            continue;
+                        }
+                    }
+                    if bytes[end] == b'\n' || bytes[end] == b'\r' {
+                        break;
+                    }
+                    if bytes[end] == quote {
+                        if quote == b'\'' && end + 1 < bytes.len() {
+                            if bytes[end + 1] == b'\'' {
+                                end += 2;
+                                continue;
+                            }
+                            if bytes[end + 1].is_ascii_alphanumeric() || bytes[end + 1] == b'_' {
+                                end += 1;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    end += 1;
+                }
+                let next_pos = if end < bytes.len() && bytes[end] == quote {
+                    end + 1
+                } else {
+                    end
+                };
+                if &input[inner_start..end] != "[REDACTED]" {
+                    try_push_str(&mut out, &input[last_copied..inner_start])?;
+                    try_push_str(&mut out, "[REDACTED]")?;
+                    if end < next_pos {
+                        try_push_char(&mut out, quote as char)?;
+                    }
+                    last_copied = next_pos;
+                }
+                i = next_pos;
+                continue;
             }
-            if end > cursor && !is_already_redacted_marker(&input[cursor..]) {
+            let end = scan_unquoted_auth_atom_end(input, cursor, false);
+            if end > cursor && &input[cursor..end] != "[REDACTED]" {
                 try_push_str(&mut out, &input[last_copied..cursor])?;
                 try_push_str(&mut out, "[REDACTED]")?;
                 last_copied = end;
@@ -520,9 +1181,9 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
             }
         }
 
-        // 2. AWS Access Key ID prefixes (`AKIA` / `ASIA` followed by >= 8 uppercase/digit/_/- chars)
+        // 2. AWS Access Key ID prefixes (`AKIA` / `ASIA` followed by >= 8 uppercase/digit/_ chars)
         if i + 12 <= bytes.len()
-            && (i == 0 || !is_key_ident_char(bytes[i - 1]))
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
             && (&bytes[i..i + 4] == b"AKIA" || &bytes[i..i + 4] == b"ASIA")
         {
             let mut end = i + 4;
@@ -548,12 +1209,17 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
             && bytes[i..i + 64].iter().all(|b| b.is_ascii_hexdigit())
             && (i + 64 == bytes.len() || !bytes[i + 64].is_ascii_hexdigit())
         {
-            let mut win_start = i.saturating_sub(24);
-            while win_start < i && !input.is_char_boundary(win_start) {
-                win_start += 1;
+            let min_start = i.saturating_sub(32);
+            let mut tok_start = i;
+            while tok_start > min_start
+                && (bytes[tok_start - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[tok_start - 1], b'/' | b':' | b'.' | b'_' | b'-'))
+            {
+                tok_start -= 1;
             }
-            let prefix_window = &input[win_start..i];
-            if !prefix_window.contains("autonomi://") {
+            let is_autonomi_uri = i - tok_start >= 11
+                && bytes[tok_start..tok_start + 11].eq_ignore_ascii_case(b"autonomi://");
+            if !is_autonomi_uri {
                 try_push_str(&mut out, &input[last_copied..i])?;
                 try_push_str(&mut out, "[REDACTED_HEX_KEY]")?;
                 last_copied = i + 64;
@@ -562,52 +1228,7 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
             }
         }
 
-        // 4. Guardian QR share URIs (`S3NOMI://GUARDIAN/V1/<BASE32>` or `#`), keyless claim URIs
-        //    (`s3nomi://claim/v1#<token>` or `/`), and recovery-kit tokens (`s3nomi-kit-v1:<token>`).
-        for uri_prefix in [
-            b"s3nomi://guardian/v1/".as_slice(),
-            b"s3nomi://guardian/v1#".as_slice(),
-            b"s3nomi://claim/v1#".as_slice(),
-            b"s3nomi://claim/v1/".as_slice(),
-            b"s3nomi-kit-v1:".as_slice(),
-        ] {
-            if i + uri_prefix.len() < bytes.len()
-                && bytes[i..i + uri_prefix.len()].eq_ignore_ascii_case(uri_prefix)
-            {
-                let cursor = i + uri_prefix.len();
-                let mut end = cursor;
-                while end < bytes.len()
-                    && !matches!(
-                        bytes[end],
-                        b' ' | b'\t'
-                            | b'\r'
-                            | b'\n'
-                            | b'"'
-                            | b'\''
-                            | b','
-                            | b';'
-                            | b')'
-                            | b'}'
-                            | b']'
-                            | b'>'
-                    )
-                {
-                    end += 1;
-                }
-                if end > cursor && !is_already_redacted_marker(&input[cursor..]) {
-                    try_push_str(&mut out, &input[last_copied..cursor])?;
-                    try_push_str(&mut out, "[REDACTED]")?;
-                    last_copied = end;
-                    i = end;
-                    break;
-                }
-            }
-        }
-        if i < last_copied {
-            continue;
-        }
-
-        // 5. 12-character `SLOT4-SAS4-PIN4` pairing codes (`XXXX-XXXX-XXXX` Crockford Base32).
+        // 4. 12-character `SLOT4-SAS4-PIN4` pairing codes (`XXXX-XXXX-XXXX` Crockford Base32).
         if i + 14 <= bytes.len()
             && bytes[i + 4] == b'-'
             && bytes[i + 9] == b'-'
@@ -815,10 +1436,11 @@ fn redact_secrets_pipeline(sanitized_input: &str) -> String {
     }
     let res = redact_url_userinfo(sanitized_input)
         .and_then(|s1| redact_url_and_share_fragments(&s1))
-        .and_then(|s2| redact_authorization_headers(&s2))
-        .and_then(|s3| redact_sensitive_key_values(&s3))
-        .and_then(|s4| redact_standalone_tokens(&s4))
-        .and_then(|s5| redact_bip39_mnemonics(&s5));
+        .and_then(|s2| redact_standalone_secret_uris(&s2))
+        .and_then(|s3| redact_authorization_headers(&s3))
+        .and_then(|s4| redact_bip39_mnemonics(&s4))
+        .and_then(|s5| redact_sensitive_key_values(&s5))
+        .and_then(|s6| redact_standalone_tokens(&s6));
     match res {
         Ok(out) => out,
         Err(()) => DIAGNOSTIC_OOM_FALLBACK.to_string(),
@@ -1428,5 +2050,477 @@ mod tests {
         assert!(scrubbed_pair.contains("[REDACTED_PAIRING_CODE]"));
         assert!(scrubbed_pair.contains("ok=well-kept-home"));
         assert_eq!(redact_diagnostic_text(scrubbed_pair.clone()), scrubbed_pair);
+    }
+
+    #[test]
+    fn test_redact_diagnostic_text_scrubs_query_uris_brackets_apostrophes_and_kv_mnemonics_individually(
+    ) {
+        let cases: &[(&str, &[&str], &str)] = &[
+            (
+                "claim=s3nomi://claim/v1?token=SECRET_CLAIM_QUERY_TOK next=1",
+                &["SECRET_CLAIM_QUERY_TOK"],
+                "claim=s3nomi://claim/v1?[REDACTED] next=1",
+            ),
+            (
+                "guardian=s3nomi://guardian/v1?share=SECRET_GUARDIAN_QUERY_TOK next=1",
+                &["SECRET_GUARDIAN_QUERY_TOK"],
+                "guardian=s3nomi://guardian/v1?[REDACTED] next=1",
+            ),
+            (
+                "frag=https://s3nomi.link/s/sh_abc#[REDACTED]SECRET_CAPSULE_KEY",
+                &["SECRET_CAPSULE_KEY"],
+                "frag=https://s3nomi.link/s/sh_abc#[REDACTED]",
+            ),
+            (
+                "frag=https://s3nomi.link/s/sh_abc#[a b]SECRET_CAPSULE_KEY",
+                &["SECRET_CAPSULE_KEY", "a b"],
+                "frag=https://s3nomi.link/s/sh_abc#[REDACTED]",
+            ),
+            (
+                "frag=https://s3nomi.link/s/sh_abc#[unclosedSECRET_CAPSULE_KEY next=1",
+                &["unclosedSECRET_CAPSULE_KEY"],
+                "frag=https://s3nomi.link/s/sh_abc#[REDACTED] next=1",
+            ),
+            (
+                "claim2=s3nomi://claim/v1?[a,b]SECRET_TOK2",
+                &["SECRET_TOK2", "a,b"],
+                "claim2=s3nomi://claim/v1?[REDACTED]",
+            ),
+            (
+                "claim3=s3nomi://claim/v1?[unclosedSECRET_TOK3 next=1",
+                &["unclosedSECRET_TOK3"],
+                "claim3=s3nomi://claim/v1?[REDACTED] next=1",
+            ),
+            (
+                "passphrase=abandon ability able about above absent absorb abstract absurd abuse access accident next=ok",
+                &["abandon", "ability", "accident"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "passphrase='don't_leak_apostrophe' ok=1",
+                &["don", "t_leak_apostrophe"],
+                "passphrase='[REDACTED]' ok=1",
+            ),
+            (
+                "url=https://s3.example.com,email=alice@example.com",
+                &["[REDACTED]@"],
+                "url=https://s3.example.com,email=alice@example.com",
+            ),
+            (
+                "https://admin:my,secret;pass@s3.example.com/bucket",
+                &["admin", "my,secret;pass", "secret"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "https://admin:my,secret;pass=1@s3.example.com/bucket",
+                &["admin", "my,secret;pass=1", "pass=1"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "https://user:tok,AAAA==@s3.example.com/bucket",
+                &["user:tok", "AAAA=="],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "https://user:p;k=v@s3.example.com/bucket",
+                &["user:p", "k=v"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "passphrase=prefix[a'b]SECRET_TAIL next=ok",
+                &["prefix", "a'b", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "passphrase=prefix[a\"b]SECRET_TAIL next=ok",
+                &["prefix", "a\"b", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "https://s3nomi.link/s/sh_abc#[a'b]SECRET_KEY",
+                &["a'b", "SECRET_KEY"],
+                "https://s3nomi.link/s/sh_abc#[REDACTED]",
+            ),
+            (
+                "Bearer \"MY_QUOTED_BEARER_TOKEN\" next=1",
+                &["MY_QUOTED_BEARER_TOKEN"],
+                "Bearer \"[REDACTED]\" next=1",
+            ),
+            (
+                "Authorization: Bearer \"SECRET_SCHEME_QUOTED\" next=1",
+                &["SECRET_SCHEME_QUOTED"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Bearer 'SECRET_SINGLE_QUOTED' next=1",
+                &["SECRET_SINGLE_QUOTED"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Basic \"SECRET_BASIC_B64\" next=1",
+                &["SECRET_BASIC_B64"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization=Bearer \"don't_leak\" next=1",
+                &["don", "t_leak"],
+                "Authorization=[REDACTED] next=1",
+            ),
+            (
+                "Authorization: Digest username=\"alice\", response=\"SECRET_DIGEST_99\" next=1",
+                &["SECRET_DIGEST_99"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "bip39_words=[\"unclosed_seed\nnext_line=safe \"x\"]",
+                &["unclosed_seed"],
+                "next_line=safe \"x\"]",
+            ),
+            (
+                "secretKey=['don't_array_secret'], next=ok",
+                &["don", "t_array_secret"],
+                "secretKey=[REDACTED], next=ok",
+            ),
+            (
+                "passphrase=[a}SECRET_AFTER_BRACE next=ok",
+                &["SECRET_AFTER_BRACE"],
+                "passphrase=[REDACTED]",
+            ),
+            (
+                "https://alice.bob:1234,tok=MY_SECRET@s3.example.com/bucket",
+                &["alice.bob", "1234", "MY_SECRET"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "https://localhost:8080,x=MY_SECRET@s3.example.com/bucket",
+                &["8080", "MY_SECRET"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "https://alice.bob:1234,email=SECRET_PASS@s3.example.com/bucket",
+                &["alice.bob", "1234", "SECRET_PASS"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "https://localhost:8080;contact=MY_PASS@s3.example.com/bucket",
+                &["8080", "MY_PASS"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "https://user:pass_secret@host.example.com,email=alice@example.com",
+                &["user:pass_secret", "pass_secret"],
+                "https://[REDACTED]@host.example.com,email=alice@example.com",
+            ),
+            (
+                "Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261226/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date;x-amz-content-sha256, Signature=abcdef0123456789 next=1",
+                &["AKIAIOSFODNN7EXAMPLE", "x-amz-content-sha256", "abcdef0123456789"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Custom tok=SECRET_ONE;tail=SECRET_TWO next=1",
+                &["SECRET_ONE", "SECRET_TWO"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "https://user@host.com,tok=MY_SECRET,email=MY_PASS@s3.example.com/bucket",
+                &["MY_SECRET", "MY_PASS"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "url=https://a.b,tok=SECRET,email=MY_PASS@s3.example.com",
+                &["SECRET", "MY_PASS"],
+                "url=https://[REDACTED]@s3.example.com",
+            ),
+            (
+                "passphrase=[REDACTED][a b]SECRET_TAIL next=ok",
+                &["a b", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "passphrase=[a][b c]SECRET_TAIL next=ok",
+                &["b c", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "Authorization: Bearer don't_leak_tok next=1",
+                &["don", "t_leak_tok"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Bearer tok'SECRET_TAIL next=1",
+                &["SECRET_TAIL"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "https://user:sec&ret@s3.example.com/bucket",
+                &["user:sec&ret", "sec&ret"],
+                "https://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "url=https://s3.example.com&email=alice@example.com",
+                &["[REDACTED]@"],
+                "url=https://s3.example.com&email=alice@example.com",
+            ),
+            (
+                "Authorization: Digest username=\"alice\" response=\"SECRET_DIGEST_99\" next=1",
+                &["SECRET_DIGEST_99"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Hawk id=\"dh37fgj492je\", ts=\"1353832234\", nonce=\"j4h3g2\", mac=\"SECRET_MAC\" next=1",
+                &["dh37fgj492je", "1353832234", "j4h3g2", "SECRET_MAC"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: OAuth oauth_consumer_key=\"ck\", oauth_token=\"SECRET_OT\", oauth_signature=\"SECRET_SIG\" next=1",
+                &["SECRET_OT", "SECRET_SIG"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Digest username=\"alice\", response=\"SECRET_R\", custom=\"SECRET_C\" next=1",
+                &["SECRET_R", "SECRET_C"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Custom tok=SECRET_ONE; tail=SECRET_TWO next=1",
+                &["SECRET_ONE", "SECRET_TWO"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Custom tok=SECRET_ONE tail=SECRET_TWO next=1",
+                &["SECRET_ONE", "SECRET_TWO"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Custom tok=\"SECRET_ONE\" tail=\"SECRET_TWO\" next=1",
+                &["SECRET_ONE", "SECRET_TWO"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "https://s3nomi.link/s/sh_abc#[unclosed,SECRET_KEY",
+                &["unclosed", "SECRET_KEY"],
+                "https://s3nomi.link/s/sh_abc#[REDACTED]",
+            ),
+            (
+                "https://s3nomi.link/s/sh_abc#[[unclosed]SECRET_KEY",
+                &["unclosed", "SECRET_KEY"],
+                "https://s3nomi.link/s/sh_abc#[REDACTED]",
+            ),
+            (
+                "s3nomi://claim/v1?[unclosed;SECRET_TOK",
+                &["unclosed", "SECRET_TOK"],
+                "s3nomi://claim/v1?[REDACTED]",
+            ),
+            (
+                "s3nomi://claim/v1?[[unclosed]SECRET_TOK",
+                &["unclosed", "SECRET_TOK"],
+                "s3nomi://claim/v1?[REDACTED]",
+            ),
+            (
+                "passphrase=prefix[unclosed,SECRET_TAIL next=ok",
+                &["prefix", "unclosed", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "passphrase=prefix[unclosed\"SECRET_TAIL next=ok",
+                &["prefix", "unclosed", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "passphrase=prefix[[unclosed]SECRET_TAIL next=ok",
+                &["prefix", "unclosed", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "Bearer [unclosed,SECRET_TOK next=1",
+                &["unclosed", "SECRET_TOK"],
+                "Bearer [REDACTED] next=1",
+            ),
+            (
+                "Bearer [[unclosed]SECRET_TOK next=1",
+                &["unclosed", "SECRET_TOK"],
+                "Bearer [REDACTED] next=1",
+            ),
+            (
+                "://user:pass_schemeless@s3.example.com/bucket",
+                &["user:pass_schemeless", "pass_schemeless"],
+                "://[REDACTED]@s3.example.com/bucket",
+            ),
+            (
+                "Authorization: Bearer [unclosed,SECRET_TOK next=1",
+                &["unclosed", "SECRET_TOK"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Bearer [a b]SECRET_TOK next=1",
+                &["a b", "SECRET_TOK"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Bearer [unclosed;SECRET_TOK next=1",
+                &["unclosed", "SECRET_TOK"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Custom tok=[unclosed,SECRET_TOK next=1",
+                &["unclosed", "SECRET_TOK"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Bearer tok;sig=SECRET_TWO next=1",
+                &["tok", "SECRET_TWO"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Custom primary_tok, tok=SECRET_TWO, next=1",
+                &["primary_tok", "SECRET_TWO"],
+                "Authorization: [REDACTED], next=1",
+            ),
+            (
+                "Authorization: [REDACTED], sig=SECRET_TWO next=1",
+                &["SECRET_TWO"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: [REDACTED]; sig=SECRET_TWO next=1",
+                &["SECRET_TWO"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Authorization: Bearer tok\"SECRET_TAIL next=1",
+                &["tok", "SECRET_TAIL"],
+                "Authorization: [REDACTED] next=1",
+            ),
+            (
+                "Proxy-Authorization: Basic dXNlcjpwYXNz next=1",
+                &["dXNlcjpwYXNz"],
+                "Proxy-Authorization: [REDACTED] next=1",
+            ),
+            (
+                "rel=/S/sh_99#short_key next=1",
+                &["short_key"],
+                "rel=/S/sh_99#[REDACTED] next=1",
+            ),
+            (
+                "autonomi://x raw=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                &["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"],
+                "autonomi://x raw=[REDACTED_HEX_KEY]",
+            ),
+            (
+                "https://s3nomi.link/s/sh_abc#[REDACTED]&k=SECRET_CAPSULE_KEY",
+                &["SECRET_CAPSULE_KEY"],
+                "https://s3nomi.link/s/sh_abc#[REDACTED]",
+            ),
+            (
+                "s3nomi://claim/v1?[REDACTED]&token=SECRET_CLAIM_QUERY_TOK",
+                &["SECRET_CLAIM_QUERY_TOK"],
+                "s3nomi://claim/v1?[REDACTED]",
+            ),
+            (
+                "s3nomi://guardian/v1?[REDACTED]&share=SECRET_GUARDIAN_QUERY_TOK",
+                &["SECRET_GUARDIAN_QUERY_TOK"],
+                "s3nomi://guardian/v1?[REDACTED]",
+            ),
+            (
+                "s3nomi://guardian/v1/[REDACTED]&share=SECRET_GUARDIAN_TOK",
+                &["SECRET_GUARDIAN_TOK"],
+                "s3nomi://guardian/v1/[REDACTED]",
+            ),
+            (
+                "passphrase=prefix[a]SECRET_TAIL next=ok",
+                &["prefix", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "passphrase=prefix[REDACTED]SECRET_TAIL next=ok",
+                &["prefix", "SECRET_TAIL"],
+                "passphrase=[REDACTED] next=ok",
+            ),
+            (
+                "passphrase='my''secret' next=1",
+                &["my", "secret"],
+                "passphrase='[REDACTED]' next=1",
+            ),
+            (
+                "authorization='Bearer my''tok' next=1",
+                &["my", "tok"],
+                "authorization='[REDACTED]' next=1",
+            ),
+            (
+                "proxyAuthorization=Bearer SECRET_PROXY_TOK next=1",
+                &["SECRET_PROXY_TOK"],
+                "proxyAuthorization=[REDACTED] next=1",
+            ),
+            (
+                "proxyAuthorization: Basic dXNlcjpwYXNz next=1",
+                &["dXNlcjpwYXNz"],
+                "proxyAuthorization: [REDACTED] next=1",
+            ),
+            (
+                "ProxyAuthorization: Digest username=\"alice\", response=\"SECRET_DIGEST_99\" next=1",
+                &["alice", "SECRET_DIGEST_99"],
+                "ProxyAuthorization: [REDACTED] next=1",
+            ),
+            (
+                "proxyAuthorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/s3/aws4_request, Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef next=1",
+                &["AKIAIOSFODNN7EXAMPLE", "0123456789abcdef"],
+                "proxyAuthorization: [REDACTED] next=1",
+            ),
+            (
+                "s3nomi://claim/v1?passphrase=\"x\"&token=SECRET_CLAIM_TOK next=1",
+                &["passphrase", "SECRET_CLAIM_TOK"],
+                "s3nomi://claim/v1?[REDACTED] next=1",
+            ),
+            (
+                "s3nomi://guardian/v1?passphrase='x'&share=SECRET_SHARE_TOK next=1",
+                &["passphrase", "SECRET_SHARE_TOK"],
+                "s3nomi://guardian/v1?[REDACTED] next=1",
+            ),
+            (
+                "s3nomi-kit-v1:passphrase=\"x\"&k=SECRET_KIT_TOK next=1",
+                &["passphrase", "SECRET_KIT_TOK"],
+                "s3nomi-kit-v1:[REDACTED] next=1",
+            ),
+            (
+                "Bearer tok\"SECRET_TAIL next=1",
+                &["tok", "SECRET_TAIL"],
+                "Bearer [REDACTED] next=1",
+            ),
+            (
+                "Bearer tok'SECRET_TAIL next=1",
+                &["tok", "SECRET_TAIL"],
+                "Bearer [REDACTED] next=1",
+            ),
+            (
+                "req-AKIAIOSFODNN7EXAMPLE next=1",
+                &["AKIAIOSFODNN7EXAMPLE"],
+                "req-[REDACTED_ACCESS_KEY] next=1",
+            ),
+            (
+                "AKIAIOSFODNN7EXAMPLEx next=1",
+                &["AKIAIOSFODNN7EXAMPLE"],
+                "[REDACTED_ACCESS_KEY]x next=1",
+            ),
+            (
+                "key_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef next=1",
+                &["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"],
+                "key_[REDACTED_HEX_KEY] next=1",
+            ),
+        ];
+
+        for (input, forbidden, expected) in cases {
+            let scrubbed = redact_diagnostic_text((*input).to_string());
+            for bad in *forbidden {
+                assert!(
+                    !scrubbed.contains(bad),
+                    "input {input:?} leaked {bad:?} in {scrubbed:?}"
+                );
+            }
+            assert!(
+                scrubbed.contains(expected),
+                "input {input:?} expected {expected:?}, got {scrubbed:?}"
+            );
+            assert_eq!(redact_diagnostic_text(scrubbed.clone()), scrubbed);
+        }
     }
 }

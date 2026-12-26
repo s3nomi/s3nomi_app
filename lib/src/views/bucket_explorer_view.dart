@@ -56,6 +56,7 @@ class StorageExplorerView extends StatefulWidget {
   final String? selectedBucket;
   final VoidCallback? onBucketsUpdated;
   final VoidCallback? onExitOfflineRecovery;
+  final VoidCallback? onRequireUnlock;
   final bool isActive;
 
   const StorageExplorerView({
@@ -67,6 +68,7 @@ class StorageExplorerView extends StatefulWidget {
     this.selectedBucket,
     this.onBucketsUpdated,
     this.onExitOfflineRecovery,
+    this.onRequireUnlock,
     this.isActive = true,
   });
 
@@ -640,7 +642,22 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     );
   }
 
+  bool _redirectToUnlockIfVaultLocked() {
+    if (widget.onRequireUnlock == null || widget.session.isDisposed) {
+      return false;
+    }
+    if (widget.session.hasVaultKey()) {
+      return false;
+    }
+    if (mounted) {
+      AppAccessibility.announce(context, context.l10n.errorMissingVaultKey);
+    }
+    widget.onRequireUnlock!();
+    return true;
+  }
+
   void _showUploadDialog() {
+    if (_isReadOnlyOobRecovery || _redirectToUnlockIfVaultLocked()) return;
     _focusRegistry.lastTriggerFocusNode = _fabUploadFocusNode;
     final dialogBucket = _catalog.selectedBucket;
     unawaited(
@@ -697,7 +714,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _openUploadPickerMenu() {
-    if (_isReadOnlyOobRecovery) return;
+    if (_isReadOnlyOobRecovery || _redirectToUnlockIfVaultLocked()) return;
     final l10n = context.l10n;
     _focusRegistry.lastTriggerFocusNode = _fabUploadFocusNode;
     final currentPrefix = _catalog.currentPrefix;
@@ -728,9 +745,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             iconColor: Colors.blueAccent,
             cupertinoIconColor: cupertino.CupertinoColors.activeBlue,
             onSelected: () {
-              if (mounted) {
-                unawaited(_singleFileTransfers.pickAndUploadFiles(context));
-              }
+              if (!mounted || _redirectToUnlockIfVaultLocked()) return;
+              unawaited(_singleFileTransfers.pickAndUploadFiles(context));
             },
           ),
           AdaptiveActionMenuItem(
@@ -743,15 +759,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             iconColor: Colors.amber,
             cupertinoIconColor: cupertino.CupertinoColors.systemYellow,
             onSelected: () {
-              if (mounted) {
-                unawaited(
-                  _folderUploads.pickAndUploadFolder(
-                    context: context,
-                    onPickDirectory: widget.onPickDirectory,
-                    directoryUploadPoolRunner: widget.directoryUploadPoolRunner,
-                  ),
-                );
-              }
+              if (!mounted || _redirectToUnlockIfVaultLocked()) return;
+              unawaited(
+                _folderUploads.pickAndUploadFolder(
+                  context: context,
+                  onPickDirectory: widget.onPickDirectory,
+                  directoryUploadPoolRunner: widget.directoryUploadPoolRunner,
+                ),
+              );
             },
           ),
           AdaptiveActionMenuItem(
@@ -791,6 +806,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   Future<void> _openUploadWithOptionsFlow() async {
     if (!mounted ||
         _isReadOnlyOobRecovery ||
+        _redirectToUnlockIfVaultLocked() ||
         !widget.session.isSharesEligible()) {
       return;
     }
@@ -1471,9 +1487,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     fastMode: _catalog.fastMode,
                     isReadOnly: isReadOnlyOob,
                     adaptiveStyle: adaptiveStyle,
+                    newFolderFocusNode: _focusRegistry.newFolderFocusNode,
                     fastModeFocusNode: _focusRegistry.fastModeFocusNode,
                     refreshButtonFocusNode:
                         _focusRegistry.refreshButtonFocusNode,
+                    onNewFolder: _showNewFolderDialog,
                     onFastModeChanged: _setFastMode,
                     onRefresh: _handleRefresh,
                   ),
@@ -1776,7 +1794,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   if (_isDraggingNotifier.value) {
                     _isDraggingNotifier.value = false;
                   }
-                  if (_isReadOnlyOobRecovery) return;
+                  if (_isReadOnlyOobRecovery ||
+                      _redirectToUnlockIfVaultLocked()) {
+                    return;
+                  }
                   unawaited(
                     _dropHandler.handleDropDone(
                       context: context,
@@ -1798,23 +1819,26 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           context,
                           outerConstraints,
                         );
-                    final breadcrumbBar = ExplorerBreadcrumbBar(
-                      currentPrefix: currentPrefix,
-                      selectedBucket: selectedBucket,
-                      isCupertino: isCupertino,
-                      isFluent: isFluent,
-                      isReadOnly: isReadOnlyOob,
-                      onNavigateUp: _navigateUp,
-                      onNavigateToPrefix: _navigateToPrefix,
-                      onNewFolder: _showNewFolderDialog,
-                      upButtonFocusNode: _focusRegistry.upButtonFocusNode,
-                      newFolderFocusNode: _focusRegistry.newFolderFocusNode,
-                    );
+                    final breadcrumbBar = currentPrefix.isNotEmpty
+                        ? ExplorerBreadcrumbBar(
+                            currentPrefix: currentPrefix,
+                            selectedBucket: selectedBucket,
+                            isCupertino: isCupertino,
+                            isFluent: isFluent,
+                            isReadOnly: isReadOnlyOob,
+                            onNavigateUp: _navigateUp,
+                            onNavigateToPrefix: _navigateToPrefix,
+                            upButtonFocusNode: _focusRegistry.upButtonFocusNode,
+                          )
+                        : null;
                     return ValueListenableBuilder<bool>(
                       valueListenable: _isDraggingNotifier,
                       child: scrollableExplorerContents,
                       builder: (context, isDragging, contentsChild) {
                         final colorScheme = Theme.of(context).colorScheme;
+                        final showDropBanner = isDragging && !isReadOnlyOob;
+                        final showTopBar =
+                            showDropBanner || breadcrumbBar != null;
                         return AnimatedContainer(
                           duration: const Duration(milliseconds: 200),
                           decoration: BoxDecoration(
@@ -1831,32 +1855,33 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  24,
-                                  20,
-                                  24,
-                                  8,
-                                ),
-                                child: Center(
-                                  child: ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxWidth: isDesktop ? 1000 : 700,
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        if (isDragging && !isReadOnlyOob)
-                                          ExplorerDropHoverBanner(
-                                            currentPrefix: currentPrefix,
-                                          ),
-                                        breadcrumbBar,
-                                      ],
+                              if (showTopBar)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    24,
+                                    20,
+                                    24,
+                                    8,
+                                  ),
+                                  child: Center(
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: isDesktop ? 1000 : 700,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          if (showDropBanner)
+                                            ExplorerDropHoverBanner(
+                                              currentPrefix: currentPrefix,
+                                            ),
+                                          ?breadcrumbBar,
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
                               contentsChild!,
                             ],
                           ),

@@ -34,6 +34,7 @@ class ConnectionView extends StatefulWidget {
   final VoidCallback? onExitOfflineRecovery;
   final VoidCallback? onVaultLocked;
   final int securityRevision;
+  final int focusSealedProfileUnlockRevision;
   final bool isShellSessionAuthenticated;
   final bool? enableDevServerOverride;
   final bool? initialAdvancedManualExpanded;
@@ -118,6 +119,7 @@ class ConnectionView extends StatefulWidget {
     this.onExitOfflineRecovery,
     this.onVaultLocked,
     this.securityRevision = 0,
+    this.focusSealedProfileUnlockRevision = 0,
     this.isShellSessionAuthenticated = false,
     this.enableDevServerOverride,
     this.initialAdvancedManualExpanded,
@@ -142,6 +144,11 @@ class _ConnectionViewState extends State<ConnectionView> {
   final FocusNode _resetLocalDevSandboxFocusNode = FocusNode(
     debugLabel: 'btn_reset_local_dev_sandbox',
   );
+  final FocusNode _localUnlockPassphraseFocusNode = FocusNode(
+    debugLabel: 'input_local_unlock_passphrase',
+  );
+  BuildContext? _unlockPanelScrollContext;
+  BuildContext? _connVaultPassphraseCardContext;
   bool _isRescuingLapsedSubscription = false;
   bool _isGuardianSheetOpen = false;
   late ConnectionTab _selectedTab;
@@ -193,6 +200,47 @@ class _ConnectionViewState extends State<ConnectionView> {
     _auth.addListener(_onAuthChangedForErrorScroll);
     DeepLinkBridge.instance.pendingUri.addListener(_onPendingDeepLink);
     WidgetsBinding.instance.addPostFrameCallback((_) => _onPendingDeepLink());
+    if (widget.focusSealedProfileUnlockRevision > 0) {
+      if (!_isShowingActiveAuthenticatedSession()) {
+        _selectedTab = ConnectionTab.signIn;
+      }
+      _scheduleFocusSealedProfileUnlock();
+    }
+  }
+
+  void _scheduleFocusSealedProfileUnlock() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final unlockCtx = _unlockPanelScrollContext;
+      final connCtx = _connVaultPassphraseCardContext;
+      final targetCtx = (unlockCtx != null && unlockCtx.mounted)
+          ? unlockCtx
+          : (connCtx != null && connCtx.mounted)
+          ? connCtx
+          : null;
+      if (targetCtx != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            targetCtx,
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOut,
+            alignment: 0.15,
+          ),
+        );
+      } else if (_scrollController.hasClients) {
+        unawaited(
+          _scrollController.animateTo(
+            0,
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOut,
+          ),
+        );
+      }
+      if (_localUnlockPassphraseFocusNode.canRequestFocus &&
+          _localUnlockPassphraseFocusNode.context != null) {
+        _localUnlockPassphraseFocusNode.requestFocus();
+      }
+    });
   }
 
   String? _pendingShareDeepLink;
@@ -310,6 +358,16 @@ class _ConnectionViewState extends State<ConnectionView> {
                 _pendingShareDeepLink == null))) {
       _selectedTab = ConnectionTab.signIn;
     }
+    final unlockFocusRequested =
+        widget.focusSealedProfileUnlockRevision !=
+            oldWidget.focusSealedProfileUnlockRevision &&
+        widget.focusSealedProfileUnlockRevision > 0;
+    if (unlockFocusRequested) {
+      if (!_isShowingActiveAuthenticatedSession()) {
+        _selectedTab = ConnectionTab.signIn;
+      }
+      _scheduleFocusSealedProfileUnlock();
+    }
     _auth.setActiveConnectionTabIsAdvanced(
       _selectedTab == ConnectionTab.advanced,
     );
@@ -324,6 +382,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     _confirmPassphraseFocusNode.dispose();
     _startLocalServerFocusNode.dispose();
     _resetLocalDevSandboxFocusNode.dispose();
+    _localUnlockPassphraseFocusNode.dispose();
     _onboardingOptionNotifier.dispose();
     super.dispose();
   }
@@ -1478,12 +1537,34 @@ class _ConnectionViewState extends State<ConnectionView> {
     }
   }
 
+  bool _isShowingActiveAuthenticatedSession() {
+    final isAuthenticatedGatewaySession =
+        (widget.isShellSessionAuthenticated ||
+            _auth.hasAuthenticatedGatewaySession) &&
+        _safeIsGatewaySessionActive(widget.session);
+    final isManifestRecoveryLoggedIn = _safeIsOobRecoveryOnly(widget.session);
+    final sessionHasVaultKey =
+        !widget.session.isDisposed && widget.session.hasVaultKey();
+    final hasBlockingPostUnlockGate =
+        _auth.awaitingRecoveryKitBackup ||
+        _auth.awaitingInitialProfileSeal ||
+        _auth.resealProfileAfterRotationRecommended ||
+        _auth.awaitingConnVaultPassphrase;
+    return ((isAuthenticatedGatewaySession &&
+                (sessionHasVaultKey || !_auth.hasSavedSealedProfile)) ||
+            isManifestRecoveryLoggedIn) &&
+        !hasBlockingPostUnlockGate;
+  }
+
   Widget _buildKeychainPersistenceCard({
     required BuildContext context,
     required bool isActiveSession,
     required bool isManifestRecoveryActive,
   }) {
-    return KeychainPersistenceCard(
+    if (isActiveSession) {
+      _unlockPanelScrollContext = null;
+    }
+    final card = KeychainPersistenceCard(
       session: widget.session,
       unlockPosture: _auth.unlockPosture,
       isActiveSession: isActiveSession,
@@ -1530,6 +1611,18 @@ class _ConnectionViewState extends State<ConnectionView> {
           _auth.lockVault(context, onVaultLocked: widget.onVaultLocked),
       onForgetCredentials: () =>
           _auth.forgetCredentials(context, onVaultLocked: widget.onVaultLocked),
+      localUnlockPassphraseFocusNode: isActiveSession
+          ? null
+          : _localUnlockPassphraseFocusNode,
+    );
+    if (isActiveSession) {
+      return card;
+    }
+    return Builder(
+      builder: (unlockCtx) {
+        _unlockPanelScrollContext = unlockCtx;
+        return card;
+      },
     );
   }
 
@@ -1537,34 +1630,42 @@ class _ConnectionViewState extends State<ConnectionView> {
     required BuildContext context,
     required AppLocalizations l10n,
   }) {
+    if (!_auth.awaitingConnVaultPassphrase) {
+      _connVaultPassphraseCardContext = null;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_auth.awaitingConnVaultPassphrase)
-          ConnVaultPassphraseSetupCard(
-            session: widget.session,
-            bucket: _auth.connImportedBucket,
-            endpoint: _auth.connImportedEndpoint,
-            unlockPosture: _auth.unlockPosture,
-            allowLowEntropyTabletPin: _auth.allowLowEntropyTabletPin,
-            saveProfile: _auth.connSaveProfile,
-            isProbing: _auth.isProbingConnVaultStatus,
-            probeStatus: _auth.connVaultProbeStatus,
-            probeFailed: _auth.connVaultProbeFailed,
-            isBusy: _auth.isBusy,
-            onAllowLowEntropyTabletPinChanged:
-                _auth.setAllowLowEntropyTabletPin,
-            onSaveProfileChanged: _auth.setConnSaveProfile,
-            onSubmit: (passphrase, confirmPassphrase) =>
-                _auth.submitConnVaultPassphraseSetup(
-                  passphrase: passphrase,
-                  confirmPassphrase: confirmPassphrase,
-                  resolveL10n: () => context.l10n,
-                  isMounted: () => mounted,
-                  announce: _announceIfMounted,
-                  onConnected: widget.onConnected,
-                ),
-            onCancel: _auth.cancelConnVaultPassphraseSetup,
+          Builder(
+            builder: (cardCtx) {
+              _connVaultPassphraseCardContext = cardCtx;
+              return ConnVaultPassphraseSetupCard(
+                session: widget.session,
+                bucket: _auth.connImportedBucket,
+                endpoint: _auth.connImportedEndpoint,
+                unlockPosture: _auth.unlockPosture,
+                allowLowEntropyTabletPin: _auth.allowLowEntropyTabletPin,
+                saveProfile: _auth.connSaveProfile,
+                isProbing: _auth.isProbingConnVaultStatus,
+                probeStatus: _auth.connVaultProbeStatus,
+                probeFailed: _auth.connVaultProbeFailed,
+                isBusy: _auth.isBusy,
+                onAllowLowEntropyTabletPinChanged:
+                    _auth.setAllowLowEntropyTabletPin,
+                onSaveProfileChanged: _auth.setConnSaveProfile,
+                onSubmit: (passphrase, confirmPassphrase) =>
+                    _auth.submitConnVaultPassphraseSetup(
+                      passphrase: passphrase,
+                      confirmPassphrase: confirmPassphrase,
+                      resolveL10n: () => context.l10n,
+                      isMounted: () => mounted,
+                      announce: _announceIfMounted,
+                      onConnected: widget.onConnected,
+                    ),
+                onCancel: _auth.cancelConnVaultPassphraseSetup,
+              );
+            },
           )
         else ...[
           KeylessOnboardingCard(
@@ -2176,21 +2277,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                     const SizedBox(height: 20),
                     Builder(
                       builder: (context) {
-                        final isAuthenticatedGatewaySession =
-                            (widget.isShellSessionAuthenticated ||
-                                _auth.hasAuthenticatedGatewaySession) &&
-                            _safeIsGatewaySessionActive(widget.session);
                         final isManifestRecoveryLoggedIn =
                             _safeIsOobRecoveryOnly(widget.session);
-                        final hasBlockingPostUnlockGate =
-                            _auth.awaitingRecoveryKitBackup ||
-                            _auth.awaitingInitialProfileSeal ||
-                            _auth.resealProfileAfterRotationRecommended ||
-                            _auth.awaitingConnVaultPassphrase;
                         final showActiveLoggedInVaultView =
-                            (isAuthenticatedGatewaySession ||
-                                isManifestRecoveryLoggedIn) &&
-                            !hasBlockingPostUnlockGate;
+                            _isShowingActiveAuthenticatedSession();
                         if (showActiveLoggedInVaultView) {
                           return _buildKeychainPersistenceCard(
                             context: context,

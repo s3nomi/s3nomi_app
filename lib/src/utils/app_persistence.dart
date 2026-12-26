@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/app_language.dart';
 import '../rust/api/client.dart';
+import 'diagnostic_logger.dart';
 import 'platform_io.dart';
 import 's3nomi_ffi_validators.dart' show isRustFfiReady;
 import 'web_runtime_config.dart';
@@ -735,9 +736,15 @@ class AppPersistenceService {
         S3NomiSession.restorePersistedVaultEpochStateJson(
           rawJson: rawEpochState,
         );
-      } catch (e) {
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'persistence.vault_epoch_restore',
+          stackTrace: st,
+        );
         debugPrint(
-          'AppPersistenceService.restorePreferencesIntoSession vault epoch restore warning: $e',
+          'AppPersistenceService.restorePreferencesIntoSession vault epoch restore warning: '
+          '${AppDiagnosticLogger.instance.redact('$e')}',
         );
       }
     }
@@ -748,9 +755,15 @@ class AppPersistenceService {
         isRustFfiReady) {
       try {
         restorePersistedUpdaterMaxSeq(seq: persistedSeq);
-      } catch (e) {
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'persistence.updater_seq_restore',
+          stackTrace: st,
+        );
         debugPrint(
-          'AppPersistenceService.restorePreferencesIntoSession updater max seq restore warning: $e',
+          'AppPersistenceService.restorePreferencesIntoSession updater max seq restore warning: '
+          '${AppDiagnosticLogger.instance.redact('$e')}',
         );
       }
     }
@@ -908,9 +921,15 @@ class AppPersistenceService {
     if (!isWebEnvironment && isRustFfiReady) {
       try {
         deletedNative = await deleteNativeSealedProfile(customPath: customPath);
-      } catch (e) {
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'persistence.wipe_sealed_profile',
+          stackTrace: st,
+        );
         debugPrint(
-          'AppPersistenceService.wipeSealedLocalProfile native delete warning: $e',
+          'AppPersistenceService.wipeSealedLocalProfile native delete warning: '
+          '${AppDiagnosticLogger.instance.redact('$e')}',
         );
       }
     }
@@ -955,9 +974,15 @@ class AppPersistenceService {
       }
       try {
         candidateSeq = exportPersistedUpdaterMaxSeq();
-      } catch (e) {
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'persistence.updater_seq_export',
+          stackTrace: st,
+        );
         debugPrint(
-          'AppPersistenceService.persistUpdaterMaxSeenSeq export warning: $e',
+          'AppPersistenceService.persistUpdaterMaxSeenSeq export warning: '
+          '${AppDiagnosticLogger.instance.redact('$e')}',
         );
         return Future<void>.value();
       }
@@ -986,9 +1011,15 @@ class AppPersistenceService {
     final String raw;
     try {
       raw = S3NomiSession.exportPersistedVaultEpochStateJson();
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'persistence.vault_epoch_export',
+        stackTrace: st,
+      );
       debugPrint(
-        'AppPersistenceService.persistVaultEpochState export warning: $e',
+        'AppPersistenceService.persistVaultEpochState export warning: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
       );
       return Future<void>.value();
     }

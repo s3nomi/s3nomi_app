@@ -7,8 +7,8 @@ import '../../constants/widget_keys.dart';
 import '../../utils/accessibility.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 
-/// Renders the breadcrumb navigation bar and "New Folder" action
-/// tailored to Cupertino, Fluent, and Material shells.
+/// Renders the breadcrumb navigation bar tailored to Cupertino, Fluent, and
+/// Material shells.
 class ExplorerBreadcrumbBar extends StatelessWidget {
   final String currentPrefix;
   final String selectedBucket;
@@ -17,9 +17,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
   final bool isReadOnly;
   final VoidCallback onNavigateUp;
   final ValueChanged<String> onNavigateToPrefix;
-  final VoidCallback onNewFolder;
   final FocusNode? upButtonFocusNode;
-  final FocusNode? newFolderFocusNode;
 
   const ExplorerBreadcrumbBar({
     super.key,
@@ -30,9 +28,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     this.isReadOnly = false,
     required this.onNavigateUp,
     required this.onNavigateToPrefix,
-    required this.onNewFolder,
     this.upButtonFocusNode,
-    this.newFolderFocusNode,
   });
 
   @override
@@ -166,238 +162,121 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                 )
               : const Icon(Icons.chevron_right, size: 16, color: Colors.grey));
 
-    Widget newFolderButton;
-    if (isCupertino) {
-      newFolderButton = Tooltip(
-        message: l10n.createNewFolderSemantic,
-        child: cupertino.CupertinoButton(
-          key: AppKeys.btnNewFolder,
-          focusNode: newFolderFocusNode,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          minimumSize: const Size(120, 48),
-          color: isDark ? const Color(0xFF2C2C2E) : const Color(0xFFD1D1D6),
-          borderRadius: BorderRadius.circular(8),
-          onPressed: onNewFolder,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                cupertino.CupertinoIcons.folder_badge_plus,
-                size: 16,
-                color: isDark ? Colors.white : Colors.black87,
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  l10n.newFolderButton,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    } else if (isFluent) {
-      newFolderButton = ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 120, minHeight: 48),
-        child: Tooltip(
-          message: l10n.createNewFolderSemantic,
-          child: fluent.Button(
-            key: AppKeys.btnNewFolder,
-            focusNode: newFolderFocusNode,
-            onPressed: onNewFolder,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(fluent.FluentIcons.new_folder, size: 14),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    l10n.newFolderButton,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontFamily: AdaptiveShellStyle.fluentFontFamily,
-                      fontSize: 13,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    } else {
-      newFolderButton = Tooltip(
-        message: l10n.createNewFolderSemantic,
-        child: OutlinedButton.icon(
-          key: AppKeys.btnNewFolder,
-          focusNode: newFolderFocusNode,
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(120, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          ),
-          onPressed: onNewFolder,
-          icon: const Icon(Icons.create_new_folder_outlined, size: 16),
-          label: Text(l10n.newFolderButton),
-        ),
-      );
-    }
-    newFolderButton = Focus(skipTraversal: true, child: newFolderButton);
-
     final seenSegmentNames = <String>{'root'};
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: containerDecoration,
-      child: LayoutBuilder(
-        builder: (context, barConstraints) {
-          final maxNewFolderWidth = barConstraints.maxWidth.isFinite
-              ? (barConstraints.maxWidth * 0.52).clamp(96.0, 240.0)
-              : 240.0;
-          return Row(
-            children: [
-              if (currentPrefix.isNotEmpty)
-                Semantics(
-                  button: true,
-                  attributedLabel: AppAccessibility.attributed(
-                    context,
-                    l10n.navigateToParentFolderSemantic,
-                  ),
-                  child: upButton,
-                ),
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Semantics(
-                        button: true,
-                        selected: currentPrefix.isEmpty,
-                        attributedLabel: AppAccessibility.attributed(
-                          context,
-                          selectedBucket.isNotEmpty
-                              ? selectedBucket
-                              : l10n.rootCrumbLabel,
+      child: Row(
+        children: [
+          if (currentPrefix.isNotEmpty)
+            Semantics(
+              button: true,
+              attributedLabel: AppAccessibility.attributed(
+                context,
+                l10n.navigateToParentFolderSemantic,
+              ),
+              child: upButton,
+            ),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Semantics(
+                    button: true,
+                    selected: currentPrefix.isEmpty,
+                    attributedLabel: AppAccessibility.attributed(
+                      context,
+                      l10n.rootCrumbLabel,
+                    ),
+                    child: InkWell(
+                      key: AppKeys.crumbRoot,
+                      onTap: () => onNavigateToPrefix(''),
+                      borderRadius: BorderRadius.circular(4),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
                         ),
-                        child: InkWell(
-                          key: AppKeys.crumbRoot,
-                          onTap: () => onNavigateToPrefix(''),
-                          borderRadius: BorderRadius.circular(4),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              minWidth: 48,
-                              minHeight: 48,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 4,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              rootIcon,
+                              const SizedBox(width: 4),
+                              Text(
+                                l10n.rootCrumbLabel,
+                                style: TextStyle(
+                                  fontFamily: fontFamily,
+                                  fontWeight: currentPrefix.isEmpty
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                  color: currentPrefix.isEmpty
+                                      ? activeCrumbColor
+                                      : Theme.of(context).colorScheme.onSurface,
+                                ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  rootIcon,
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    selectedBucket.isNotEmpty
-                                        ? selectedBucket
-                                        : l10n.rootCrumbLabel,
-                                    style: TextStyle(
-                                      fontFamily: fontFamily,
-                                      fontWeight: currentPrefix.isEmpty
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                      color: currentPrefix.isEmpty
-                                          ? activeCrumbColor
-                                          : Theme.of(context)
-                                                .colorScheme
-                                                .onSurface,
-                                    ),
-                                  ),
-                                ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  for (final seg in segments) ...[
+                    chevronIcon,
+                    Semantics(
+                      button: true,
+                      selected: seg.value == currentPrefix,
+                      attributedLabel: AppAccessibility.attributed(
+                        context,
+                        seg.key,
+                      ),
+                      child: InkWell(
+                        key: AppKeys.breadcrumbSegment(
+                          seenSegmentNames.add(seg.key) ? seg.key : seg.value,
+                        ),
+                        onTap: () => onNavigateToPrefix(seg.value),
+                        borderRadius: BorderRadius.circular(4),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Center(
+                              child: Text(
+                                seg.key,
+                                style: TextStyle(
+                                  fontFamily: fontFamily,
+                                  fontWeight: seg.value == currentPrefix
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                  color: seg.value == currentPrefix
+                                      ? activeCrumbColor
+                                      : Theme.of(context).colorScheme.onSurface,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                      for (final seg in segments) ...[
-                        chevronIcon,
-                        Semantics(
-                          button: true,
-                          selected: seg.value == currentPrefix,
-                          attributedLabel: AppAccessibility.attributed(
-                            context,
-                            seg.key,
-                          ),
-                          child: InkWell(
-                            key: AppKeys.breadcrumbSegment(
-                              seenSegmentNames.add(seg.key)
-                                  ? seg.key
-                                  : seg.value,
-                            ),
-                            onTap: () => onNavigateToPrefix(seg.value),
-                            borderRadius: BorderRadius.circular(4),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                minWidth: 48,
-                                minHeight: 48,
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 4,
-                                ),
-                                child: Center(
-                                  child: Text(
-                                    seg.key,
-                                    style: TextStyle(
-                                      fontFamily: fontFamily,
-                                      fontWeight: seg.value == currentPrefix
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                      color: seg.value == currentPrefix
-                                          ? activeCrumbColor
-                                          : Theme.of(context)
-                                                .colorScheme
-                                                .onSurface,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              if (!isReadOnly) ...[
-                const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: maxNewFolderWidth),
-                  child: Semantics(
-                    button: true,
-                    attributedLabel: AppAccessibility.attributed(
-                      context,
-                      l10n.createNewFolderSemantic,
                     ),
-                    child: newFolderButton,
-                  ),
-                ),
-              ],
-            ],
-          );
-        },
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

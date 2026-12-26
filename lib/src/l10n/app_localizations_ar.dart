@@ -1237,8 +1237,8 @@ class AppLocalizationsAr extends AppLocalizations {
   }
 
   @override
-  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
-    return 'محتويات الجذر في $bucket ($folderCount مجلدات، $fileCount ملفات)';
+  String rootContentsHeader(int folderCount, int fileCount) {
+    return '$folderCount مجلدات، $fileCount ملفات';
   }
 
   @override
@@ -1482,14 +1482,6 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get credentialPersistenceSectionTitle =>
       'سلسلة مفاتيح النظام وقفل الخزنة';
-
-  @override
-  String get webKeychainUnavailableNotice =>
-      'يتم حفظ إعدادات الملف الشخصي والمظهر غير الحساسة محلياً. تبقى الأسرار في الذاكرة فقط ولا تُكتب أبداً في تخزين المتصفح localStorage.';
-
-  @override
-  String get desktopKeychainUnavailableNotice =>
-      'خدمة سلسلة مفاتيح النظام غير متاحة في هذه الجلسة. تبقى الأسرار في الذاكرة فقط.';
 
   @override
   String get lockVaultButton => 'قفل الخزنة';
@@ -2528,10 +2520,6 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get vaultPostureSealedProfileTitle =>
       'ملف تعريف محلي مختوم (.s3nomi-profile.v3)';
-
-  @override
-  String get vaultPostureSealedProfileSubtitle =>
-      'يشفر بيانات الاعتماد ومفتاح الخزنة على القرص باستخدام عبارة فتح قفل محلية Argon2id بسعة 64 MiB وحقبة أمان مضادة للرجوع لإصدار أقدم.';
 
   @override
   String get vaultPostureEphemeralTitle => 'مؤقت';

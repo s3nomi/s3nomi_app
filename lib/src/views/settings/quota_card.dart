@@ -8,6 +8,7 @@ import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Adaptive Tenant Storage Quota card unifying Material, Cupertino, and Fluent
@@ -366,8 +367,15 @@ class _SettingsQuotaCardState extends State<SettingsQuotaCard> {
       session.applyGatewaySnapshot(snapshot: meta);
       _lastProcessedUtcMonthKey = _currentUtcMonthKey();
       setState(() {});
-    } catch (e) {
-      debugPrint('SettingsQuotaCard month-rollover metadata refresh error: $e');
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'quota_refresh',
+        stackTrace: st,
+      );
+      debugPrint(
+        'SettingsQuotaCard month-rollover metadata refresh error: ${AppDiagnosticLogger.instance.redact('$e')}',
+      );
     } finally {
       if (opEpoch == _refreshEpoch) {
         _refreshInFlight = false;

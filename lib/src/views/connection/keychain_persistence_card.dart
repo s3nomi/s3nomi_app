@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
-import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../../constants/widget_keys.dart';
@@ -67,6 +67,7 @@ class KeychainPersistenceCard extends StatelessWidget {
   final VoidCallback? onExitOfflineRecovery;
   final VoidCallback onLockVault;
   final VoidCallback? onForgetCredentials;
+  final FocusNode? localUnlockPassphraseFocusNode;
 
   const KeychainPersistenceCard({
     super.key,
@@ -101,6 +102,7 @@ class KeychainPersistenceCard extends StatelessWidget {
     this.onExitOfflineRecovery,
     required this.onLockVault,
     this.onForgetCredentials,
+    this.localUnlockPassphraseFocusNode,
   });
 
   Widget _buildSessionActions({
@@ -172,12 +174,6 @@ class KeychainPersistenceCard extends StatelessWidget {
     final headerTitleColor = (style.isCupertino || useFluent)
         ? (style.isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A))
         : theme.colorScheme.onSurface;
-    final infoIcon = style.isCupertino
-        ? cupertino.CupertinoIcons.info
-        : (useFluent ? fluent.FluentIcons.info : Icons.info_outline);
-    final noticeBg = (style.isCupertino || useFluent)
-        ? (style.isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9))
-        : theme.colorScheme.surfaceContainerHighest.withAlpha(80);
     final noticeFg = (style.isCupertino || useFluent)
         ? style.mutedTextColor
         : theme.colorScheme.onSurfaceVariant;
@@ -231,9 +227,9 @@ class KeychainPersistenceCard extends StatelessWidget {
         ? (isManifestRecoveryActive
               ? l10n.activeManifestRecoverySessionSubtitle
               : l10n.vaultPostureSectionTitle)
-        : l10n.vaultPostureSealedProfileSubtitle;
+        : null;
 
-    return buildAdaptivePostureCard(
+    final card = buildAdaptivePostureCard(
       context: context,
       style: style,
       useFluent: useFluent,
@@ -263,44 +259,18 @@ class KeychainPersistenceCard extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              subtitleText,
-              softWrap: true,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: noticeFg,
-                fontFamily: style.fontFamily,
+            if (subtitleText != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                subtitleText,
+                softWrap: true,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: noticeFg,
+                  fontFamily: style.fontFamily,
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Container(
-              key: AppKeys.noticeKeychainUnavailable,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: noticeBg,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(infoIcon, size: 18, color: noticeFg),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      kIsWeb
-                          ? l10n.webKeychainUnavailableNotice
-                          : l10n.desktopKeychainUnavailableNotice,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: noticeFg,
-                        fontFamily: style.fontFamily,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            ],
             if (isActiveSession || hasSavedSealedProfile) ...[
               const SizedBox(height: 8),
               SealedLocalProfilePosturePanel(
@@ -318,6 +288,7 @@ class KeychainPersistenceCard extends StatelessWidget {
                 wipeFeedbackMessage: sealedProfileWipeMessage,
                 wipeFeedbackSucceeded: sealedProfileWipeSucceeded,
                 onDismissWipeFeedback: onDismissSealedProfileWipeFeedback,
+                localUnlockPassphraseFocusNode: localUnlockPassphraseFocusNode,
                 onAllowLowEntropyTabletPinChanged:
                     onAllowLowEntropyTabletPinChanged,
                 onWebSealedProfileConsentChanged:
@@ -338,5 +309,6 @@ class KeychainPersistenceCard extends StatelessWidget {
         ),
       ),
     );
+    return card;
   }
 }

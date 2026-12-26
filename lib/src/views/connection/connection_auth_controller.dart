@@ -644,7 +644,12 @@ class ConnectionAuthController extends ChangeNotifier {
     final String generated;
     try {
       generated = generateQuantumSafePassphrase();
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'passphrase_generate',
+        stackTrace: st,
+      );
       _setValidationFailure(S3nomiErrorFormatter.format(e, l10n), announce);
       return false;
     }
@@ -3985,7 +3990,12 @@ class ConnectionAuthController extends ChangeNotifier {
 
     try {
       validateEndpoint(endpoint: cfg.endpoint);
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'connection_validation',
+        stackTrace: st,
+      );
       _setValidationFailure(
         l10n.invalidEndpointConfig(S3nomiErrorFormatter.format(e, l10n)),
         announce,
@@ -4001,7 +4011,12 @@ class ConnectionAuthController extends ChangeNotifier {
     if (cfg.tenant.isNotEmpty) {
       try {
         validateTenantName(name: cfg.tenant);
-      } catch (e) {
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'connection_validation',
+          stackTrace: st,
+        );
         _setValidationFailure(
           l10n.invalidTenantConfig(S3nomiErrorFormatter.format(e, l10n)),
           announce,
@@ -4013,7 +4028,12 @@ class ConnectionAuthController extends ChangeNotifier {
     if (cfg.bucket.isNotEmpty) {
       try {
         validateBucketName(name: cfg.bucket);
-      } catch (e) {
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'connection_validation',
+          stackTrace: st,
+        );
         _setValidationFailure(
           l10n.invalidBucketConfig(S3nomiErrorFormatter.format(e, l10n)),
           announce,

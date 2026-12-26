@@ -17,6 +17,7 @@ import '../../utils/accessibility.dart';
 import '../../utils/android_saf_bridge.dart';
 import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart' show s3SanitizeBridgeFilename;
@@ -206,6 +207,7 @@ Widget buildAdaptivePostureTextField({
   required bool useFluent,
   required Key fieldKey,
   required TextEditingController controller,
+  FocusNode? focusNode,
   required String labelText,
   String? hintText,
   String? semanticLabel,
@@ -251,6 +253,7 @@ Widget buildAdaptivePostureTextField({
           child: cupertino.CupertinoTextField(
             key: fieldKey,
             controller: controller,
+            focusNode: focusNode,
             enabled: enabled,
             obscureText: obscureText,
             enableSuggestions: false,
@@ -328,6 +331,7 @@ Widget buildAdaptivePostureTextField({
           child: fluent.TextBox(
             key: fieldKey,
             controller: controller,
+            focusNode: focusNode,
             enabled: enabled,
             obscureText: obscureText,
             enableSuggestions: false,
@@ -375,6 +379,7 @@ Widget buildAdaptivePostureTextField({
     child: TextField(
       key: fieldKey,
       controller: controller,
+      focusNode: focusNode,
       enabled: enabled,
       obscureText: obscureText,
       enableSuggestions: false,
@@ -874,7 +879,13 @@ class _ColdRecoveryKitPosturePanelState
         _pickedGuardianShares.addAll(result.buffers);
         _pickedGuardianFileNames.addAll(result.names);
       });
-    } catch (e) {
+    } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'vault_posture',
+        stackTrace: st,
+      );
       if (mounted) {
         widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
       }
@@ -898,7 +909,13 @@ class _ColdRecoveryKitPosturePanelState
           bytes.fillRange(0, bytes.length, 0);
         }
       }
-    } catch (e) {
+    } catch (e, st) {
+      if (S3nomiErrorFormatter.isCancelled(e)) return;
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'vault_posture',
+        stackTrace: st,
+      );
       if (mounted) {
         widget.onLocalError(S3nomiErrorFormatter.format(e, context.l10n));
       }
@@ -1240,6 +1257,7 @@ class SealedLocalProfilePosturePanel extends StatefulWidget {
   final String? wipeFeedbackMessage;
   final bool wipeFeedbackSucceeded;
   final VoidCallback? onDismissWipeFeedback;
+  final FocusNode? localUnlockPassphraseFocusNode;
   final ValueChanged<bool> onAllowLowEntropyTabletPinChanged;
   final ValueChanged<bool> onWebSealedProfileConsentChanged;
   final Future<void> Function(String localPassphrase) onUnlockSealedProfile;
@@ -1260,6 +1278,7 @@ class SealedLocalProfilePosturePanel extends StatefulWidget {
     this.wipeFeedbackMessage,
     this.wipeFeedbackSucceeded = false,
     this.onDismissWipeFeedback,
+    this.localUnlockPassphraseFocusNode,
     required this.onAllowLowEntropyTabletPinChanged,
     required this.onWebSealedProfileConsentChanged,
     required this.onUnlockSealedProfile,
@@ -1555,6 +1574,7 @@ class _SealedLocalProfilePosturePanelState
                 useFluent: useFluent,
                 fieldKey: AppKeys.inputLocalUnlockPassphrase,
                 controller: _localPassCtrl,
+                focusNode: widget.localUnlockPassphraseFocusNode,
                 enabled: !widget.isBusy,
                 obscureText: !_showLocalPass,
                 labelText: l10n.localUnlockPassphraseLabel,
@@ -1934,7 +1954,12 @@ class _SaveCompleteRecoveryKitGateCardState
           });
         }
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'recovery_kit_export',
+        stackTrace: st,
+      );
       if (mounted) {
         setState(() {
           _gateFeedback = S3nomiErrorFormatter.format(e, context.l10n);

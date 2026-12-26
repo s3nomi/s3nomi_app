@@ -345,7 +345,7 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
                   datamap: dm,
                 );
                 break;
-              } catch (e) {
+              } catch (e, st) {
                 if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) {
                   isCancelled = true;
                   break;
@@ -363,6 +363,11 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
                     ctx.isSameBucket) {
                   continue;
                 }
+                AppDiagnosticLogger.instance.recordOperationalError(
+                  e,
+                  source: 'folder_upload',
+                  stackTrace: st,
+                );
                 lastError = e;
                 errorCount++;
                 forceNotify = true;
@@ -435,11 +440,16 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
               ctx.session.addObject(item: marker, bucket: ctx.bucket);
             }
           }
-        } catch (e) {
+        } catch (e, st) {
           if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) {
             isCancelled = true;
             break;
           }
+          AppDiagnosticLogger.instance.recordOperationalError(
+            e,
+            source: 'folder_upload',
+            stackTrace: st,
+          );
           lastError = e;
           errorCount++;
         }
@@ -519,11 +529,19 @@ class PosixIsolateUploadSource implements UploadFolderSource {
       try {
         res = await compute(scanDirectoryWorker, scanArgs);
       } catch (err, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          err,
+          source: 'transfer.directory_scan_isolate',
+          stackTrace: st,
+        );
+        final redactedScanErr = AppDiagnosticLogger.instance.redact(
+          '$err\n$st',
+        );
         debugPrint(
-          'Directory scan isolate error: $err\n$st; running direct scan',
+          'Directory scan isolate error: $redactedScanErr; running direct scan',
         );
         logStderr(
-          'Directory scan isolate error: $err\n$st; running direct scan',
+          'Directory scan isolate error: $redactedScanErr; running direct scan',
         );
         res = scanDirectoryWorker(scanArgs);
       }
@@ -839,10 +857,16 @@ class PosixIsolateUploadSource implements UploadFolderSource {
               .split('\n')
               .first
               .trim();
-          lastError = c != null ? S3nomiError(code: c, message: s) : s;
+          final fatalErr = c != null ? S3nomiError(code: c, message: s) : s;
+          lastError = fatalErr;
           errorCount += (msg['remainingCount'] as int?) ?? 1;
           if (c == S3nomiErrorCode.cancelled) {
             anyCancelled = true;
+          } else {
+            AppDiagnosticLogger.instance.recordOperationalError(
+              fatalErr,
+              source: 'folder_upload.worker_fatal',
+            );
           }
           if (externalWorker) {
             flushUi(syncRust: true);
@@ -1514,7 +1538,12 @@ class FolderUploadCoordinator {
                     }
                     created++;
                   }
-                } catch (e) {
+                } catch (e, st) {
+                  AppDiagnosticLogger.instance.recordOperationalError(
+                    e,
+                    source: 'folder_upload',
+                    stackTrace: st,
+                  );
                   err = e;
                   errors++;
                 }
@@ -1867,8 +1896,11 @@ class FolderUploadCoordinator {
         );
       }
     } catch (e, st) {
-      debugPrint('Folder picker upload error: $e\n$st');
-      logStderr('Folder picker upload error: $e\n$st');
+      if (!S3nomiErrorFormatter.isCancelled(e)) {
+        final redactedErr = AppDiagnosticLogger.instance.redact('$e\n$st');
+        debugPrint('Folder picker upload error: $redactedErr');
+        logStderr('Folder picker upload error: $redactedErr');
+      }
       AppDiagnosticLogger.instance.recordOperationalError(
         e,
         source: 'folder_upload',

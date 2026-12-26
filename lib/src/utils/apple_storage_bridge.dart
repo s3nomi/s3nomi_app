@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api/client.dart';
+import 'diagnostic_logger.dart';
 import 'platform_io.dart';
 import 's3nomi_ffi_validators.dart';
 import 'streaming_download_pump.dart';
@@ -72,8 +73,16 @@ abstract final class AppleStorageBridge {
       )) {
         try {
           listener();
-        } catch (e) {
-          debugPrint('AppleStorageBridge expiration listener error: $e');
+        } catch (e, st) {
+          AppDiagnosticLogger.instance.recordOperationalError(
+            e,
+            source: 'apple_storage.expiration_listener',
+            stackTrace: st,
+          );
+          debugPrint(
+            'AppleStorageBridge expiration listener error: '
+            '${AppDiagnosticLogger.instance.redact('$e')}',
+          );
         }
       }
       return true;
@@ -114,8 +123,16 @@ abstract final class AppleStorageBridge {
       );
     } on MissingPluginException {
       return null;
-    } on PlatformException catch (e) {
-      debugPrint('AppleStorageBridge.beginBackgroundTransferTask error: $e');
+    } on PlatformException catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'apple_storage.background_task_begin',
+        stackTrace: st,
+      );
+      debugPrint(
+        'AppleStorageBridge.beginBackgroundTransferTask error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
       return null;
     }
   }
@@ -130,8 +147,16 @@ abstract final class AppleStorageBridge {
       );
     } on MissingPluginException {
       // Headless widget tests without a registered mock channel.
-    } on PlatformException catch (e) {
-      debugPrint('AppleStorageBridge.endBackgroundTransferTask error: $e');
+    } on PlatformException catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'apple_storage.background_task_end',
+        stackTrace: st,
+      );
+      debugPrint(
+        'AppleStorageBridge.endBackgroundTransferTask error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
     }
   }
 
@@ -148,11 +173,25 @@ abstract final class AppleStorageBridge {
       }
     } on MissingPluginException {
       // Headless widget tests without a registered mock channel fall back to Rust resolution.
-    } on PlatformException catch (e) {
-      debugPrint('AppleStorageBridge.initAppleDownloadsDirBridge error: $e');
-    } catch (e) {
+    } on PlatformException catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'apple_storage.downloads_dir',
+        stackTrace: st,
+      );
       debugPrint(
-        'AppleStorageBridge.initAppleDownloadsDirBridge unexpected error: $e',
+        'AppleStorageBridge.initAppleDownloadsDirBridge error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'apple_storage.downloads_dir',
+        stackTrace: st,
+      );
+      debugPrint(
+        'AppleStorageBridge.initAppleDownloadsDirBridge unexpected error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
       );
     }
     return null;

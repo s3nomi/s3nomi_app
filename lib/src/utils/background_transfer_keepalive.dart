@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'android_saf_bridge.dart';
 import 'apple_storage_bridge.dart';
+import 'diagnostic_logger.dart';
 
 typedef BackgroundLeaseBeginCallback = Future<int?> Function({String? reason});
 typedef BackgroundLeaseEndCallback = Future<void> Function(int? handleId);
@@ -164,8 +165,16 @@ class BackgroundTransferKeepalive {
         }
         _unregisterNativeExpirationIfIdle();
       }
-    } catch (e) {
-      debugPrint('BackgroundTransferKeepalive transition error: $e');
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'keepalive.transition',
+        stackTrace: st,
+      );
+      debugPrint(
+        'BackgroundTransferKeepalive transition error: '
+        '${AppDiagnosticLogger.instance.redact('$e')}',
+      );
     }
   }
 
@@ -208,9 +217,15 @@ class BackgroundTransferKeepalive {
     _nativeActive = false;
     if (handle != null) {
       unawaited(
-        _endNative(handle).catchError((Object e) {
+        _endNative(handle).catchError((Object e, StackTrace st) {
+          AppDiagnosticLogger.instance.recordOperationalError(
+            e,
+            source: 'keepalive.post_expiration_end',
+            stackTrace: st,
+          );
           debugPrint(
-            'BackgroundTransferKeepalive post-expiration end error: $e',
+            'BackgroundTransferKeepalive post-expiration end error: '
+            '${AppDiagnosticLogger.instance.redact('$e')}',
           );
         }),
       );
@@ -218,8 +233,16 @@ class BackgroundTransferKeepalive {
     for (final listener in List<VoidCallback>.from(_expirationListeners)) {
       try {
         listener();
-      } catch (e) {
-        debugPrint('BackgroundTransferKeepalive expiration listener error: $e');
+      } catch (e, st) {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'keepalive.expiration_listener',
+          stackTrace: st,
+        );
+        debugPrint(
+          'BackgroundTransferKeepalive expiration listener error: '
+          '${AppDiagnosticLogger.instance.redact('$e')}',
+        );
       }
     }
   }

@@ -162,13 +162,14 @@ void main() {
     expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
     await tester.tap(find.byKey(AppKeys.folderTile(0)));
     await tester.pumpAndSettle();
+    expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
     expect(
       find.byKey(AppKeys.breadcrumbSegment('enterprise_docs')),
       findsOneWidget,
     );
     await tester.tap(find.byKey(AppKeys.btnNavigateUp));
     await tester.pumpAndSettle();
-    expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
+    expect(find.byKey(AppKeys.crumbRoot), findsNothing);
 
     // 3. Cryptographic Payload Studio: Slice chunk, encrypt (H >= 7.9), and upload object
     await tester.tap(find.byKey(AppKeys.fabUpload));
@@ -264,8 +265,12 @@ void main() {
     // 6. Settings & Multi-Design System Shells: Dark Mode, Themes, Cupertino & Fluent UI
     await tester.tap(find.byKey(AppKeys.openSettingsButton));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(AppKeys.themeModeDark));
     await tester.tap(find.byKey(AppKeys.themeModeDark));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(AppKeys.colorPreset('forestEmerald')),
+    );
     await tester.tap(find.byKey(AppKeys.colorPreset('forestEmerald')));
     await tester.pumpAndSettle();
 
@@ -283,6 +288,7 @@ void main() {
 
     await tester.tap(find.byKey(AppKeys.openSettingsButton));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(AppKeys.themeModeLight));
     await tester.tap(find.byKey(AppKeys.themeModeLight));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(AppKeys.designSystemMaterial));

@@ -9,6 +9,7 @@ import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
+import '../utils/diagnostic_logger.dart';
 import '../utils/path_collision_guard.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
@@ -269,7 +270,7 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
                       continue;
                     }
                     downloaded++;
-                  } catch (e) {
+                  } catch (e, st) {
                     final errCode = S3nomiErrorFormatter.codeOf(e);
                     failed++;
                     if (!passRaw &&
@@ -277,10 +278,18 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
                       collectBespokeFailures.add(obj);
                       lastBespokeError = e;
                     } else {
+                      AppDiagnosticLogger.instance.recordOperationalError(
+                        e,
+                        source: 'folder_download',
+                        stackTrace: st,
+                      );
                       lastOtherError = e;
                       lastOtherErrorCode = errCode;
                     }
-                    debugPrint('Failed to download ${obj.key}: $e');
+                    debugPrint(
+                      'Failed to download object: '
+                      '${AppDiagnosticLogger.instance.redact('$e')}',
+                    );
                   }
 
                   final processed = downloaded + failed;
@@ -1070,7 +1079,7 @@ class FolderDownloadCoordinator {
           isExplorerMounted: host.isMounted,
         );
       }, reason: 'download_folder');
-    } catch (e) {
+    } catch (e, st) {
       if (!effectiveRaw &&
           confirmForceRawCiphertext != null &&
           S3nomiErrorFormatter.codeOf(e) ==
@@ -1078,9 +1087,16 @@ class FolderDownloadCoordinator {
           context.mounted &&
           host.isSameBucketSession(initialBucket, initialBucketGen)) {
         shouldPromptForceRaw = true;
-      } else if (context.mounted &&
-          host.isSameBucketSession(initialBucket, initialBucketGen)) {
-        controller.showFolderDownloadErrorFeedback(context, e);
+      } else {
+        AppDiagnosticLogger.instance.recordOperationalError(
+          e,
+          source: 'folder_download',
+          stackTrace: st,
+        );
+        if (context.mounted &&
+            host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          controller.showFolderDownloadErrorFeedback(context, e);
+        }
       }
     } finally {
       if (host.bucketSwitchGeneration == initialBucketGen &&

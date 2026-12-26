@@ -1244,8 +1244,8 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
-    return 'Корень бакета $bucket (папок: $folderCount, файлов: $fileCount)';
+  String rootContentsHeader(int folderCount, int fileCount) {
+    return 'Папок: $folderCount, файлов: $fileCount';
   }
 
   @override
@@ -1496,14 +1496,6 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get credentialPersistenceSectionTitle =>
       'Системная связка ключей и блокировка сейфа';
-
-  @override
-  String get webKeychainUnavailableNotice =>
-      'Неконфиденциальные настройки профиля и оформления сохраняются локально. Секреты хранятся строго в оперативной памяти и никогда не записываются в localStorage браузера.';
-
-  @override
-  String get desktopKeychainUnavailableNotice =>
-      'Служба системной связки ключей недоступна в этом сеансе. Секреты хранятся строго в памяти.';
 
   @override
   String get lockVaultButton => 'Заблокировать сейф';
@@ -2555,10 +2547,6 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get vaultPostureSealedProfileTitle =>
       'Запечатанный локальный профиль (.s3nomi-profile.v3)';
-
-  @override
-  String get vaultPostureSealedProfileSubtitle =>
-      'Шифрует учётные данные и ключ сейфа на диске локальной фразой разблокировки Argon2id (64 MiB) и эпохой безопасности с защитой от отката.';
 
   @override
   String get vaultPostureEphemeralTitle => 'Временный';

@@ -696,4 +696,307 @@ void main() {
       },
     );
   });
+
+  group('Appearance language ordering and compact theme brightness buttons', () {
+    testWidgets(
+      'lays out brightness mode buttons horizontally at compact intrinsic widths, switches modes on tap, and keeps >= 48dp tap targets on desktop and mobile widths',
+      (WidgetTester tester) async {
+        for (final width in const [800.0, 375.0]) {
+          tester.view.physicalSize = Size(width, 900);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
+          final selectedModes = <AppThemeMode>[];
+          var currentMode = AppThemeMode.system;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('appearance_layout_$width'),
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: const Locale('en'),
+              home: Scaffold(
+                body: StatefulBuilder(
+                  builder: (context, setState) {
+                    return SingleChildScrollView(
+                      child: SettingsAppearanceSection(
+                        currentThemeMode: currentMode,
+                        currentColorPreset: AppColorPreset.oceanBlue,
+                        currentLayoutPref: AppScreenLayoutPreference.auto,
+                        currentDesignSystem: AppDesignSystem.auto,
+                        onThemeModeSelected: (mode) {
+                          selectedModes.add(mode);
+                          setState(() => currentMode = mode);
+                        },
+                        onColorPresetSelected: (_) {},
+                        onLayoutPrefSelected: (_) {},
+                        onDesignSystemSelected: (_) {},
+                        onLanguageSelected: (_) {},
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(tester.takeException(), isNull, reason: 'width=$width');
+
+          final languageFinder = find.byKey(AppKeys.languagePrefSystem);
+          final systemFinder = find.byKey(AppKeys.themeModeSystem);
+          final lightFinder = find.byKey(AppKeys.themeModeLight);
+          final darkFinder = find.byKey(AppKeys.themeModeDark);
+
+          expect(languageFinder, findsOneWidget);
+          expect(systemFinder, findsOneWidget);
+          expect(lightFinder, findsOneWidget);
+          expect(darkFinder, findsOneWidget);
+
+          final languageRect = tester.getRect(languageFinder);
+          final systemRect = tester.getRect(systemFinder);
+          final lightRect = tester.getRect(lightFinder);
+          final darkRect = tester.getRect(darkFinder);
+
+          // Language section must render above Theme Brightness Mode.
+          expect(
+            languageRect.top,
+            lessThan(systemRect.top),
+            reason: 'width=$width',
+          );
+
+          // Brightness buttons must use a Wrap containing compact inline Rows.
+          expect(
+            find.ancestor(of: systemFinder, matching: find.byType(Wrap)),
+            findsOneWidget,
+            reason: 'width=$width',
+          );
+          for (final finder in [systemFinder, lightFinder, darkFinder]) {
+            final row = tester.widget<Row>(
+              find.descendant(of: finder, matching: find.byType(Row)),
+            );
+            expect(
+              row.mainAxisSize,
+              equals(MainAxisSize.min),
+              reason: 'width=$width',
+            );
+            expect(
+              find.descendant(of: finder, matching: find.byType(Column)),
+              findsNothing,
+              reason: 'width=$width',
+            );
+          }
+
+          // Tap targets must stay >= 48x48 dp.
+          for (final rect in [systemRect, lightRect, darkRect]) {
+            expect(rect.width, greaterThanOrEqualTo(48.0), reason: 'w=$width');
+            expect(rect.height, greaterThanOrEqualTo(48.0), reason: 'w=$width');
+          }
+
+          // Buttons must stay compact and content-sized rather than stretched.
+          expect(
+            systemRect.width,
+            lessThan(220.0),
+            reason: 'System button should shrink to its content (width=$width)',
+          );
+          expect(
+            lightRect.width,
+            lessThan(220.0),
+            reason: 'Light button should shrink to its content (width=$width)',
+          );
+          expect(
+            darkRect.width,
+            lessThan(220.0),
+            reason: 'Dark button should shrink to its content (width=$width)',
+          );
+          expect(
+            systemRect.width,
+            greaterThan(darkRect.width),
+            reason:
+                'Longer System label should be wider than Dark label (width=$width)',
+          );
+
+          // Horizontal main-axis ordering.
+          expect(
+            lightRect.top,
+            equals(systemRect.top),
+            reason: 'System and Light must share the same row (width=$width)',
+          );
+          expect(
+            systemRect.right,
+            lessThanOrEqualTo(lightRect.left),
+            reason: 'width=$width',
+          );
+          if (width >= 800.0) {
+            // At desktop width all three buttons fit on one row even under
+            // wide monospace test font metrics (proportional fonts also fit
+            // all three on one row at 375 dp).
+            expect(darkRect.top, equals(systemRect.top));
+            expect(lightRect.right, lessThanOrEqualTo(darkRect.left));
+            expect(
+              systemRect.width + 8.0 + lightRect.width + 8.0 + darkRect.width,
+              lessThan(width),
+            );
+          }
+
+          // Verify tapping each mode updates selection callback.
+          await tester.ensureVisible(lightFinder);
+          await tester.tap(lightFinder);
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(darkFinder);
+          await tester.tap(darkFinder);
+          await tester.pumpAndSettleAsync();
+          await tester.ensureVisible(systemFinder);
+          await tester.tap(systemFinder);
+          await tester.pumpAndSettleAsync();
+
+          expect(
+            selectedModes,
+            equals(const [
+              AppThemeMode.light,
+              AppThemeMode.dark,
+              AppThemeMode.system,
+            ]),
+            reason: 'width=$width',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'renders language above brightness buttons with zero overflow across all locales at 375dp and 2.0x text scale',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(375, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        for (final locale in const [
+          Locale('en'),
+          Locale('es'),
+          Locale('ar'),
+          Locale('zh'),
+          Locale('ru'),
+          Locale('hi'),
+        ]) {
+          AppThemeMode? tappedMode;
+          final expectedDir = locale.languageCode == 'ar'
+              ? TextDirection.rtl
+              : TextDirection.ltr;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('appearance_locale_${locale.languageCode}'),
+              localizationsDelegates: s3nomiLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: locale,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: const TextScaler.linear(2.0)),
+                child: child!,
+              ),
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: SettingsAppearanceSection(
+                    currentThemeMode: AppThemeMode.system,
+                    currentColorPreset: AppColorPreset.oceanBlue,
+                    currentLayoutPref: AppScreenLayoutPreference.auto,
+                    currentDesignSystem: AppDesignSystem.auto,
+                    onThemeModeSelected: (mode) => tappedMode = mode,
+                    onColorPresetSelected: (_) {},
+                    onLayoutPrefSelected: (_) {},
+                    onDesignSystemSelected: (_) {},
+                    onLanguageSelected: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'overflow in locale=${locale.languageCode}',
+          );
+
+          final languageFinder = find.byKey(AppKeys.languagePrefSystem);
+          final systemFinder = find.byKey(AppKeys.themeModeSystem);
+          final lightFinder = find.byKey(AppKeys.themeModeLight);
+          final darkFinder = find.byKey(AppKeys.themeModeDark);
+
+          expect(
+            tester.getRect(languageFinder).top,
+            lessThan(tester.getRect(systemFinder).top),
+            reason: 'language above brightness in ${locale.languageCode}',
+          );
+          expect(
+            Directionality.of(tester.element(systemFinder)),
+            equals(expectedDir),
+            reason: 'directionality in ${locale.languageCode}',
+          );
+
+          for (final finder in [systemFinder, lightFinder, darkFinder]) {
+            final size = tester.getSize(finder);
+            expect(size.width, greaterThanOrEqualTo(48.0));
+            expect(size.height, greaterThanOrEqualTo(48.0));
+            expect(size.width, lessThanOrEqualTo(375.0));
+          }
+
+          await tester.ensureVisible(darkFinder);
+          await tester.tap(darkFinder);
+          await tester.pumpAndSettleAsync();
+          expect(tappedMode, equals(AppThemeMode.dark));
+        }
+      },
+    );
+
+    testWidgets(
+      'SettingsView displays language options above horizontal compact brightness buttons',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(800, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final session = S3NomiSession(config: mockServer.config());
+        addTearDown(() => session.dispose());
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(body: SettingsView(session: session)),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(tester.takeException(), isNull);
+
+        final languageRect = tester.getRect(
+          find.byKey(AppKeys.languagePrefSystem),
+        );
+        final systemRect = tester.getRect(find.byKey(AppKeys.themeModeSystem));
+        final lightRect = tester.getRect(find.byKey(AppKeys.themeModeLight));
+        final darkRect = tester.getRect(find.byKey(AppKeys.themeModeDark));
+
+        expect(languageRect.top, lessThan(systemRect.top));
+        expect(lightRect.top, equals(systemRect.top));
+        expect(darkRect.top, equals(systemRect.top));
+        expect(systemRect.right, lessThanOrEqualTo(lightRect.left));
+        expect(lightRect.right, lessThanOrEqualTo(darkRect.left));
+        expect(systemRect.width, lessThan(220.0));
+        expect(lightRect.width, lessThan(220.0));
+        expect(darkRect.width, lessThan(220.0));
+        expect(systemRect.height, greaterThanOrEqualTo(48.0));
+        expect(lightRect.height, greaterThanOrEqualTo(48.0));
+        expect(darkRect.height, greaterThanOrEqualTo(48.0));
+      },
+    );
+  });
 }

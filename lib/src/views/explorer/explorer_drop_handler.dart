@@ -13,6 +13,7 @@ import '../../transfers/worker_batch_runner.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/app_persistence.dart';
 import '../../utils/apple_storage_bridge.dart';
+import '../../utils/diagnostic_logger.dart';
 import '../../utils/platform_io.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import 'explorer_dialogs.dart' show showAskUploadShareableDialog;
@@ -344,9 +345,15 @@ class ExplorerDropHandler {
                 );
               } on MissingPluginException {
                 macosBookmarkStarted = false;
-              } catch (e) {
+              } catch (e, st) {
+                AppDiagnosticLogger.instance.recordOperationalError(
+                  e,
+                  source: 'explorer.macos_security_bookmark',
+                  stackTrace: st,
+                );
                 debugPrint(
-                  'macOS startAccessingSecurityScopedResource warning: $e',
+                  'macOS startAccessingSecurityScopedResource warning: '
+                  '${AppDiagnosticLogger.instance.redact('$e')}',
                 );
               }
             }
@@ -532,11 +539,19 @@ class ExplorerDropHandler {
               singleFilesUploadedCount++;
               refreshLocalState();
             }
-          } catch (e) {
+          } catch (e, st) {
+            AppDiagnosticLogger.instance.recordOperationalError(
+              e,
+              source: 'explorer_drag_drop',
+              stackTrace: st,
+            );
             dropError = context.mounted
                 ? S3nomiErrorFormatter.format(e, context.l10n)
                 : S3nomiErrorFormatter.cleanMessage(e);
-            debugPrint('Error reading dropped item: $e');
+            debugPrint(
+              'Error reading dropped item: '
+              '${AppDiagnosticLogger.instance.redact('$e')}',
+            );
           } finally {
             if (macosBookmarkStarted && macosSecurityBookmark != null) {
               try {
@@ -570,11 +585,19 @@ class ExplorerDropHandler {
         try {
           await session.advanceActiveBucketVaultEpoch(bucket: initialBucket);
           unawaited(AppPersistenceService.instance.persistVaultEpochState());
-        } catch (e) {
+        } catch (e, st) {
+          AppDiagnosticLogger.instance.recordOperationalError(
+            e,
+            source: 'explorer_drag_drop',
+            stackTrace: st,
+          );
           dropError ??= context.mounted
               ? S3nomiErrorFormatter.format(e, context.l10n)
               : S3nomiErrorFormatter.cleanMessage(e);
-          debugPrint('Error advancing vault epoch after drop: $e');
+          debugPrint(
+            'Error advancing vault epoch after drop: '
+            '${AppDiagnosticLogger.instance.redact('$e')}',
+          );
         }
       }
       if (!context.mounted ||
@@ -584,8 +607,11 @@ class ExplorerDropHandler {
       unawaited(syncGatewayAfterDrop());
       final l10n = context.l10n;
       if (dropError != null) {
-        debugPrint('Drop upload failed: $dropError');
-        logStderr('Drop upload failed: $dropError');
+        final redactedDropError = AppDiagnosticLogger.instance.redact(
+          dropError,
+        );
+        debugPrint('Drop upload failed: $redactedDropError');
+        logStderr('Drop upload failed: $redactedDropError');
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
