@@ -2586,3 +2586,147 @@ fn live_route_symmetry_probe_executes_without_panicking() {
         assert!(matches!(v4.local_ip, std::net::IpAddr::V4(_)));
     }
 }
+
+#[test]
+fn http_gateway_chunk_fetcher_streams_subrange_and_child_datamap_chunks() {
+    use crate::s3_client::S3HttpClient;
+    use crate::test_support::mock_s3::TestS3Server;
+
+    let srv = TestS3Server::start();
+    let client = S3HttpClient::new(srv.endpoint(), "AK_OOB".into(), "SK_OOB".into());
+    let fetcher = HttpGatewayChunkFetcher::new(client);
+    let policy = OobRangeRetryPolicy {
+        max_attempts: 2,
+        base_backoff: Duration::from_millis(1),
+        idle_timeout: Duration::from_secs(10),
+        prefetch_chunks: 4,
+    };
+
+    // Build a > 13 MiB payload so self_encryption produces a hierarchical Child DataMap.
+    let large_len = 13 * 1024 * 1024 + 4096;
+    let plaintext: Vec<u8> = (0usize..large_len)
+        .map(|i| ((i.wrapping_mul(37).wrapping_add(11)) & 0xFF) as u8)
+        .collect();
+    let (data_map, chunks) =
+        self_encryption::encrypt(Bytes::from(plaintext.clone())).expect("self_encryption encrypt");
+    assert!(
+        data_map.is_child(),
+        "expected > 13 MiB payload to produce a Child DataMap"
+    );
+    srv.with_store(|st| {
+        for chunk in &chunks {
+            let expected = self_encryption::hash::content_hash(&chunk.content).0;
+            let addr = st.store_blind_chunk(chunk.content.to_vec());
+            assert_eq!(addr, expected);
+        }
+    });
+
+    let root_dm = block_on_oob(resolve_root_datamap(data_map, &fetcher, &policy, None))
+        .expect("resolve Child DataMap via HttpGatewayChunkFetcher");
+    assert!(!root_dm.is_child());
+
+    let slice_start = 4 * 1024 * 1024 + 123;
+    let slice_end = slice_start + 65_536;
+    let mut out = Vec::new();
+    block_on_oob(stream_container_subrange_async(
+        OobContainerSubrangeRequest {
+            initial_datamap: root_dm,
+            batch_offset: 0,
+            file_length: large_len as u64,
+            rel_range: slice_start..slice_end,
+        },
+        &fetcher,
+        &policy,
+        None,
+        |bytes| {
+            out.extend_from_slice(bytes);
+            Ok(())
+        },
+    ))
+    .expect("stream subrange via HttpGatewayChunkFetcher");
+    assert_eq!(out, plaintext[slice_start as usize..slice_end as usize]);
+}
+
+#[test]
+fn http_gateway_chunk_fetcher_maps_missing_chunk_to_none_and_tampered_chunk_to_error() {
+    use crate::s3_client::S3HttpClient;
+    use crate::test_support::mock_s3::TestS3Server;
+
+    let srv = TestS3Server::start();
+    let missing_addr: XorName = [0x22u8; 32];
+    let corrupt_addr: XorName = [0x77u8; 32];
+    srv.with_store(|st| {
+        st.blind_chunks
+            .insert(hex::encode(corrupt_addr), b"corrupt-bytes".to_vec());
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK_OOB".into(), "SK_OOB".into());
+    let fetcher = HttpGatewayChunkFetcher::new(client);
+
+    let missing =
+        block_on_oob(fetcher.fetch_chunk(missing_addr)).expect("missing maps to Ok(None)");
+    assert!(missing.is_none());
+
+    let err = block_on_oob(fetcher.fetch_chunk(corrupt_addr))
+        .expect_err("tampered chunk must fail closed");
+    assert_eq!(err.code, S3nomiErrorCode::ServerFakeCommitDetected);
+}
+
+#[test]
+fn blind_chunks_error_classifiers_ignore_untrusted_message_body_and_require_structured_code() {
+    use crate::s3_client::S3HttpClient;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    let srv = TestS3Server::start();
+    let client = S3HttpClient::new(srv.endpoint(), "AK_CLS".into(), "SK_CLS".into());
+    let fetcher = HttpGatewayChunkFetcher::new(client);
+    let addr: XorName = [0x33u8; 32];
+
+    // 404 with NoSuchBucket code and "ChunkNotFound" inside untrusted error text must fail closed.
+    srv.enqueue_response(
+        MockHttpResponse::status(404)
+            .with_json(r#"{"code":"NoSuchBucket","error":"ChunkNotFound spoofed in message"}"#),
+    );
+    let bucket_err = block_on_oob(fetcher.fetch_chunk(addr))
+        .expect_err("NoSuchBucket 404 mentioning ChunkNotFound must not map to Ok(None)");
+    assert_eq!(bucket_err.code, S3nomiErrorCode::NotFound);
+    assert!(!is_blind_chunks_endpoint_unsupported(&bucket_err));
+
+    // 500 and 409 JSON bodies whose error text mentions "returned status 501" / "405" must fail closed.
+    for status in [500u16, 409u16] {
+        srv.enqueue_response(
+            MockHttpResponse::status(status).with_json(
+                r#"{"code":"Internal","error":"proxy returned status 501 (NotImplemented) and returned status 405"}"#,
+            ),
+        );
+        let spoof_err = block_on_oob(fetcher.fetch_chunk(addr))
+            .expect_err("spoofed 501/405 in error message must fail closed");
+        assert!(!is_blind_chunks_endpoint_unsupported(&spoof_err));
+    }
+
+    // Real HTTP 501 and 405 and plain 404 are still recognized as unsupported endpoints.
+    for status in [501u16, 405u16, 404u16] {
+        srv.enqueue_response(MockHttpResponse::status(status));
+        let err = block_on_oob(fetcher.fetch_chunk(addr)).expect_err("HTTP error expected");
+        assert!(
+            is_blind_chunks_endpoint_unsupported(&err),
+            "expected status {status} to classify as unsupported: {}",
+            err.message
+        );
+    }
+
+    // Structured 404 with code "ChunkNotFound" maps to Ok(None) and is not treated as unsupported.
+    let err_chunk_missing = S3nomiError::not_found(
+        "S3 GET /_s3nomi/chunks returned status 404 Not Found (ChunkNotFound): missing",
+    );
+    assert!(!is_blind_chunks_endpoint_unsupported(&err_chunk_missing));
+
+    // Structured 500 with spoofed "(ChunkNotFound)" code in message prefix must NOT map to Ok(None).
+    srv.enqueue_response(
+        MockHttpResponse::status(500)
+            .with_json(r#"{"code":"ChunkNotFound","error":"fake missing chunk"}"#),
+    );
+    let fake_500_missing = block_on_oob(fetcher.fetch_chunk(addr))
+        .expect_err("HTTP 500 with ChunkNotFound code must fail closed");
+    assert!(!is_blind_chunks_endpoint_unsupported(&fake_500_missing));
+}

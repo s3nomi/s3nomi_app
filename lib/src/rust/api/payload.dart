@@ -10,18 +10,13 @@ import '../lib.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `inspection_slice`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `decrypt_first_chunk_preview`, `effective_entropy_threshold`, `get_data`, `into_envelope_bytes_with_key`, `is_encrypted`, `is_entropy_valid_for_entropy`, `is_envelope_encrypted`, `to_envelope_bytes_with_key`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `decrypt_first_chunk_preview`, `get_data`, `into_envelope_bytes_with_key`, `is_encrypted`, `is_envelope_encrypted`, `to_envelope_bytes_with_key`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>>
 abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Computes BLAKE3 cryptographic hash of the payload in hex format.
   String blake3Digest();
-
-  /// Calculates Shannon entropy of the payload in bits/byte,
-  /// delegating directly to `s3nomi_inspection::compute_slice_entropy`.
-  double computeEntropy();
 
   /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
   void decryptChacha20({required U8Array32 key, required U8Array12 nonce});
@@ -107,11 +102,6 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
 
   /// Check if the payload is empty.
   bool isEmpty();
-
-  /// Returns whether this payload satisfies s3nomi's zero-knowledge encryption and entropy inspection rules,
-  /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid` and running a full-stream
-  /// `64 KiB` `TailEntropyScanner` pass across every payload (`43.1`).
-  bool isEntropyValid();
 
   /// Return the length in bytes of the payload without moving data across the bridge.
   BigInt len();

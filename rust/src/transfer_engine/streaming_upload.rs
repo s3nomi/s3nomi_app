@@ -1,7 +1,8 @@
 use super::active_uploads::ActiveUploadRegistration;
 use super::context::{
     commit_uploaded_object_metadata, ensure_session_bucket_vault_verified_for_write,
-    prepare_upload_target, session_master_key_if_siv_needed, PreparedUploadTarget,
+    prepare_upload_target, refresh_client_datamap_pubkey_for_bucket,
+    session_master_key_if_siv_needed, PreparedUploadTarget,
 };
 use super::single_transfer::{
     best_effort_revoke_prior_standalone_share_links, capture_prior_standalone_share_revoke_target,
@@ -9,7 +10,7 @@ use super::single_transfer::{
 };
 use super::vault_epoch::{
     maybe_advance_session_bucket_vault_epoch, record_session_commit_verification_disposition,
-    verify_committed_datamap_spot_check, VaultCommitDisposition,
+    verify_committed_datamap_spot_check_with_key, VaultCommitDisposition,
 };
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
@@ -451,7 +452,9 @@ pub fn session_begin_streaming_upload_with_options(
         Some(k) => k,
         None => Zeroizing::new(session.derive_vault_key()?),
     };
+    let mut target = target;
     ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
+    refresh_client_datamap_pubkey_for_bucket(&mut target.http_client, &target.target_bucket);
     let prior_share_revoke = capture_prior_standalone_share_revoke_target(session, &target)?;
     let core = StreamingUploadCore::begin_with_options(
         target,
@@ -477,29 +480,35 @@ pub fn session_upload_streaming_chunk(
     let Some(done) = core.upload_chunk(plaintext_chunk, is_final)? else {
         return Ok(None);
     };
-    let (http_client, endpoint, tenant, custom_seeds, cancel_flag) = {
+    let (http_client, endpoint, tenant, custom_seeds, cancel_flag, master_key_opt) = {
         let inner = session.read_inner();
         let cfg = inner.vault_auth.config();
         let client = inner
             .vault_auth
             .clone_http_client_for_bucket(&done.target_bucket);
         let cancel = client.cancel_flag.clone();
+        let mk = inner
+            .vault_auth
+            .cached_derived_key()
+            .map(zeroize::Zeroizing::new);
         (
             client,
             cfg.endpoint.clone(),
             cfg.tenant.clone(),
             inner.oob_state.custom_bootstrap_seeds().to_vec(),
             cancel,
+            mk,
         )
     };
     if is_committed_datamap(&done.put_result.data_map) && !done.clean_key.ends_with('/') {
-        let disp = match verify_committed_datamap_spot_check(
+        let disp = match verify_committed_datamap_spot_check_with_key(
             &endpoint,
             &custom_seeds,
             &done.put_result.data_map,
             done.put_result.batch_offset,
             done.put_result.file_length,
             Some(cancel_flag.as_ref()),
+            master_key_opt.as_deref(),
         ) {
             Ok(d) => d,
             Err(err) => {

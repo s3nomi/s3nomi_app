@@ -518,29 +518,49 @@ fn test_mint_combine_qr_svg_and_macro_free_frame_parser_roundtrip() {
         assert_eq!(frame.total, 3);
         assert_eq!(frame.share_index, (idx + 1) as u8);
 
-        // QR URI strictly ISO/IEC 18004 Alphanumeric (0-9A-Z:/ only).
-        assert!(card.qr_uri.starts_with(GUARDIAN_QR_URI_PREFIX));
+        // Emitted QR payload is strictly scheme-free uppercase RFC 4648 Base32 no-pad (A-Z2-7).
+        assert!(card
+            .qr_uri
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || matches!(b, b'2'..=b'7')));
         assert!(card
             .qr_uri
             .bytes()
             .all(|b| qr_alphanumeric_index(b).is_some()));
+        assert!(!card.qr_uri.contains("://"));
         assert!(!card.qr_uri.contains('#'));
         assert!(!card.qr_uri.contains('='));
 
-        // Decode raw binary, lowercase/uppercase QR URI, and fragment URI.
+        // Decode raw binary, lowercase/uppercase opaque Base32, legacy URI, and fragment URI.
         assert_eq!(
             decode_guardian_share_input(&card.wire).expect("raw").wire,
             card.wire
         );
         assert_eq!(
             decode_guardian_share_input(format!("  {}  \n", card.qr_uri).as_bytes())
-                .expect("qr uri")
+                .expect("opaque qr")
                 .wire,
             card.wire
         );
         assert_eq!(
             decode_guardian_share_input(card.qr_uri.to_ascii_lowercase().as_bytes())
-                .expect("lowercase qr uri")
+                .expect("lowercase opaque qr")
+                .wire,
+            card.wire
+        );
+        let legacy_qr_uri = format!(
+            "{GUARDIAN_QR_URI_PREFIX}{}",
+            encode_rfc4648_base32_upper_nopad(&card.wire)
+        );
+        assert_eq!(
+            decode_guardian_share_input(legacy_qr_uri.as_bytes())
+                .expect("legacy uppercase guardian uri")
+                .wire,
+            card.wire
+        );
+        assert_eq!(
+            decode_guardian_share_input(legacy_qr_uri.to_ascii_lowercase().as_bytes())
+                .expect("legacy lowercase guardian uri")
                 .wire,
             card.wire
         );
@@ -1038,4 +1058,82 @@ mod proptests {
             }
         }
     }
+}
+
+#[test]
+fn opaque_guardian_qr_and_plain_matrix_svg_omit_brand_terms_and_roundtrip() {
+    let claim = sample_claim(GuardianPathMode::Siv);
+    let minted = mint_guardian_share_set(&claim, 2, 3).expect("mint guardian shares");
+
+    let forbidden_terms = ["s3nomi", "guardian", "claim", "vault", "safe", "://"];
+    for card in &minted.shares {
+        assert!(card
+            .qr_uri
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || matches!(b, b'2'..=b'7')));
+        let lower_qr = card.qr_uri.to_ascii_lowercase();
+        for term in forbidden_terms {
+            assert!(
+                !lower_qr.contains(term),
+                "guardian QR string leaked {term:?}"
+            );
+        }
+
+        let decoded_bytes =
+            decode_rfc4648_base32_nopad_bounded(&card.qr_uri, GUARDIAN_MAX_FRAME_BYTES + 32)
+                .expect("decode base32");
+        assert!(
+            !decoded_bytes.starts_with(b"S3G\x01"),
+            "raw S3G magic must be masked inside opaque QR payload"
+        );
+        let decoded_text = String::from_utf8_lossy(&decoded_bytes).to_ascii_lowercase();
+        for term in forbidden_terms {
+            assert!(
+                !decoded_text.contains(term),
+                "Base32-decoded guardian QR bytes leaked {term:?}"
+            );
+        }
+
+        let plain_svg =
+            render_guardian_plain_matrix_svg(card).expect("render plain matrix wall-art SVG");
+        assert!(plain_svg.contains(r#"aria-label="QR Code""#));
+        assert!(plain_svg.contains(r##"fill="#000000""##));
+        assert!(plain_svg.contains(r##"fill="#ffffff""##));
+        assert!(!plain_svg.contains("<text"));
+        assert!(!plain_svg.contains("<title"));
+        let lower_svg = plain_svg
+            .replace(r#"xmlns="http://www.w3.org/2000/svg""#, "")
+            .to_ascii_lowercase();
+        for term in forbidden_terms {
+            assert!(
+                !lower_svg.contains(term),
+                "plain matrix SVG leaked {term:?}"
+            );
+        }
+
+        let roundtripped =
+            try_decode_guardian_fridge_svg(&plain_svg).expect("decode plain matrix SVG");
+        assert_eq!(roundtripped.wire, card.wire);
+        assert_eq!(
+            decode_guardian_share_or_kit_or_svg_input(plain_svg.as_bytes())
+                .expect("decode plain matrix via unified entrypoint")
+                .0
+                .wire,
+            card.wire
+        );
+
+        let mut tampered = card.qr_uri.clone();
+        let mid = tampered.len() / 2;
+        let rep = if tampered.as_bytes()[mid] == b'A' {
+            "B"
+        } else {
+            "A"
+        };
+        tampered.replace_range(mid..mid + 1, rep);
+        assert!(decode_guardian_share_input(tampered.as_bytes()).is_err());
+    }
+
+    // Distinct shares in the same set must share zero common prefix bytes.
+    assert_ne!(&minted.shares[0].qr_uri[..8], &minted.shares[1].qr_uri[..8]);
+    assert_ne!(&minted.shares[1].qr_uri[..8], &minted.shares[2].qr_uri[..8]);
 }

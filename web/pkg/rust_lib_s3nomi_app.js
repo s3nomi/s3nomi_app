@@ -724,18 +724,18 @@ let wasm_bindgen = (function(exports) {
                 return addHeapObject(ret);
             },
             __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-                // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 533, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-                const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3515);
+                // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 479, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+                const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3323);
                 return addHeapObject(ret);
             },
             __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-                // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 533, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-                const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3515_30);
+                // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 479, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+                const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3323_30);
                 return addHeapObject(ret);
             },
             __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-                // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 528, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-                const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3517);
+                // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 474, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+                const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3325);
                 return addHeapObject(ret);
             },
             __wbindgen_generic_0000000000000004: function(arg0) {
@@ -768,16 +768,16 @@ let wasm_bindgen = (function(exports) {
         };
     }
 
-    function __wasm_bindgen_func_elem_3517(arg0, arg1) {
-        wasm.__wasm_bindgen_func_elem_3517(arg0, arg1);
+    function __wasm_bindgen_func_elem_3325(arg0, arg1) {
+        wasm.__wasm_bindgen_func_elem_3325(arg0, arg1);
     }
 
-    function __wasm_bindgen_func_elem_3515(arg0, arg1, arg2) {
-        wasm.__wasm_bindgen_func_elem_3515(arg0, arg1, addHeapObject(arg2));
+    function __wasm_bindgen_func_elem_3323(arg0, arg1, arg2) {
+        wasm.__wasm_bindgen_func_elem_3323(arg0, arg1, addHeapObject(arg2));
     }
 
-    function __wasm_bindgen_func_elem_3515_30(arg0, arg1, arg2) {
-        wasm.__wasm_bindgen_func_elem_3515_30(arg0, arg1, addHeapObject(arg2));
+    function __wasm_bindgen_func_elem_3323_30(arg0, arg1, arg2) {
+        wasm.__wasm_bindgen_func_elem_3323_30(arg0, arg1, addHeapObject(arg2));
     }
 
     const WorkerPoolFinalization = (typeof FinalizationRegistry === 'undefined')

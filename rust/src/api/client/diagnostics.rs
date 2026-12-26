@@ -1270,6 +1270,46 @@ fn redact_standalone_tokens(input: &str) -> Result<String, ()> {
             }
         }
 
+        // 5. Scheme-free opaque Base32 (RFC 4648 A-Z2-7, case-insensitive) Guardian/Claim QR tokens.
+        // Requires length >= 128, strictly `[A-Za-z2-7]`, and at least one of:
+        //   - length > 128 (strictly longer than 128-char SHA-512 hex digests),
+        //   - at least one non-hex letter (`G-Z`/`g-z`), or
+        //   - uppercase-only hex letters (`A-F` with no `a-f`), matching emitted uppercase Base32
+        //     tokens while preserving lowercase 64/128-char hex digests and `autonomi://<64-hex>`.
+        let min_b32 = crate::local_profile::OPAQUE_QR_MIN_BASE32_LEN;
+        if i + min_b32 <= bytes.len()
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+            && (bytes[i].is_ascii_alphabetic() || matches!(bytes[i], b'2'..=b'7'))
+        {
+            let mut end = i;
+            let mut has_non_hex = false;
+            let mut has_upper_hex_letter = false;
+            let mut has_lower_hex_letter = false;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphabetic() || matches!(bytes[end], b'2'..=b'7'))
+            {
+                match bytes[end] {
+                    b'G'..=b'Z' | b'g'..=b'z' => has_non_hex = true,
+                    b'A'..=b'F' => has_upper_hex_letter = true,
+                    b'a'..=b'f' => has_lower_hex_letter = true,
+                    _ => {}
+                }
+                end += 1;
+            }
+            let len = end - i;
+            let bounded_end =
+                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            let looks_opaque_qr =
+                len > 128 || has_non_hex || (has_upper_hex_letter && !has_lower_hex_letter);
+            if len >= min_b32 && looks_opaque_qr && bounded_end {
+                try_push_str(&mut out, &input[last_copied..i])?;
+                try_push_str(&mut out, "[REDACTED_QR_TOKEN]")?;
+                last_copied = end;
+                i = end;
+                continue;
+            }
+        }
+
         i += 1;
     }
 
@@ -2522,5 +2562,37 @@ mod tests {
             );
             assert_eq!(redact_diagnostic_text(scrubbed.clone()), scrubbed);
         }
+    }
+
+    #[test]
+    fn redacts_scheme_free_opaque_base32_qr_tokens_without_touching_hex_digests() {
+        let opaque_upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".repeat(8);
+        let opaque_lower = opaque_upper.to_ascii_lowercase();
+        let opaque_zw = format!("{}\u{200b}{}", &opaque_upper[..40], &opaque_upper[40..]);
+        let upper_hex_b32_128 = "ABCDEF234567ABCDEF234567ABCDEF23".repeat(4);
+        let lower_hex_b32_160 = "abcdef234567abcdef234567abcdef23".repeat(5);
+        assert_eq!(upper_hex_b32_128.len(), 128);
+        assert_eq!(lower_hex_b32_160.len(), 160);
+        let autonomi_hex = "0123456789abcdef".repeat(4);
+        let pure_hex_128 = "0123456789abcdef".repeat(8);
+
+        let log = format!(
+            "scan={opaque_upper} low={opaque_lower} zw={opaque_zw} \
+             u128={upper_hex_b32_128} l160={lower_hex_b32_160} \
+             bad_uri=autonomi://{opaque_upper} \
+             dm=autonomi://{autonomi_hex} hex64={autonomi_hex} sha={pure_hex_128}"
+        );
+        let scrubbed = redact_diagnostic_text(log);
+        assert!(!scrubbed.contains(&opaque_upper[..32]));
+        assert!(!scrubbed.contains(&opaque_lower[..32]));
+        assert!(!scrubbed.contains(&opaque_upper[40..80]));
+        assert!(!scrubbed.contains(&upper_hex_b32_128[..32]));
+        assert!(!scrubbed.contains(&lower_hex_b32_160[..32]));
+        assert!(scrubbed.contains("bad_uri=autonomi://[REDACTED_QR_TOKEN]"));
+        assert_eq!(scrubbed.matches("[REDACTED_QR_TOKEN]").count(), 6);
+        assert!(scrubbed.contains(&format!("dm=autonomi://{autonomi_hex}")));
+        assert!(scrubbed.contains("hex64=[REDACTED_HEX_KEY]"));
+        assert!(scrubbed.contains(&format!("sha={pure_hex_128}")));
+        assert_eq!(redact_diagnostic_text(scrubbed.clone()), scrubbed);
     }
 }

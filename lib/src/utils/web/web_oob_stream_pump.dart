@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../../models/web_transfer_models.dart';
 import '../../rust/api/client.dart';
 import '../../rust/transfer_engine/oob_router.dart';
 import '../oob_wasm_error_parser.dart';
 import '../s3nomi_error_formatter.dart';
+import '../s3nomi_ffi_validators.dart';
 import '../web_runtime_config.dart';
 import 'web_oob_webrtc_client.dart';
 
@@ -43,7 +46,7 @@ List<WebOobFolderFileGroup> groupWebFolderFilesByAutonomiContainer({
   for (final f in files) {
     final meta = session.getObjectMetadata(key: f.key, bucket: bucket);
     final dm = meta?.dataMap.trim() ?? '';
-    if (dm.startsWith('autonomi://') && dm.length > 'autonomi://'.length) {
+    if (s3IsCommittedDatamap(dm)) {
       final list = byDatamap[dm];
       if (list == null) {
         seenGroupOrder.add(dm);
@@ -142,6 +145,15 @@ final class WebOobBatchContainerLease {
   }
 }
 
+/// Parses ONLY the trusted structured HTTP status prefix before the first `": "`
+/// (after stripping any leading `[s3nomi:<code>]` wire tags), mirroring Rust's
+/// `parse_structured_http_error_prefix`. Untrusted server text after `": "` is
+/// never inspected.
+@visibleForTesting
+({int status, String? code})? parseStructuredBlindChunkHttpErrorPrefix(
+  String message,
+) => OobWasmInteropCodec.parseStructuredBlindChunkHttpErrorPrefix(message);
+
 /// Active Web Vault Out-of-Band WebRTC Direct streaming download handle (`34.4`).
 ///
 /// Pre-fetches and authenticates Chunk 0 in [tryOpen] so:
@@ -172,54 +184,54 @@ final class WebOobPreparedDownload {
     final code = error is S3nomiError
         ? error.code
         : S3nomiErrorFormatter.codeOf(error);
-    return code == S3nomiErrorCode.outOfBandUdpBlocked;
+    return code == S3nomiErrorCode.outOfBandUdpBlocked ||
+        code == S3nomiErrorCode.outOfBandP2PFailed;
   }
 
-  /// Resolves the Out-of-Band read plan for `(bucket, key)`. Returns:
-  /// - A ready-to-pump [WebOobPreparedDownload] when committed and WebRTC Direct succeeds;
-  /// - `null` when `"spooled"` or when `OutOfBandUdpBlocked` triggers an
-  ///   authorized HTTP `Range` gateway fallback (`gateway_spooled_fallbacks` /
-  ///   `gateway_udp_blocked_fallbacks` recorded).
-  static Future<WebOobPreparedDownload?> tryOpen({
+  static bool _isBlindChunksEndpointUnsupported(Object error) {
+    final msg = error is S3nomiError ? error.message : error.toString();
+    final parsed = parseStructuredBlindChunkHttpErrorPrefix(msg);
+    if (parsed == null) return false;
+    if (parsed.status == 501 || parsed.status == 405) {
+      return true;
+    }
+    return parsed.status == 404 &&
+        error is S3nomiError &&
+        error.code == S3nomiErrorCode.notFound &&
+        (parsed.code == null || parsed.code == 'NotFound');
+  }
+
+  static Future<Uint8List?> _fetchBlindChunkForSession(
+    S3NomiSession session,
+    String xornameHex,
+  ) async {
+    try {
+      return await session.fetchEncryptedAutonomiChunk(xornameHex: xornameHex);
+    } catch (e) {
+      if (e is S3nomiError && e.code == S3nomiErrorCode.notFound) {
+        final parsed = parseStructuredBlindChunkHttpErrorPrefix(e.message);
+        if (parsed != null &&
+            parsed.status == 404 &&
+            parsed.code == 'ChunkNotFound') {
+          return null;
+        }
+      }
+      rethrow;
+    }
+  }
+
+  static Future<WebOobPreparedDownload?> _openAndPrimeReader({
     required S3NomiSession session,
-    required String key,
+    required WebObjectReadPlan plan,
+    required WebOobRangeReader reader,
+    required JsOobAbortController abortCtrl,
     String? bucket,
     required bool rawCiphertext,
     bool Function()? shouldAbort,
   }) async {
-    if (shouldAbort != null && shouldAbort()) {
-      throw const TransferCancelledException();
-    }
-    final plan = await session.resolveWebObjectReadPlan(
-      key: key,
-      bucket: bucket,
-      rawCiphertext: rawCiphertext,
-    );
-    if (session.privacyProxyRead()) {
-      if (session.isOobRecoveryOnly()) {
-        throw OobWasmInteropCodec.privacyProxyWebrtcGuardError(
-          privacyProxyActive: true,
-        )!;
-      }
-      return null;
-    }
-    if (plan.route != WebObjectReadRouteKind.committedOob) {
-      return null;
-    }
-
-    final abortCtrl = JsOobAbortController();
-    WebOobRangeReader? reader;
     WebOobStreamProcessor? processor;
     Uint8List? firstOutputChunk;
     try {
-      reader = await WebOobWebrtcClient.openRangeReader(
-        datamapUri: plan.datamap,
-        batchOffset: plan.batchOffset.toInt(),
-        fileLength: plan.fileLength.toInt(),
-        customWebrtcSeeds: plan.customWebrtcSeeds,
-        abortSignal: abortCtrl.signal,
-        privacyProxyActive: session.privacyProxyRead(),
-      );
       processor = await session.beginWebOobStreamProcessor(
         key: plan.cleanKey,
         bucket: bucket,
@@ -228,8 +240,6 @@ final class WebOobPreparedDownload {
         expectedEtag: plan.etag,
       );
 
-      // Pre-fetch and authenticate Chunk 0 (or finalize 0-byte raw object) upfront before opening
-      // any destination file stream.
       bool finished = false;
       while (firstOutputChunk == null) {
         if (shouldAbort != null && shouldAbort()) {
@@ -270,25 +280,154 @@ final class WebOobPreparedDownload {
         alreadyFinished: finished,
       );
       firstOutputChunk = null;
-      reader = null;
       processor = null;
       return prepared;
-    } catch (e) {
+    } catch (_) {
       if (firstOutputChunk != null) {
         firstOutputChunk.fillRange(0, firstOutputChunk.length, 0);
       }
+      processor?.dispose();
+      rethrow;
+    }
+  }
+
+  static Future<WebOobPreparedDownload?> _tryOpenBlindChunks({
+    required S3NomiSession session,
+    required WebObjectReadPlan plan,
+    String? bucket,
+    required bool rawCiphertext,
+    bool Function()? shouldAbort,
+  }) async {
+    final abortCtrl = JsOobAbortController();
+    WebOobRangeReader? reader;
+    try {
+      reader = await WebOobWebrtcClient.openBlindChunkRangeReader(
+        datamapUri: plan.datamap,
+        batchOffset: plan.batchOffset.toInt(),
+        fileLength: plan.fileLength.toInt(),
+        fetchChunk: (hex) async {
+          if (shouldAbort != null && shouldAbort()) {
+            throw const TransferCancelledException();
+          }
+          return _fetchBlindChunkForSession(session, hex);
+        },
+        abortSignal: abortCtrl.signal,
+      );
+      final prepared = await _openAndPrimeReader(
+        session: session,
+        plan: plan,
+        reader: reader,
+        abortCtrl: abortCtrl,
+        bucket: bucket,
+        rawCiphertext: rawCiphertext,
+        shouldAbort: shouldAbort,
+      );
+      reader = null;
+      return prepared;
+    } catch (e) {
       try {
         abortCtrl.abort();
       } catch (_) {}
       reader?.close();
-      processor?.dispose();
+      // Unsealed `autonomi://` coordinates may fall back to legacy `GetObject` when the
+      // gateway does not implement `/_s3nomi/chunks/`; `s3dm1:` tenant-sealed objects NEVER
+      // issue `GetObject` because the server rejects it with 403 TenantSealedDataMap.
+      if (!plan.datamapSealed &&
+          !session.isOobRecoveryOnly() &&
+          _isBlindChunksEndpointUnsupported(e)) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  /// Resolves the Out-of-Band read plan for `(bucket, key)`. Returns:
+  /// - A ready-to-pump [WebOobPreparedDownload] when committed WebRTC Direct or object-blind
+  ///   `GET /_s3nomi/chunks/{xorname}` succeeds;
+  /// - `null` when `"spooled"`, or when an unsealed object triggers an authorized HTTP `Range`
+  ///   gateway fallback (`gateway_spooled_fallbacks` / `gateway_udp_blocked_fallbacks` recorded).
+  static Future<WebOobPreparedDownload?> tryOpen({
+    required S3NomiSession session,
+    required String key,
+    String? bucket,
+    required bool rawCiphertext,
+    bool Function()? shouldAbort,
+  }) async {
+    if (shouldAbort != null && shouldAbort()) {
+      throw const TransferCancelledException();
+    }
+    final plan = await session.resolveWebObjectReadPlan(
+      key: key,
+      bucket: bucket,
+      rawCiphertext: rawCiphertext,
+    );
+    if (plan.route == WebObjectReadRouteKind.blindGatewayChunks) {
+      if (session.isOobRecoveryOnly()) {
+        throw OobWasmInteropCodec.privacyProxyWebrtcGuardError(
+          privacyProxyActive: true,
+        )!;
+      }
+      return _tryOpenBlindChunks(
+        session: session,
+        plan: plan,
+        bucket: bucket,
+        rawCiphertext: rawCiphertext,
+        shouldAbort: shouldAbort,
+      );
+    }
+    if (session.privacyProxyRead()) {
+      if (session.isOobRecoveryOnly()) {
+        throw OobWasmInteropCodec.privacyProxyWebrtcGuardError(
+          privacyProxyActive: true,
+        )!;
+      }
+      return null;
+    }
+    if (plan.route != WebObjectReadRouteKind.committedOob) {
+      return null;
+    }
+
+    final abortCtrl = JsOobAbortController();
+    WebOobRangeReader? reader;
+    try {
+      reader = await WebOobWebrtcClient.openRangeReader(
+        datamapUri: plan.datamap,
+        batchOffset: plan.batchOffset.toInt(),
+        fileLength: plan.fileLength.toInt(),
+        customWebrtcSeeds: plan.customWebrtcSeeds,
+        abortSignal: abortCtrl.signal,
+        privacyProxyActive: session.privacyProxyRead(),
+      );
+      final prepared = await _openAndPrimeReader(
+        session: session,
+        plan: plan,
+        reader: reader,
+        abortCtrl: abortCtrl,
+        bucket: bucket,
+        rawCiphertext: rawCiphertext,
+        shouldAbort: shouldAbort,
+      );
+      reader = null;
+      return prepared;
+    } catch (e) {
+      try {
+        abortCtrl.abort();
+      } catch (_) {}
+      reader?.close();
 
       if (_isGatewayFallbackEligibleOobError(e) &&
           !session.isOobRecoveryOnly()) {
-        if (!session.privacyProxyRead()) {
-          session.recordWebUdpBlockedFallback();
+        if (shouldAbort != null && shouldAbort()) {
+          throw const TransferCancelledException();
         }
-        return null;
+        session.recordWebUdpBlockedFallback();
+        return _tryOpenBlindChunks(
+          session: session,
+          plan: plan,
+          bucket: bucket,
+          rawCiphertext: rawCiphertext,
+          shouldAbort: shouldAbort,
+        );
       }
       rethrow;
     }

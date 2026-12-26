@@ -49,7 +49,8 @@ String _toValidUtf8String(String input) {
   return out?.toString() ?? input;
 }
 
-/// Returns `true` if and only if [datamap] is a committed `autonomi://` DataMap URI.
+/// Returns `true` if and only if [datamap] is a committed `autonomi://` or
+/// tenant-sealed `autonomi-sealed://s3dm1:` / `s3dm1:` DataMap URI.
 bool s3IsCommittedDatamap(String datamap) {
   if (isRustFfiReady) {
     try {
@@ -61,10 +62,18 @@ bool s3IsCommittedDatamap(String datamap) {
     }
   }
   final trimmed = _toValidUtf8String(datamap).trim();
-  return trimmed.isNotEmpty &&
-      trimmed != 'spooled' &&
-      !trimmed.contains('\uFEFF') &&
-      trimmed.startsWith('autonomi://') &&
+  if (trimmed.isEmpty || trimmed == 'spooled' || trimmed.contains('\uFEFF')) {
+    return false;
+  }
+  const sealedUriPrefix = 'autonomi-sealed://s3dm1:';
+  const sealedBarePrefix = 's3dm1:';
+  if (trimmed.startsWith(sealedUriPrefix)) {
+    return trimmed.length > sealedUriPrefix.length;
+  }
+  if (trimmed.startsWith(sealedBarePrefix)) {
+    return trimmed.length > sealedBarePrefix.length;
+  }
+  return trimmed.startsWith('autonomi://') &&
       trimmed.length > 'autonomi://'.length &&
       !trimmed.startsWith('autonomi://datamap/') &&
       !trimmed.startsWith('autonomi://folder-marker/');

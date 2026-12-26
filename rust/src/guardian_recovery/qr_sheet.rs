@@ -1059,6 +1059,44 @@ pub fn render_guardian_fridge_sheet_svg(card: &GuardianShareCardV1) -> Result<St
     Ok(svg)
 }
 
+/// Renders an unbranded `"Wall Art / Plain Matrix"` printable `21:1` (`#000000` on `#ffffff`)
+/// WCAG 2.1 AAA SVG sheet (`180mm x 240mm`, `160x160 mm` centered Alphanumeric QR with
+/// `4`-module quiet zone) containing **zero** titles, text lines, URLs, product names, or
+/// recovery metadata anywhere in the document.
+pub fn render_guardian_plain_matrix_svg(card: &GuardianShareCardV1) -> Result<String, S3nomiError> {
+    let qr = encode_qr_alphanumeric_m(&card.qr_uri)?;
+    let total_mods = qr.size + 2 * QR_QUIET_ZONE_MODULES;
+    let scale = SVG_QR_BOX_MM / (total_mods as f64);
+    let qr_x_mm = ((SVG_SHEET_WIDTH_MM as f64) - SVG_QR_BOX_MM) / 2.0;
+    let qr_y_mm = ((SVG_SHEET_HEIGHT_MM as f64) - SVG_QR_BOX_MM) / 2.0;
+
+    let mut path_data = String::with_capacity(qr.size * qr.size / 2);
+    append_qr_svg_path_runs(&qr, &mut path_data);
+
+    let mut svg = String::with_capacity(path_data.len() + 512);
+    let _ = writeln!(svg, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    let _ = writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{SVG_SHEET_WIDTH_MM}mm" height="{SVG_SHEET_HEIGHT_MM}mm" viewBox="0 0 {SVG_SHEET_WIDTH_MM} {SVG_SHEET_HEIGHT_MM}" role="img" aria-label="QR Code">"#
+    );
+    let _ = writeln!(
+        svg,
+        r##"  <rect x="0" y="0" width="{SVG_SHEET_WIDTH_MM}" height="{SVG_SHEET_HEIGHT_MM}" fill="#ffffff"/>"##
+    );
+    let _ = writeln!(
+        svg,
+        r#"  <g transform="translate({qr_x_mm:.4},{qr_y_mm:.4}) scale({scale:.8})">"#
+    );
+    let _ = writeln!(
+        svg,
+        r##"    <path fill="#000000" shape-rendering="crispEdges" d="{path_data}"/>"##
+    );
+    let _ = writeln!(svg, r#"  </g>"#);
+    let _ = writeln!(svg, "</svg>");
+
+    Ok(svg)
+}
+
 /// Decoded Guardian share card paired with an optional `K_rec`-sealed offline manifest sidecar.
 pub type DecodedGuardianShareWithManifest = (GuardianShareCardV1, Option<Zeroizing<Vec<u8>>>);
 

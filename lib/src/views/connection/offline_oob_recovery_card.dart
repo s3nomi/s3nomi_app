@@ -2488,7 +2488,7 @@ class _OfflineOobRecoveryDialogState extends State<_OfflineOobRecoveryDialog> {
               minLines: 2,
               maxLines: 4,
               labelText: l10n.offlineRecoveryMethodGuardian,
-              hintText: 'S3NOMI://GUARDIAN/V1/...',
+              hintText: l10n.guardianManualShareUriHint,
               semanticLabel: l10n.offlineRecoveryMethodGuardian,
               prefixIcon: Icons.shield_outlined,
             ),

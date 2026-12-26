@@ -23,6 +23,7 @@ import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/utils/deep_link_bridge.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/connection/open_shared_link_card.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
@@ -2055,7 +2056,11 @@ void main() {
         );
         expect(beforePromote, isNotNull);
         expect(beforePromote!.isStandalone, isFalse);
-        expect(beforePromote.dataMap, startsWith('autonomi://'));
+        expect(
+          s3IsCommittedDatamap(beforePromote.dataMap),
+          isTrue,
+          reason: beforePromote.dataMap,
+        );
 
         // 1. SettingsView shows Shareable Upload Preference card when eligible.
         await tester.pumpWidget(

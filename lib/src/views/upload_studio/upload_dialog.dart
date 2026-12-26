@@ -260,12 +260,9 @@ class _UploadDialogState extends State<UploadDialog> {
     if (!mounted) return;
     final l10n = context.l10n;
     switch (result) {
-      case PayloadStudioEncrypted(:final entropy):
+      case PayloadStudioEncrypted():
         _seededSamplePlaintext = null;
-        AppAccessibility.announce(
-          context,
-          l10n.payloadEncryptedAnnouncement(entropy.toStringAsFixed(4)),
-        );
+        AppAccessibility.announce(context, l10n.payloadEncryptedAnnouncement);
       case PayloadStudioCryptoFailed(:final error):
         _showErrorSnackBar(
           snackBarKey: AppKeys.snackbarEncryptionError,
@@ -285,12 +282,12 @@ class _UploadDialogState extends State<UploadDialog> {
     if (!mounted) return;
     final l10n = context.l10n;
     switch (result) {
-      case PayloadStudioEncrypted(:final entropy):
+      case PayloadStudioEncrypted():
         _seededSamplePlaintext = null;
         _contentCtrl.text = l10n.randomPayloadPlaceholder;
         AppAccessibility.announce(
           context,
-          l10n.generatedRandomPayloadAnnouncement(entropy.toStringAsFixed(4)),
+          l10n.generatedRandomPayloadAnnouncement,
         );
       case PayloadStudioCryptoFailed(:final error):
         _showErrorSnackBar(
@@ -333,13 +330,11 @@ class _UploadDialogState extends State<UploadDialog> {
     if (_studio.isBusy) return;
     final result = await _studio.submitUpload(
       _keyCtrl.text,
-      onAutoEncrypted: (entropy) {
+      onAutoEncrypted: () {
         if (mounted) {
           AppAccessibility.announce(
             context,
-            context.l10n.payloadEncryptedAnnouncement(
-              entropy.toStringAsFixed(4),
-            ),
+            context.l10n.payloadEncryptedAnnouncement,
           );
         }
       },
@@ -349,11 +344,6 @@ class _UploadDialogState extends State<UploadDialog> {
     switch (result) {
       case PayloadStudioSubmitAborted():
         return;
-      case PayloadStudioSubmitLowEntropy():
-        _showErrorSnackBar(
-          snackBarKey: AppKeys.snackbarEntropyWarning,
-          message: l10n.cannotUploadLowEntropySnackbar,
-        );
       case PayloadStudioSubmitInvalidKey(:final error):
         _showErrorSnackBar(
           snackBarKey: AppKeys.snackbarInvalidObjectKey,
@@ -433,13 +423,11 @@ class _UploadDialogState extends State<UploadDialog> {
                 button: true,
                 attributedLabel: AppAccessibility.attributed(
                   context,
-                  _studio.isEntropyValid
-                      ? l10n.commitUploadSemantic
-                      : l10n.cannotUploadEntropyBelowThresholdSemantic,
+                  l10n.commitUploadSemantic,
                 ),
                 child: ElevatedButton(
                   key: AppKeys.btnSubmitUpload,
-                  onPressed: (_studio.isEntropyValid && !isBusy)
+                  onPressed: (_studio.hasPayload && !isBusy)
                       ? _handleSubmitUpload
                       : null,
                   style: ElevatedButton.styleFrom(
@@ -575,11 +563,6 @@ class _UploadDialogState extends State<UploadDialog> {
                   isBusy: isBusy,
                   onBrowseFile: _handleBrowseLocalFile,
                   onLoadFile: _handleLoadLocalFile,
-                ),
-                const SizedBox(height: 16),
-                PayloadEntropyGaugeCard(
-                  entropy: _studio.entropy,
-                  isEntropyValid: _studio.isEntropyValid,
                 ),
                 const SizedBox(height: 16),
                 PayloadCryptoControlsSection(

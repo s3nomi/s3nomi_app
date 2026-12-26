@@ -8,6 +8,7 @@ import 'package:s3nomi_app/src/constants/widget_keys.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 
 import 'support/s3_mock_server.dart';
@@ -172,7 +173,7 @@ void main() {
         equals(['page1_a.bin', 'page1_b.bin', 'page2_c.bin']),
       );
       expect(
-        finalObjects.every((o) => o.dataMap.startsWith('autonomi://')),
+        finalObjects.every((o) => s3IsCommittedDatamap(o.dataMap)),
         isTrue,
       );
       expect(
@@ -803,7 +804,11 @@ void main() {
         key: 'reports/q1.bin',
         rawBytes: const [5, 6, 7, 8, 9],
       );
-      expect(syncObj.dataMap, startsWith('autonomi://'));
+      expect(
+        s3IsCommittedDatamap(syncObj.dataMap),
+        isTrue,
+        reason: syncObj.dataMap,
+      );
       expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
 
       session.addObject(

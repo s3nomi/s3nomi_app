@@ -23,6 +23,7 @@ const List<String> kS3MockCorsExposedHeaders = <String>[
   'x-s3nomi-next-cursor',
   'x-s3nomi-stream',
   'x-s3nomi-pending-notices',
+  'x-s3nomi-maintenance',
   'x-s3nomi-deactivation-reason',
   'x-s3nomi-versioning-mode',
   'x-s3nomi-spooled',
@@ -298,5 +299,93 @@ class S3MockBucketDataMapPolicy {
     'mode': mode.wireValue,
     'pubkey': pubkeyB64,
     'fingerprint_hex': fingerprintHex,
+  };
+}
+
+/// Passive HTTP response header carrying active or all-clear scheduled maintenance state.
+const String kS3MockMaintenanceHeader = 'x-s3nomi-maintenance';
+
+/// Maximum allowed duration of a single scheduled maintenance window (`7 days`).
+const int kS3MockMaintenanceMaxWindowMs = 7 * 86400 * 1000;
+
+/// Maximum permitted Unicode scalar count for an optional maintenance `operator_note`.
+const int kS3MockMaintenanceMaxOperatorNoteChars = 280;
+
+/// Default maintenance `reason_code` applied when omitted or blank.
+const String kS3MockDefaultMaintenanceReasonCode = 'scheduled_maintenance';
+
+/// Allowlisted machine-readable `reason_code` values accepted on maintenance announcements.
+const List<String> kS3MockMaintenanceAllowedReasonCodes = <String>[
+  'scheduled_maintenance',
+  'os_kernel_upgrade',
+  'gateway_release',
+  'emergency_maintenance',
+];
+
+/// Canonical zero-PII advisory reminding users to export bucket coordinate manifests offline.
+const String kS3MockMaintenanceManifestBackupGuidance =
+    'Before maintenance begins, export and save an offline copy of your bucket coordinate manifests (.s3nomi-manifest.v3 or /_s3nomi/manifest/{bucket} .ndjson) in a safe offline location so your committed encrypted files remain directly recoverable from the Autonomi P2P network while the gateway is offline.';
+
+/// Persistent lifecycle state of the server-wide scheduled maintenance banner.
+enum S3MockMaintenanceBannerState {
+  active('active'),
+  allClear('all_clear');
+
+  final String wireValue;
+  const S3MockMaintenanceBannerState(this.wireValue);
+}
+
+/// Wire-locked zero-PII singleton broadcast describing the current or most recently cleared
+/// scheduled Zulu maintenance window.
+class S3MockMaintenanceNotice {
+  final S3MockMaintenanceBannerState state;
+  final String noticeId;
+  final int revision;
+  final String startsAtZulu;
+  final String endsAtZulu;
+  final String announcedAtZulu;
+  final String? clearedAtZulu;
+  final String reasonCode;
+  final String? operatorNote;
+  final bool backupManifestsReminder;
+  final String summary;
+  final String manifestBackupGuidance;
+
+  const S3MockMaintenanceNotice({
+    required this.state,
+    required this.noticeId,
+    required this.revision,
+    required this.startsAtZulu,
+    required this.endsAtZulu,
+    required this.announcedAtZulu,
+    required this.clearedAtZulu,
+    required this.reasonCode,
+    this.operatorNote,
+    required this.backupManifestsReminder,
+    required this.summary,
+    required this.manifestBackupGuidance,
+  });
+
+  String get headerValue {
+    if (state == S3MockMaintenanceBannerState.active) {
+      return 'active;id=$noticeId;rev=$revision;start=$startsAtZulu;end=$endsAtZulu;backup_manifests=true';
+    }
+    final cleared = clearedAtZulu ?? '';
+    return 'all_clear;id=$noticeId;rev=$revision;cleared=$cleared';
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'state': state.wireValue,
+    'notice_id': noticeId,
+    'revision': revision,
+    'starts_at_zulu': startsAtZulu,
+    'ends_at_zulu': endsAtZulu,
+    'announced_at_zulu': announcedAtZulu,
+    'cleared_at_zulu': clearedAtZulu,
+    'reason_code': reasonCode,
+    if (operatorNote != null) 'operator_note': operatorNote,
+    'backup_manifests_reminder': backupManifestsReminder,
+    'summary': summary,
+    'manifest_backup_guidance': manifestBackupGuidance,
   };
 }

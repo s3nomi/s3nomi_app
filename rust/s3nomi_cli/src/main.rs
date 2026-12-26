@@ -51,6 +51,7 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
             sync,
             verify_on_commit,
             overwrite,
+            datamap_mode,
         } => vault_cmds::cmd_put(
             &cli.global,
             local_path,
@@ -60,9 +61,17 @@ fn dispatch(cli: Cli) -> Result<(), S3nomiError> {
                 sync: *sync,
                 verify_on_commit: *verify_on_commit,
                 overwrite: *overwrite,
+                datamap_mode: *datamap_mode,
             },
             &state,
         ),
+        Commands::Mb {
+            bucket,
+            datamap_mode,
+        } => vault_cmds::cmd_mb_with_state(&cli.global, bucket, *datamap_mode, Some(&state)),
+        Commands::DatamapEncryption { action } => {
+            vault_cmds::cmd_datamap_encryption_with_state(&cli.global, action, Some(&state))
+        }
         Commands::Get {
             target,
             output,

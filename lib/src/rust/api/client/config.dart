@@ -215,6 +215,31 @@ class AccountNoticeItem {
           acknowledged == other.acknowledged;
 }
 
+class ActiveBucketDataMapPosture {
+  final String bucket;
+  final DataMapEncryptionPostureMode mode;
+  final String? keyFingerprintShort;
+
+  const ActiveBucketDataMapPosture({
+    required this.bucket,
+    required this.mode,
+    this.keyFingerprintShort,
+  });
+
+  @override
+  int get hashCode =>
+      bucket.hashCode ^ mode.hashCode ^ keyFingerprintShort.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ActiveBucketDataMapPosture &&
+          runtimeType == other.runtimeType &&
+          bucket == other.bucket &&
+          mode == other.mode &&
+          keyFingerprintShort == other.keyFingerprintShort;
+}
+
 enum AppColorPreset {
   oceanBlue,
   forestEmerald,
@@ -354,6 +379,13 @@ class ConnectionConfig {
           accessKey == other.accessKey &&
           secretKey == other.secretKey &&
           passphrase == other.passphrase;
+}
+
+enum DataMapEncryptionPostureMode {
+  tenantSealed,
+  gatewayInterop,
+  unconfigured,
+  unkeyed,
 }
 
 /// Complete keyless Recovery Kit export bundle (`kit_json`, `setup_token`, `claim_qr_uri`,
@@ -498,6 +530,85 @@ enum KeylessPathMode {
 
   static Future<KeylessPathMode> default_() =>
       RustLib.instance.api.crateApiClientConfigKeylessPathModeDefault();
+}
+
+/// Persistent lifecycle state of the server-wide scheduled Zulu maintenance banner.
+///
+/// Never auto-expires on wall-clock overrun; transitions strictly on explicit `all_clear`.
+enum MaintenanceWindowState {
+  active,
+  allClear;
+
+  static Future<MaintenanceWindowState> default_() =>
+      RustLib.instance.api.crateApiClientConfigMaintenanceWindowStateDefault();
+}
+
+/// Validated zero-PII scheduled Zulu maintenance status observed via `x-s3nomi-maintenance`,
+/// `GET /_s3nomi/maintenance`, or `GET /_s3nomi/notices`.
+class MaintenanceWindowStatus {
+  final MaintenanceWindowState state;
+  final String noticeId;
+  final BigInt revision;
+  final String startsAtZulu;
+  final String endsAtZulu;
+  final String announcedAtZulu;
+  final String? clearedAtZulu;
+  final String reasonCode;
+  final String? operatorNote;
+  final String summary;
+  final bool backupManifestsReminder;
+  final String manifestBackupGuidance;
+
+  const MaintenanceWindowStatus({
+    required this.state,
+    required this.noticeId,
+    required this.revision,
+    required this.startsAtZulu,
+    required this.endsAtZulu,
+    required this.announcedAtZulu,
+    this.clearedAtZulu,
+    required this.reasonCode,
+    this.operatorNote,
+    required this.summary,
+    required this.backupManifestsReminder,
+    required this.manifestBackupGuidance,
+  });
+
+  static Future<MaintenanceWindowStatus> default_() =>
+      RustLib.instance.api.crateApiClientConfigMaintenanceWindowStatusDefault();
+
+  @override
+  int get hashCode =>
+      state.hashCode ^
+      noticeId.hashCode ^
+      revision.hashCode ^
+      startsAtZulu.hashCode ^
+      endsAtZulu.hashCode ^
+      announcedAtZulu.hashCode ^
+      clearedAtZulu.hashCode ^
+      reasonCode.hashCode ^
+      operatorNote.hashCode ^
+      summary.hashCode ^
+      backupManifestsReminder.hashCode ^
+      manifestBackupGuidance.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MaintenanceWindowStatus &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          noticeId == other.noticeId &&
+          revision == other.revision &&
+          startsAtZulu == other.startsAtZulu &&
+          endsAtZulu == other.endsAtZulu &&
+          announcedAtZulu == other.announcedAtZulu &&
+          clearedAtZulu == other.clearedAtZulu &&
+          reasonCode == other.reasonCode &&
+          operatorNote == other.operatorNote &&
+          summary == other.summary &&
+          backupManifestsReminder == other.backupManifestsReminder &&
+          manifestBackupGuidance == other.manifestBackupGuidance;
 }
 
 /// Non-secret summary metadata for a minted `T`-of-`N` `S3G\x01` Family Guardian set (`40.2`).

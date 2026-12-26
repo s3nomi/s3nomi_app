@@ -403,6 +403,17 @@ impl Default for MetricsBehavior {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MockBucketDataMapPolicy {
+    #[default]
+    Unconfigured,
+    GatewayInterop,
+    TenantSealed {
+        pubkey: String,
+        fingerprint_hex: String,
+    },
+}
+
 #[derive(Clone, Debug, Default)]
 pub enum ManifestBehavior {
     #[default]
@@ -440,6 +451,9 @@ pub struct MockS3Store {
     pub metrics_behavior: MetricsBehavior,
     pub manifest_behavior: ManifestBehavior,
     pub bucket_versioning: BTreeMap<String, BucketVersioningMode>,
+    pub bucket_datamap_policies: BTreeMap<String, MockBucketDataMapPolicy>,
+    pub blind_chunks: BTreeMap<String, Vec<u8>>,
+    pub blind_chunks_disabled: bool,
     pub notices: Vec<AccountNoticeItem>,
     pub lapsed_natural_expiry: bool,
     pub shares_eligible: bool,
@@ -473,6 +487,9 @@ impl Default for MockS3Store {
             metrics_behavior: MetricsBehavior::default(),
             manifest_behavior: ManifestBehavior::default(),
             bucket_versioning: BTreeMap::new(),
+            bucket_datamap_policies: BTreeMap::new(),
+            blind_chunks: BTreeMap::new(),
+            blind_chunks_disabled: false,
             notices: Vec::new(),
             lapsed_natural_expiry: false,
             shares_eligible: false,
@@ -503,6 +520,61 @@ impl MockS3Store {
         let b = bucket.into();
         self.buckets.insert(b.clone());
         self.objects.insert((b, obj.key.clone()), obj);
+    }
+
+    pub fn store_blind_chunk(&mut self, bytes: Vec<u8>) -> [u8; 32] {
+        let addr = self_encryption::hash::content_hash(&bytes).0;
+        self.blind_chunks.insert(hex::encode(addr), bytes);
+        addr
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn apply_datamap_pubkey_header_bootstrap(
+        &mut self,
+        bucket: &str,
+        req: &RecordedRequest,
+    ) -> Result<(), MockHttpResponse> {
+        let Some(raw_pk) = req.header("x-s3nomi-datamap-pubkey") else {
+            return Ok(());
+        };
+        let pk_bytes = match crate::crypto_v3::decode_tenant_datamap_pubkey_b64(raw_pk.trim()) {
+            Ok(pk) => pk,
+            Err(e) => {
+                return Err(MockHttpResponse::s3_error(
+                    400,
+                    "InvalidArgument",
+                    &format!("Invalid x-s3nomi-datamap-pubkey: {}", e.message),
+                ));
+            }
+        };
+        let fp = crate::crypto_v3::tenant_datamap_pubkey_fingerprint_hex(&pk_bytes);
+        let canon_pk = crate::crypto_v3::encode_tenant_datamap_pubkey_b64(&pk_bytes)
+            .unwrap_or_else(|_| raw_pk.trim().to_string());
+        match self.bucket_datamap_policies.get(bucket) {
+            Some(MockBucketDataMapPolicy::GatewayInterop) => Err(MockHttpResponse::s3_error(
+                409,
+                "BucketDataMapPolicyConflict",
+                "Cannot override explicit gateway_interop policy via header",
+            )),
+            Some(MockBucketDataMapPolicy::TenantSealed {
+                fingerprint_hex, ..
+            }) if fingerprint_hex != &fp => Err(MockHttpResponse::s3_error(
+                409,
+                "BucketDataMapPolicyConflict",
+                "x-s3nomi-datamap-pubkey fingerprint conflicts with bucket policy",
+            )),
+            Some(MockBucketDataMapPolicy::TenantSealed { .. }) => Ok(()),
+            None | Some(MockBucketDataMapPolicy::Unconfigured) => {
+                self.bucket_datamap_policies.insert(
+                    bucket.to_string(),
+                    MockBucketDataMapPolicy::TenantSealed {
+                        pubkey: canon_pk,
+                        fingerprint_hex: fp,
+                    },
+                );
+                Ok(())
+            }
+        }
     }
 
     /// Materializes a `MultipartUploadSession` as a committed object whose `ETag` is the
@@ -616,6 +688,27 @@ impl MockS3Store {
     fn handle_stateful(&mut self, req: &RecordedRequest) -> MockHttpResponse {
         // 1. Queued response override (if non-empty)
         if !self.queued_responses.is_empty() {
+            if req.path.starts_with("/_s3nomi/datamap-key/") && !self.queue_only {
+                let front_is_xml = self
+                    .queued_responses
+                    .front()
+                    .map(|r| match &r.payload {
+                        WirePayload::Structured { body, headers, .. } => {
+                            body.starts_with(b"<?xml")
+                                || body.starts_with(b"<List")
+                                || body.starts_with(b"<Error")
+                                || headers.iter().any(|(k, v)| {
+                                    k.eq_ignore_ascii_case("content-type")
+                                        && v.to_ascii_lowercase().contains("xml")
+                                })
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or(false);
+                if front_is_xml {
+                    return MockHttpResponse::status(501);
+                }
+            }
             if self.queue_auto_skip_control_probes {
                 if req.method == "GET" && req.path == "/metrics" {
                     let front_is_metrics = self
@@ -631,6 +724,21 @@ impl MockS3Store {
                         });
                     if !front_is_metrics {
                         return MockHttpResponse::status(404);
+                    }
+                }
+                if req.path.starts_with("/_s3nomi/datamap-key/") {
+                    let front_is_policy = self
+                        .queued_responses
+                        .front()
+                        .map(|r| match &r.payload {
+                            WirePayload::Structured { body, .. } => {
+                                body.starts_with(br#"{"bucket""#) || body.starts_with(br#"{"mode""#)
+                            }
+                            _ => false,
+                        })
+                        .unwrap_or(false);
+                    if !front_is_policy {
+                        return MockHttpResponse::status(501);
                     }
                 }
                 if req.method == "GET" && req.path.starts_with("/_s3nomi/manifest/") {
@@ -797,6 +905,12 @@ impl MockS3Store {
                         .map(|((_, _), obj)| {
                             let dm = if obj.datamap == "spooled" {
                                 ""
+                            } else if let Some(bare_sealed) =
+                                crate::s3_utils::strip_tenant_sealed_datamap_for_archive(
+                                    &obj.datamap,
+                                )
+                            {
+                                bare_sealed
                             } else {
                                 obj.datamap
                                     .strip_prefix("autonomi://")
@@ -807,6 +921,7 @@ impl MockS3Store {
                                 "size": obj.bytes.len() as u64,
                                 "etag": obj.etag,
                                 "datamap": dm,
+                                "datamap_sealed": crate::s3_utils::is_tenant_sealed_datamap(&obj.datamap).then_some(true),
                                 "batch_offset": obj.batch_offset,
                                 "file_length": obj.file_length,
                                 "standalone": obj.standalone && obj.batch_offset == 0,
@@ -928,6 +1043,191 @@ impl MockS3Store {
                 }
             }
             return MockHttpResponse::status(405);
+        }
+
+        // 4a. `PUT`/`GET`/`HEAD /_s3nomi/datamap-key/{bucket}`
+        if let Some(raw_bucket) = req.path.strip_prefix("/_s3nomi/datamap-key/") {
+            let bucket = percent_decode(raw_bucket.trim_matches('/'));
+            let has_sigv4 = req
+                .header("authorization")
+                .is_some_and(|v| v.trim().starts_with("AWS4-HMAC-SHA256"));
+            if !has_sigv4 {
+                return MockHttpResponse::status(401)
+                    .with_json(r#"{"code":"Unauthorized","error":"SigV4 required"}"#);
+            }
+            if !self.permissive_unmaterialized_buckets && !self.buckets.contains(&bucket) {
+                return MockHttpResponse::status(404)
+                    .with_json(r#"{"code":"NoSuchBucket","error":"Bucket not found"}"#);
+            }
+            match req.method.as_str() {
+                "GET" | "HEAD" => {
+                    let (mode, pubkey, fp, sealed) = match self.bucket_datamap_policies.get(&bucket)
+                    {
+                        None | Some(MockBucketDataMapPolicy::Unconfigured) => {
+                            ("unconfigured", None, None, false)
+                        }
+                        Some(MockBucketDataMapPolicy::GatewayInterop) => {
+                            ("gateway_interop", None, None, false)
+                        }
+                        Some(MockBucketDataMapPolicy::TenantSealed {
+                            pubkey,
+                            fingerprint_hex,
+                        }) => (
+                            "tenant_sealed",
+                            Some(pubkey.clone()),
+                            Some(fingerprint_hex.clone()),
+                            true,
+                        ),
+                    };
+                    let body = serde_json::json!({
+                        "bucket": bucket,
+                        "mode": mode,
+                        "pubkey": pubkey,
+                        "fingerprint_hex": fp,
+                    })
+                    .to_string();
+                    let mut resp = if req.method == "HEAD" {
+                        MockHttpResponse::status(200)
+                    } else {
+                        MockHttpResponse::status(200).with_json(body)
+                    };
+                    if sealed {
+                        resp = resp.with_header("x-s3nomi-datamap-encryption", "tenant-sealed-v1");
+                    }
+                    return resp;
+                }
+                "PUT" => {
+                    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+                        return MockHttpResponse::status(400)
+                            .with_json(r#"{"code":"InvalidArgument","error":"Invalid JSON"}"#);
+                    };
+                    let mode_str = val
+                        .get("mode")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("tenant_sealed");
+                    match mode_str {
+                        "gateway_interop" => {
+                            let has_sealed_obj = self.objects.iter().any(|((b, _), o)| {
+                                b == &bucket
+                                    && crate::s3_utils::is_tenant_sealed_datamap(&o.datamap)
+                            });
+                            if has_sealed_obj {
+                                return MockHttpResponse::status(409).with_json(
+                                    r#"{"code":"BucketDataMapPolicyConflict","error":"Cannot downgrade bucket with tenant-sealed objects"}"#,
+                                );
+                            }
+                            self.bucket_datamap_policies
+                                .insert(bucket.clone(), MockBucketDataMapPolicy::GatewayInterop);
+                            return MockHttpResponse::status(200).with_json(
+                                serde_json::json!({
+                                    "bucket": bucket,
+                                    "mode": "gateway_interop",
+                                    "pubkey": serde_json::Value::Null,
+                                    "fingerprint_hex": serde_json::Value::Null,
+                                })
+                                .to_string(),
+                            );
+                        }
+                        "tenant_sealed" => {
+                            let Some(raw_pk) = val.get("pubkey").and_then(|v| v.as_str()) else {
+                                return MockHttpResponse::status(400).with_json(
+                                    r#"{"code":"InvalidArgument","error":"Missing pubkey"}"#,
+                                );
+                            };
+                            let Ok(pk_bytes) =
+                                crate::crypto_v3::decode_tenant_datamap_pubkey_b64(raw_pk)
+                            else {
+                                return MockHttpResponse::status(400).with_json(
+                                    r#"{"code":"InvalidArgument","error":"Invalid pubkey"}"#,
+                                );
+                            };
+                            let computed_fp =
+                                crate::crypto_v3::tenant_datamap_pubkey_fingerprint_hex(&pk_bytes);
+                            if let Some(provided_fp) =
+                                val.get("fingerprint_hex").and_then(|v| v.as_str())
+                            {
+                                if provided_fp != computed_fp {
+                                    return MockHttpResponse::status(400).with_json(
+                                        r#"{"code":"InvalidArgument","error":"fingerprint_hex mismatch"}"#,
+                                    );
+                                }
+                            }
+                            if let Some(MockBucketDataMapPolicy::TenantSealed {
+                                fingerprint_hex,
+                                ..
+                            }) = self.bucket_datamap_policies.get(&bucket)
+                            {
+                                if fingerprint_hex != &computed_fp {
+                                    return MockHttpResponse::status(409).with_json(
+                                        r#"{"code":"BucketDataMapPolicyConflict","error":"Fingerprint conflict"}"#,
+                                    );
+                                }
+                            }
+                            let canon_pk =
+                                crate::crypto_v3::encode_tenant_datamap_pubkey_b64(&pk_bytes)
+                                    .unwrap_or_else(|_| raw_pk.to_string());
+                            self.bucket_datamap_policies.insert(
+                                bucket.clone(),
+                                MockBucketDataMapPolicy::TenantSealed {
+                                    pubkey: canon_pk.clone(),
+                                    fingerprint_hex: computed_fp.clone(),
+                                },
+                            );
+                            return MockHttpResponse::status(200)
+                                .with_header("x-s3nomi-datamap-encryption", "tenant-sealed-v1")
+                                .with_json(
+                                    serde_json::json!({
+                                        "bucket": bucket,
+                                        "mode": "tenant_sealed",
+                                        "pubkey": canon_pk,
+                                        "fingerprint_hex": computed_fp,
+                                    })
+                                    .to_string(),
+                                );
+                        }
+                        _ => {
+                            return MockHttpResponse::status(400).with_json(
+                                r#"{"code":"InvalidArgument","error":"Unsupported mode"}"#,
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    return MockHttpResponse::status(405)
+                        .with_json(r#"{"code":"MethodNotAllowed","error":"Method Not Allowed"}"#);
+                }
+            }
+        }
+
+        // 4a-2. `GET /_s3nomi/chunks/{xorname_hex}`
+        if req.method == "GET" && req.path.starts_with("/_s3nomi/chunks/") {
+            if self.blind_chunks_disabled {
+                return MockHttpResponse::status(501);
+            }
+            let has_sigv4 = req
+                .header("authorization")
+                .is_some_and(|v| v.trim().starts_with("AWS4-HMAC-SHA256"));
+            if !has_sigv4 {
+                return MockHttpResponse::status(401)
+                    .with_json(r#"{"code":"Unauthorized","error":"SigV4 required"}"#);
+            }
+            if !req.query.is_empty() {
+                return MockHttpResponse::status(400)
+                    .with_json(r#"{"code":"InvalidArgument","error":"Query params disallowed"}"#);
+            }
+            let raw_hex = &req.path["/_s3nomi/chunks/".len()..];
+            if raw_hex.len() != 64 || !raw_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return MockHttpResponse::status(400)
+                    .with_json(r#"{"code":"InvalidArgument","error":"Invalid xorname hex"}"#);
+            }
+            let lower = raw_hex.to_ascii_lowercase();
+            let Some(bytes) = self.blind_chunks.get(&lower).cloned() else {
+                return MockHttpResponse::status(404)
+                    .with_json(r#"{"code":"ChunkNotFound","error":"Chunk not found on network"}"#);
+            };
+            return MockHttpResponse::status(200)
+                .with_header("content-type", "application/octet-stream")
+                .with_body(bytes);
         }
 
         // 4b. `/_s3nomi/shares` & `/_s3nomi/shares/{share_id}` (`35.1`)
@@ -1540,6 +1840,9 @@ impl MockS3Store {
 
         // 6. Multipart Upload routes
         if req.method == "POST" && req.has_query_flag("uploads") {
+            if let Err(err_resp) = self.apply_datamap_pubkey_header_bootstrap(&bucket, req) {
+                return err_resp;
+            }
             let uid = format!("mpu-{}", self.next_upload_seq);
             self.next_upload_seq += 1;
             self.buckets.insert(bucket.clone());
@@ -1668,6 +1971,9 @@ impl MockS3Store {
         // 7. Standard Object routes (`PUT`, `GET`, `HEAD`, `DELETE`)
         match req.method.as_str() {
             "PUT" => {
+                if let Err(err_resp) = self.apply_datamap_pubkey_header_bootstrap(&bucket, req) {
+                    return err_resp;
+                }
                 // Enforce S3 conditional PUT preconditions (`If-Match` / `If-None-Match`) (`38.1`)
                 let existing_obj = self.get_object(&bucket, &key).cloned();
                 if let Some(raw_if_none) = req.header("if-none-match") {
@@ -1882,7 +2188,13 @@ impl MockS3Store {
                     resp = resp.with_header(k.clone(), v.clone());
                 }
                 if obj.datamap != "spooled" && !obj.datamap.is_empty() {
-                    resp = resp.with_header("x-amz-meta-datamap", obj.datamap.clone());
+                    let wire_dm = if crate::s3_utils::is_tenant_sealed_datamap(&obj.datamap) {
+                        resp = resp.with_header("x-s3nomi-datamap-encryption", "tenant-sealed-v1");
+                        crate::s3_utils::normalize_manifest_datamap(&obj.datamap)
+                    } else {
+                        obj.datamap.clone()
+                    };
+                    resp = resp.with_header("x-amz-meta-datamap", wire_dm);
                 }
                 self.apply_pending_notices_header(resp)
             }
@@ -1901,6 +2213,13 @@ impl MockS3Store {
                         "The specified key does not exist",
                     );
                 };
+                if crate::s3_utils::is_tenant_sealed_datamap(&obj.datamap) {
+                    return MockHttpResponse::s3_error(
+                        403,
+                        "TenantSealedDataMap",
+                        "Object DataMap is sealed to tenant public key; fetch via /_s3nomi/chunks/{xorname}",
+                    );
+                }
                 if let Some(raw_if_match) = req.header("if-match") {
                     let clean = raw_if_match.trim().trim_matches('"');
                     if clean != "*" && clean != obj.etag {

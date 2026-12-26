@@ -3,9 +3,9 @@ use super::config::{
     AppScreenLayoutPreference, AppScreenMode, AppThemeMode, BucketVaultStatus,
     BucketVersioningMode, CommitVerificationDisposition, ConnectionConfig,
     ExportedRecoveryKitBundle, GuardianQuorumProgress, HeldGuardianShareInfo,
-    MintedGuardianSetSummary, ObjectPathEncryptionMode, PairingConsumeOutcome,
-    StagedApkUpdateReport, StartedPairingCodeInfo, UnlockedProfileSummary, UpdateCheckReport,
-    VaultUnlockPosture,
+    MaintenanceWindowStatus, MintedGuardianSetSummary, ObjectPathEncryptionMode,
+    PairingConsumeOutcome, StagedApkUpdateReport, StartedPairingCodeInfo, UnlockedProfileSummary,
+    UpdateCheckReport, VaultUnlockPosture,
 };
 use super::local_server::{
     get_platform_downloads_dir, shutdown_and_cleanup_local_server, stop_local_s3nomi_gateway,
@@ -457,17 +457,24 @@ impl MintedGuardianSetHandle {
         })
     }
 
-    /// Renders a compact `21:1` inline SVG QR code for `share_index` (`1..=total`) (`40.2`).
+    /// Renders an unbranded `"Wall Art / Plain Matrix"` printable `21:1` WCAG 2.1 AAA SVG sheet
+    /// (`180mm x 240mm`, `160x160 mm` centered QR with zero text, labels, URLs, or app markers)
+    /// for `share_index` (`1..=total`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn render_share_plain_matrix_sheet_svg(
+        &self,
+        share_index: u8,
+    ) -> Result<String, S3nomiError> {
+        self.with_card_and_manifest(share_index, |card, _| {
+            crate::guardian_recovery::render_guardian_plain_matrix_svg(card)
+        })
+    }
+
+    /// Renders a compact `21:1` unbranded inline SVG QR code for `share_index` (`1..=total`).
     #[flutter_rust_bridge::frb(sync)]
     pub fn render_share_qr_svg(&self, share_index: u8) -> Result<String, S3nomiError> {
         self.with_card_and_manifest(share_index, |card, _| {
-            let mut svg_guard = crate::claim_pairing::render_claim_qr_svg(
-                &card.qr_uri,
-                &format!(
-                    "s3nomi Guardian {} Share {}/{}",
-                    card.set_badge, card.share_index, card.total
-                ),
-            )?;
+            let mut svg_guard = crate::claim_pairing::render_claim_qr_svg(&card.qr_uri, "QR Code")?;
             Ok(std::mem::take(&mut *svg_guard))
         })
     }
@@ -496,6 +503,50 @@ impl MintedGuardianSetHandle {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_private_svg_to_path(
+        &self,
+        svg: Zeroizing<String>,
+        target_path: &str,
+        overwrite: bool,
+        sheet_label: &str,
+    ) -> Result<String, S3nomiError> {
+        use std::io::Write;
+        let trimmed = target_path.trim();
+        if trimmed.is_empty() {
+            return Err(S3nomiError::filesystem_security(format!(
+                "{sheet_label} destination path cannot be empty"
+            )));
+        }
+        let resolved_target =
+            crate::fs_security::validate_and_prepare_download_target(trimmed, overwrite)?;
+        let file_path = std::path::Path::new(trimmed);
+        let parent_dir = resolved_target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let mut part_file =
+            crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
+        part_file
+            .file_mut()?
+            .write_all(svg.as_bytes())
+            .map_err(|e| {
+                S3nomiError::filesystem_security(format!(
+                    "Failed writing {sheet_label} '{}': {e}",
+                    resolved_target.display()
+                ))
+            })?;
+        part_file.sync_and_close()?;
+        part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
+        let disp =
+            crate::fs_security::enforce_private_file_security_after_commit(&resolved_target)?;
+        self.last_save_non_persistent_acl.store(
+            disp == crate::fs_security::PrivateAclDisposition::NonPersistentAclVolume,
+            std::sync::atomic::Ordering::Release,
+        );
+        Ok(resolved_target.to_string_lossy().to_string())
+    }
+
     /// Writes `share_index`'s printable `21:1` WCAG 2.1 AAA SVG Fridge Safety Sheet atomically
     /// to `target_path` with `0600` `O_NOFOLLOW` protections (`AtomicPartFile`, `sync_all`) (`40.2`).
     pub fn save_share_fridge_safety_sheet_svg_to_path(
@@ -513,41 +564,46 @@ impl MintedGuardianSetHandle {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use std::io::Write;
-            let trimmed = target_path.trim();
-            if trimmed.is_empty() {
+            if target_path.trim().is_empty() {
                 return Err(S3nomiError::filesystem_security(
                     "Guardian safety sheet destination path cannot be empty",
                 ));
             }
             let svg = Zeroizing::new(self.render_share_fridge_safety_sheet_svg(share_index)?);
-            let resolved_target =
-                crate::fs_security::validate_and_prepare_download_target(trimmed, overwrite)?;
-            let file_path = std::path::Path::new(trimmed);
-            let parent_dir = resolved_target
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."));
-            let mut part_file =
-                crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
-            part_file
-                .file_mut()?
-                .write_all(svg.as_bytes())
-                .map_err(|e| {
-                    S3nomiError::filesystem_security(format!(
-                        "Failed writing guardian safety sheet '{}': {e}",
-                        resolved_target.display()
-                    ))
-                })?;
-            part_file.sync_and_close()?;
-            part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
-            let disp =
-                crate::fs_security::enforce_private_file_security_after_commit(&resolved_target)?;
-            self.last_save_non_persistent_acl.store(
-                disp == crate::fs_security::PrivateAclDisposition::NonPersistentAclVolume,
-                std::sync::atomic::Ordering::Release,
-            );
-            Ok(resolved_target.to_string_lossy().to_string())
+            self.save_private_svg_to_path(svg, &target_path, overwrite, "guardian safety sheet")
+        }
+    }
+
+    /// Writes `share_index`'s unbranded plain-matrix `21:1` WCAG 2.1 AAA SVG sheet atomically
+    /// to `target_path` with `0600` `O_NOFOLLOW` protections (`AtomicPartFile`, `sync_all`),
+    /// post-commit private ACL enforcement, and `last_save_non_persistent_acl_volume` tracking.
+    pub fn save_share_plain_matrix_sheet_svg_to_path(
+        &self,
+        share_index: u8,
+        target_path: String,
+        overwrite: bool,
+    ) -> Result<String, S3nomiError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (share_index, target_path, overwrite);
+            Err(S3nomiError::internal(
+                "Local guardian plain-matrix sheet file export is unavailable in browser WASM",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if target_path.trim().is_empty() {
+                return Err(S3nomiError::filesystem_security(
+                    "Guardian plain-matrix sheet destination path cannot be empty",
+                ));
+            }
+            let svg = Zeroizing::new(self.render_share_plain_matrix_sheet_svg(share_index)?);
+            self.save_private_svg_to_path(
+                svg,
+                &target_path,
+                overwrite,
+                "guardian plain-matrix sheet",
+            )
         }
     }
 
@@ -1488,6 +1544,7 @@ impl S3nomiSession {
             preflight_input.has_vault_key = true;
         }
         let preflight = VaultAuthState::resolve_and_verify_gateway_preflight(preflight_input)?;
+        let _ = preflight.http_client.fetch_maintenance_status();
 
         let target_bucket = if !preflight.configured_bucket.is_empty() {
             preflight.configured_bucket
@@ -1628,6 +1685,7 @@ impl S3nomiSession {
     fn verify_and_connect_impl(&self) -> Result<ConnectionStatus, S3nomiError> {
         let preflight_input = self.read_inner().vault_auth.snapshot_gateway_preflight();
         let preflight = VaultAuthState::resolve_and_verify_gateway_preflight(preflight_input)?;
+        let _ = preflight.http_client.fetch_maintenance_status();
 
         let remote_bucket_set: HashSet<String> = preflight
             .remote_buckets
@@ -1936,6 +1994,24 @@ impl S3nomiSession {
         }
     }
 
+    /// Returns the active bucket's cached DataMap encryption posture without blocking on network I/O.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn active_bucket_datamap_posture(
+        &self,
+        bucket: Option<String>,
+    ) -> super::config::ActiveBucketDataMapPosture {
+        match self.inner.try_read() {
+            Ok(inner) => inner
+                .vault_auth
+                .active_bucket_datamap_posture_nonblocking(bucket.as_deref()),
+            Err(_) => super::config::ActiveBucketDataMapPosture {
+                bucket: bucket.unwrap_or_default(),
+                mode: super::config::DataMapEncryptionPostureMode::Unkeyed,
+                key_fingerprint_short: None,
+            },
+        }
+    }
+
     /// Returns the most recently observed `x-s3nomi-pending-notices` count for this session (`38.2`).
     #[flutter_rust_bridge::frb(sync)]
     pub fn pending_account_notices_count(&self) -> u32 {
@@ -1949,6 +2025,58 @@ impl S3nomiSession {
             .advisory_headers()
             .pending_notices
             .unwrap_or(0)
+    }
+
+    /// Returns the sticky cached scheduled Zulu maintenance window for this session's configured
+    /// endpoint (`0` network I/O).
+    ///
+    /// Remains `Active` across clock overrun, `502`/`503` gateway outages, and logout until the
+    /// server explicitly reports `AllClear` at an equal or newer revision.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn current_maintenance_window(&self) -> Option<MaintenanceWindowStatus> {
+        let endpoint = self
+            .inner
+            .try_read()
+            .ok()
+            .map(|inner| inner.vault_auth.config().endpoint.clone())?;
+        crate::s3_client::get_maintenance_status_for_endpoint(&endpoint)
+    }
+
+    /// Returns the sticky cached scheduled Zulu maintenance window for an arbitrary endpoint
+    /// origin (`0` network I/O), enabling pre-unlock banner display in `ConnectionView`.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn maintenance_window_for_endpoint(endpoint: String) -> Option<MaintenanceWindowStatus> {
+        crate::s3_client::get_maintenance_status_for_endpoint(&endpoint)
+    }
+
+    /// Probes unauthenticated `GET /_s3nomi/maintenance` (`<= 64 KiB`, `Cache-Control: no-store`)
+    /// for `endpoint_override` (or the session's configured endpoint), updating and returning the
+    /// sticky maintenance status without throwing on offline/legacy `404` responses.
+    pub fn probe_maintenance_window(
+        &self,
+        endpoint_override: Option<String>,
+    ) -> Option<MaintenanceWindowStatus> {
+        let (endpoint, cancel_flag) = {
+            let inner = self.read_inner();
+            if inner.oob_state.is_recovery_only()
+                || inner.vault_auth.has_pending_unsealed_guardian_manifest()
+            {
+                return None;
+            }
+            let ep = endpoint_override
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| inner.vault_auth.config().endpoint.clone());
+            let flag = std::sync::Arc::clone(&inner.vault_auth.clone_http_client().cancel_flag);
+            (ep, flag)
+        };
+        let timeout = crate::s3_client::DEFAULT_METRICS_TIMEOUT;
+        let _ = crate::s3_client::fetch_maintenance_status_from_endpoint(
+            &endpoint,
+            timeout,
+            Some(cancel_flag.as_ref()),
+        );
+        crate::s3_client::get_maintenance_status_for_endpoint(&endpoint)
     }
 
     /// Returns the most recently observed `x-s3nomi-deactivation-reason` header for this session (`38.2`).
@@ -4089,9 +4217,14 @@ impl S3nomiSession {
     /// Returns `true` when an unsealed Guardian offline manifest snapshot is waiting in session RAM (`40.2`).
     #[flutter_rust_bridge::frb(sync)]
     pub fn has_pending_guardian_offline_manifest(&self) -> bool {
-        self.read_inner()
-            .vault_auth
-            .has_pending_unsealed_guardian_manifest()
+        match self.inner.try_read() {
+            Ok(g) => g.vault_auth.has_pending_unsealed_guardian_manifest(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p
+                .into_inner()
+                .vault_auth
+                .has_pending_unsealed_guardian_manifest(),
+            Err(std::sync::TryLockError::WouldBlock) => false,
+        }
     }
 
     /// Forwards an opaque held Guardian share from the local `0600` `O_NOFOLLOW` drawer to a
@@ -4220,44 +4353,30 @@ impl S3nomiSession {
     ) -> Result<UnlockedProfileSummary, S3nomiError> {
         let mut input_guard = Zeroizing::new(raw_qr_input);
         let mut primary = crate::claim_pairing::extract_claim_or_guardian_qr_payload(&input_guard)?;
-        let is_guardian = primary
-            .as_bytes()
-            .get(..crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.len())
-            .is_some_and(|p| {
-                p.eq_ignore_ascii_case(crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.as_bytes())
-            })
-            || primary
-                .as_bytes()
-                .get(..crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX.len())
+        let looks_guardian = |s: &str| {
+            let b = s.as_bytes();
+            b.get(..crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.len())
                 .is_some_and(|p| {
                     p.eq_ignore_ascii_case(
-                        crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX.as_bytes(),
+                        crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.as_bytes(),
                     )
-                });
+                })
+                || b.get(..crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX.len())
+                    .is_some_and(|p| {
+                        p.eq_ignore_ascii_case(
+                            crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX.as_bytes(),
+                        )
+                    })
+                || crate::guardian_recovery::decode_guardian_share_input(b).is_ok()
+        };
+        let is_guardian = looks_guardian(&primary);
         if is_guardian {
             let mut guardian_inputs: Vec<Vec<u8>> = Vec::new();
             for tok in input_guard.split_whitespace() {
                 if let Ok(mut candidate) =
                     crate::claim_pairing::extract_claim_or_guardian_qr_payload(tok)
                 {
-                    let tok_is_guardian = candidate
-                        .as_bytes()
-                        .get(..crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.len())
-                        .is_some_and(|p| {
-                            p.eq_ignore_ascii_case(
-                                crate::guardian_recovery::GUARDIAN_QR_URI_PREFIX.as_bytes(),
-                            )
-                        })
-                        || candidate
-                            .as_bytes()
-                            .get(..crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX.len())
-                            .is_some_and(|p| {
-                                p.eq_ignore_ascii_case(
-                                    crate::guardian_recovery::GUARDIAN_FRAGMENT_URI_PREFIX
-                                        .as_bytes(),
-                                )
-                            });
-                    if tok_is_guardian {
+                    if looks_guardian(&candidate) {
                         guardian_inputs.push(std::mem::take(&mut *candidate).into_bytes());
                     }
                 }
@@ -4363,10 +4482,8 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn render_active_claim_qr_svg(&self) -> Result<String, S3nomiError> {
         let bundle = self.build_recovery_kit_bundle_internal()?;
-        let mut svg_guard = crate::claim_pairing::render_claim_qr_svg(
-            &bundle.claim_qr_uri,
-            "s3nomi Claim QR Code",
-        )?;
+        let mut svg_guard =
+            crate::claim_pairing::render_claim_qr_svg(&bundle.claim_qr_uri, "QR Code")?;
         Ok(std::mem::take(&mut *svg_guard))
     }
 
@@ -5601,6 +5718,19 @@ pub fn delete_held_guardian_share(
     }
 }
 
+/// Returns `true` when `input` decodes and authenticates as a single Guardian share token
+/// (scheme-free Base32 token, legacy `S3NOMI://GUARDIAN/V1/...`, or `s3nomi://guardian/v1#...`)
+/// without returning any secret bytes across FFI.
+#[flutter_rust_bridge::frb(sync)]
+pub fn is_valid_guardian_share_text(input: String) -> bool {
+    let guard = Zeroizing::new(input);
+    let trimmed = guard.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    crate::guardian_recovery::decode_guardian_share_input(trimmed.as_bytes()).is_ok()
+}
+
 pub(super) fn decode_guardian_share_or_kit_input(
     raw: &[u8],
 ) -> Result<
@@ -5670,5 +5800,130 @@ mod vault_kdf_stack_tests {
         let mut derived_cold = Zeroizing::new(derived_cold);
         assert!(derived_cold.iter().any(|&b| b != 0));
         derived_cold.fill(0);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod guardian_plain_matrix_and_classification_tests {
+    use super::{
+        is_valid_guardian_share_text, MintedGuardianSetHandle, MintedGuardianSetInternal,
+        MintedGuardianSetSummary,
+    };
+    use crate::guardian_recovery::{
+        mint_guardian_share_set, GuardianClaimPayloadV1, GuardianPathMode,
+    };
+    use std::sync::{atomic::AtomicBool, Mutex};
+
+    fn sample_minted_handle() -> (MintedGuardianSetHandle, String) {
+        let claim = GuardianClaimPayloadV1 {
+            endpoint: "http://127.0.0.1:9000".to_string(),
+            tenant: "guardian-plain-matrix-tenant".to_string(),
+            bucket: "guardian-plain-matrix-bucket".to_string(),
+            access_key: "AKIA_GUARDIAN_MATRIX_TEST".to_string(),
+            secret_key: "SK_GUARDIAN_MATRIX_TEST".to_string(),
+            vault_key: [0x42u8; 32],
+            keyless_vault_key: None,
+            path_mode: GuardianPathMode::Siv,
+        };
+        let minted = mint_guardian_share_set(&claim, 2, 3).expect("mint guardian set");
+        let share1_token = minted.shares[0].qr_uri.clone();
+        let summary = MintedGuardianSetSummary {
+            set_badge: minted.set_badge.clone(),
+            threshold: minted.threshold,
+            total: minted.total,
+            includes_manifest_snapshot: false,
+            manifest_object_count: 0,
+        };
+        let handle = MintedGuardianSetHandle {
+            inner: Mutex::new(Some(MintedGuardianSetInternal {
+                minted,
+                sealed_manifest_bytes: None,
+            })),
+            summary,
+            last_save_non_persistent_acl: AtomicBool::new(false),
+        };
+        (handle, share1_token)
+    }
+
+    #[test]
+    fn guardian_share_text_classifier_accepts_real_tokens_and_rejects_non_guardian_inputs() {
+        let (_handle, share1_token) = sample_minted_handle();
+        assert!(is_valid_guardian_share_text(share1_token.clone()));
+        assert!(is_valid_guardian_share_text(format!(
+            "  {} \n",
+            share1_token.to_ascii_lowercase()
+        )));
+        assert!(!is_valid_guardian_share_text(String::new()));
+        assert!(!is_valid_guardian_share_text("   ".to_string()));
+        assert!(!is_valid_guardian_share_text(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".repeat(8)
+        ));
+        assert!(!is_valid_guardian_share_text(format!(
+            "{share1_token}\n{share1_token}"
+        )));
+    }
+
+    #[test]
+    fn guardian_plain_matrix_svg_save_enforces_private_mode_and_rejects_symlinks_and_empty_paths() {
+        let (handle, _share1_token) = sample_minted_handle();
+        let svg = handle
+            .render_share_plain_matrix_sheet_svg(1)
+            .expect("render plain matrix svg");
+        assert!(svg.contains("width=\"180mm\" height=\"240mm\""));
+        assert!(!svg.contains("<text"));
+        assert!(!svg.contains("<title"));
+
+        let err_empty =
+            handle.save_share_plain_matrix_sheet_svg_to_path(1, "   ".to_string(), true);
+        assert!(err_empty.is_err());
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("unix epoch")
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "s3nomi_guardian_plain_matrix_{}_{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let target_path = temp_dir.join("qr-sheet-1.svg");
+        let saved = handle
+            .save_share_plain_matrix_sheet_svg_to_path(
+                1,
+                target_path.to_string_lossy().to_string(),
+                true,
+            )
+            .expect("save plain matrix svg");
+        let saved_content = std::fs::read_to_string(&saved).expect("read saved svg");
+        assert_eq!(saved_content, svg);
+        assert!(!handle.last_save_non_persistent_acl_volume());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&saved)
+                .expect("stat saved svg")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+
+            let victim = temp_dir.join("victim.txt");
+            std::fs::write(&victim, "untouched").expect("write victim");
+            let link = temp_dir.join("link.svg");
+            std::os::unix::fs::symlink(&victim, &link).expect("create symlink");
+            let symlink_res = handle.save_share_plain_matrix_sheet_svg_to_path(
+                1,
+                link.to_string_lossy().to_string(),
+                true,
+            );
+            assert!(symlink_res.is_err());
+            assert_eq!(
+                std::fs::read_to_string(&victim).expect("read victim"),
+                "untouched"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

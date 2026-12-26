@@ -1,8 +1,8 @@
 use crate::errors::S3nomiError;
 
 /// 4-byte v3 envelope magic + version tag (`b"S3N\x03"`).
-/// Byte `0x03` is non-ASCII-graphic, ensuring `< 256` byte envelopes (including 0-byte plaintexts)
-/// never trigger printable-ASCII rejection in `s3nomi_inspection`.
+/// Byte `0x03` is non-ASCII-graphic, keeping `< 256` byte envelopes (including 0-byte plaintexts)
+/// unambiguously distinguishable from printable ASCII payloads.
 pub const ENVELOPE_MAGIC_V3: [u8; 4] = *b"S3N\x03";
 
 /// Production cross-platform Argon2id v0x13 parameter profile (`m = 64 MiB`, `t = 3`, `p = 1`).

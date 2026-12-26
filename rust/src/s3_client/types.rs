@@ -280,7 +280,7 @@ pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
 /// Authoritative list of non-CORS-safelisted response headers that MUST be listed explicitly in
 /// `Access-Control-Expose-Headers` on any cross-origin reverse proxy fronting `s3nomi` for Web
 /// browsers (note: the WHATWG Fetch Standard does NOT treat `x-s3nomi-*` as a prefix wildcard).
-pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Date, Retry-After, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens, x-s3nomi-shares-eligible, x-s3nomi-devnet";
+pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Date, Retry-After, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-amz-meta-standalone, x-amz-meta-s3n-bind, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes, x-s3nomi-has-more, x-s3nomi-next-cursor, x-s3nomi-stream, x-s3nomi-pending-notices, x-s3nomi-maintenance, x-s3nomi-deactivation-reason, x-s3nomi-versioning-mode, x-s3nomi-spooled, x-s3nomi-share-expires-at-ms, x-s3nomi-share-remaining-opens, x-s3nomi-shares-eligible, x-s3nomi-devnet";
 
 /// Resolves the authoritative total object wire size from an HTTP `206 Partial Content` response.
 /// On `wasm32` (`require_exposed_content_range == true`), browsers strip `Content-Range` from
@@ -837,4 +837,51 @@ pub(crate) fn parse_gateway_advisory_headers(headers: &HeaderMap) -> GatewayAdvi
         shares_eligible,
         is_devnet_gateway,
     }
+}
+
+/// Request header bootstrapping a bucket's hybrid-PQ tenant DataMap public key (`1,216 B`
+/// unpadded base64url) on `CreateBucket`, `PutObject`, and `CreateMultipartUpload`.
+pub const DATAMAP_PUBKEY_HEADER: &str = "x-s3nomi-datamap-pubkey";
+
+/// Response header indicating a stored object or policy uses `s3dm1:` tenant-sealed DataMaps.
+pub const DATAMAP_ENCRYPTION_HEADER: &str = "x-s3nomi-datamap-encryption";
+
+/// Value of [`DATAMAP_ENCRYPTION_HEADER`] for `X25519 + ML-KEM-768` `s3dm1:` sealed DataMaps.
+pub const DATAMAP_ENCRYPTION_TENANT_SEALED_V1: &str = "tenant-sealed-v1";
+
+/// Maximum request/response JSON body size (`16 KiB`) for `/_s3nomi/datamap-key/{bucket}`.
+pub const MAX_DATAMAP_KEY_BODY_BYTES: usize = 16 * 1024;
+
+/// Maximum encrypted Autonomi chunk payload size (`4 MiB`) returned by `GET /_s3nomi/chunks/{xorname}`.
+pub const MAX_AUTONOMI_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+/// Per-bucket DataMap encryption policy reported by `/_s3nomi/datamap-key/{bucket}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BucketDataMapPolicyMode {
+    #[default]
+    Unconfigured,
+    GatewayInterop,
+    TenantSealed,
+}
+
+impl BucketDataMapPolicyMode {
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Unconfigured => "unconfigured",
+            Self::GatewayInterop => "gateway_interop",
+            Self::TenantSealed => "tenant_sealed",
+        }
+    }
+}
+
+/// Parsed response body from `PUT`/`GET /_s3nomi/datamap-key/{bucket}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BucketDataMapPolicy {
+    pub bucket: String,
+    pub mode: BucketDataMapPolicyMode,
+    #[serde(default)]
+    pub pubkey: Option<String>,
+    #[serde(default)]
+    pub fingerprint_hex: Option<String>,
 }

@@ -1992,12 +1992,18 @@ class _KeylessOnboardingCardState extends State<KeylessOnboardingCard> {
     }
   }
 
+  static final RegExp _opaqueBase32QrTokenRegex = RegExp(
+    r'^[A-Za-z2-7]{128,}$',
+  );
+
   static bool _looksLikeInlineQrPayload(String value) {
-    final lower = value.trim().toLowerCase();
+    final trimmed = value.trim();
+    final lower = trimmed.toLowerCase();
     return lower.startsWith('<') ||
         lower.startsWith('s3nomi://') ||
         lower.startsWith('s3nomi-kit-v1:') ||
-        lower.startsWith('{');
+        lower.startsWith('{') ||
+        _opaqueBase32QrTokenRegex.hasMatch(trimmed);
   }
 
   Future<String?> _pickQrPayloadText() async {

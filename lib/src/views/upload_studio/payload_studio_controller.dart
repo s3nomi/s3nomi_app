@@ -80,13 +80,9 @@ final class PayloadStudioAlreadyEncrypted extends PayloadStudioCryptoResult {
 }
 
 final class PayloadStudioEncrypted extends PayloadStudioCryptoResult {
-  final double entropy;
   final String blake3Hash;
 
-  const PayloadStudioEncrypted({
-    required this.entropy,
-    required this.blake3Hash,
-  });
+  const PayloadStudioEncrypted({required this.blake3Hash});
 }
 
 final class PayloadStudioCryptoFailed extends PayloadStudioCryptoResult {
@@ -124,10 +120,6 @@ sealed class PayloadStudioSubmitResult {
 
 final class PayloadStudioSubmitAborted extends PayloadStudioSubmitResult {
   const PayloadStudioSubmitAborted();
-}
-
-final class PayloadStudioSubmitLowEntropy extends PayloadStudioSubmitResult {
-  const PayloadStudioSubmitLowEntropy();
 }
 
 final class PayloadStudioSubmitInvalidKey extends PayloadStudioSubmitResult {
@@ -183,8 +175,6 @@ class PayloadStudioController extends ChangeNotifier {
   int? _encryptedAtContextEpoch;
   bool _invalidatePayloadWhenIdle = false;
   String? _pendingFallbackPlaintext;
-  double _entropy = 0.0;
-  bool _isEntropyValid = false;
   bool _isEncrypted = false;
   bool _isExternalPayloadLoaded = false;
   bool _isPickingFile = false;
@@ -281,9 +271,7 @@ class PayloadStudioController extends ChangeNotifier {
     _isEncrypted = false;
     _encryptedAtSessionEpoch = null;
     _encryptedAtContextEpoch = null;
-    _isEntropyValid = false;
     _isExternalPayloadLoaded = false;
-    _entropy = 0.0;
     _blake3Hash = null;
     _sliceInfo = null;
 
@@ -307,8 +295,6 @@ class PayloadStudioController extends ChangeNotifier {
   int get maxPayloadStudioBytes =>
       _customMaxBytes ?? S3NomiPayload.maxBufferBytes().toInt();
 
-  double get entropy => _entropy;
-  bool get isEntropyValid => _isEntropyValid;
   bool get isEncrypted => _isEncrypted;
   bool get isExternalPayloadLoaded => _isExternalPayloadLoaded;
   bool get isPickingFile => _isPickingFile;
@@ -426,7 +412,7 @@ class PayloadStudioController extends ChangeNotifier {
     super.dispose();
   }
 
-  /// Recomputes the opaque Rust buffer and Shannon entropy from [text].
+  /// Recomputes the opaque Rust buffer and BLAKE3 digest from [text].
   /// Returns [PayloadStudioTooLarge] if UTF-8 bytes exceed [maxPayloadStudioBytes].
   PayloadStudioTooLarge? recomputeFromText(String text) {
     if (isBusy || _isExternalPayloadLoaded || _isDisposed) return null;
@@ -443,17 +429,13 @@ class PayloadStudioController extends ChangeNotifier {
     } finally {
       bytes.fillRange(0, bytes.length, 0);
     }
-    final nextEntropy = payload.computeEntropy();
-    final valid = payload.isEntropyValid();
     final hash = payload.blake3Digest();
 
     _replacePayload(payload);
     _invalidatePayloadWhenIdle = false;
     _pendingFallbackPlaintext = null;
-    _entropy = nextEntropy;
     _isEncrypted = false;
     _encryptedAtSessionEpoch = null;
-    _isEntropyValid = valid;
     _blake3Hash = hash;
     _sliceInfo = null;
     notifyListeners();
@@ -515,16 +497,12 @@ class PayloadStudioController extends ChangeNotifier {
   }) {
     final fullKey = defaultObjectKey(leafName: fileName);
     final len = payload.len().toInt();
-    final nextEntropy = payload.computeEntropy();
-    final valid = payload.isEntropyValid();
     final hash = payload.blake3Digest();
 
     _replacePayload(payload);
     _invalidatePayloadWhenIdle = false;
     _pendingFallbackPlaintext = null;
     _isExternalPayloadLoaded = true;
-    _entropy = nextEntropy;
-    _isEntropyValid = valid;
     _isEncrypted = false;
     _encryptedAtSessionEpoch = null;
     _blake3Hash = hash;
@@ -844,19 +822,15 @@ class PayloadStudioController extends ChangeNotifier {
           targetPayload.isDisposed) {
         return const PayloadStudioCryptoAborted();
       }
-      final nextEntropy = targetPayload.computeEntropy();
-      final valid = targetPayload.isEntropyValid();
       final hash = targetPayload.blake3Digest();
 
       _isEncrypted = true;
       _encryptedAtSessionEpoch = opEpoch;
       _encryptedAtContextEpoch = preContextEpoch;
-      _entropy = nextEntropy;
-      _isEntropyValid = valid;
       _blake3Hash = hash;
       _sliceInfo = null;
       notifyListeners();
-      return PayloadStudioEncrypted(entropy: nextEntropy, blake3Hash: hash);
+      return PayloadStudioEncrypted(blake3Hash: hash);
     } catch (e, st) {
       if (!_isStillSameSessionContext(
         targetSession,
@@ -932,8 +906,6 @@ class PayloadStudioController extends ChangeNotifier {
         candidate = null;
         return const PayloadStudioCryptoAborted();
       }
-      final nextEntropy = candidate.computeEntropy();
-      final valid = candidate.isEntropyValid();
       final hash = candidate.blake3Digest();
       final committed = candidate;
       candidate = null;
@@ -942,8 +914,6 @@ class PayloadStudioController extends ChangeNotifier {
       _invalidatePayloadWhenIdle = false;
       _pendingFallbackPlaintext = null;
       _isExternalPayloadLoaded = true;
-      _entropy = nextEntropy;
-      _isEntropyValid = valid;
       _isEncrypted = true;
       _encryptedAtSessionEpoch = opEpoch;
       _encryptedAtContextEpoch = preContextEpoch;
@@ -951,7 +921,7 @@ class PayloadStudioController extends ChangeNotifier {
       _sliceInfo = null;
       _isPreparingCrypto = false;
       notifyListeners();
-      return PayloadStudioEncrypted(entropy: nextEntropy, blake3Hash: hash);
+      return PayloadStudioEncrypted(blake3Hash: hash);
     } catch (e, st) {
       if (candidate != null && !candidate.isDisposed) {
         candidate.dispose();
@@ -1013,15 +983,14 @@ class PayloadStudioController extends ChangeNotifier {
     }
   }
 
-  /// Validates [rawKey], auto-seals unencrypted high-entropy payloads in a v3
-  /// envelope (`29.7`), and uploads the opaque payload to [bucket].
+  /// Validates [rawKey], seals any unencrypted payload in a v3 `S3N\x03`
+  /// envelope, and uploads the ciphertext to [bucket].
   Future<PayloadStudioSubmitResult> submitUpload(
     String rawKey, {
-    void Function(double entropy)? onAutoEncrypted,
+    VoidCallback? onAutoEncrypted,
   }) async {
-    if (isBusy || _isDisposed) return const PayloadStudioSubmitAborted();
-    if (!_isEntropyValid || !hasPayload) {
-      return const PayloadStudioSubmitLowEntropy();
+    if (isBusy || _isDisposed || !hasPayload) {
+      return const PayloadStudioSubmitAborted();
     }
 
     final String key;
@@ -1083,7 +1052,7 @@ class PayloadStudioController extends ChangeNotifier {
             return PayloadStudioSubmitEncryptFailed(error: error);
           case PayloadStudioCryptoAborted():
             return const PayloadStudioSubmitAborted();
-          case PayloadStudioEncrypted(:final entropy):
+          case PayloadStudioEncrypted():
             if (!_isStillSameSessionContext(
                   targetSession,
                   opEpoch,
@@ -1092,11 +1061,10 @@ class PayloadStudioController extends ChangeNotifier {
                 !_isEncrypted ||
                 _encryptedAtSessionEpoch != opEpoch ||
                 _encryptedAtContextEpoch != preContextEpoch ||
-                !_isEntropyValid ||
                 !hasPayload) {
               return const PayloadStudioSubmitAborted();
             }
-            onAutoEncrypted?.call(entropy);
+            onAutoEncrypted?.call();
           case PayloadStudioAlreadyEncrypted():
             if (!_isStillSameSessionContext(
                   targetSession,
@@ -1106,7 +1074,6 @@ class PayloadStudioController extends ChangeNotifier {
                 !_isEncrypted ||
                 _encryptedAtSessionEpoch != opEpoch ||
                 _encryptedAtContextEpoch != preContextEpoch ||
-                !_isEntropyValid ||
                 !hasPayload) {
               return const PayloadStudioSubmitAborted();
             }

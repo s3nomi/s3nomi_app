@@ -19,6 +19,10 @@ use super::gf256::{
 };
 use crate::crypto_v3::ct_eq_bytes;
 use crate::errors::S3nomiError;
+use crate::local_profile::{
+    decode_opaque_qr_base32, encode_opaque_qr_base32, is_strict_rfc4648_base32_token_ci,
+    OPAQUE_QR_GUARDIAN_DOMAIN,
+};
 use crate::s3_utils::{
     ensure_endpoint_secure_transport, validate_bucket_name, validate_tenant_name,
 };
@@ -720,13 +724,14 @@ pub fn decode_rfc4648_base32_nopad_bounded(
     Ok(out)
 }
 
-/// Encodes a raw `S3G\x01` binary frame into the ISO/IEC 18004 Alphanumeric QR URI:
-/// `S3NOMI://GUARDIAN/V1/<UPPERCASE_RFC4648_BASE32_NOPAD>`.
+/// Encodes a raw `S3G\x01` binary frame into a scheme-free, brand-free uppercase RFC 4648 Base32
+/// no-pad (`A-Z2-7`) opaque QR payload over a stream-masked, BLAKE3-authenticated frame.
+///
+/// Even Base32-decoding the QR string reveals only uniform high-entropy ciphertext with zero
+/// magic bytes, URLs, product names, or JSON keys.
 pub fn encode_guardian_share_qr_uri(wire: &[u8]) -> String {
-    format!(
-        "{GUARDIAN_QR_URI_PREFIX}{}",
-        encode_rfc4648_base32_upper_nopad(wire)
-    )
+    let mut encoded = encode_opaque_qr_base32(wire, OPAQUE_QR_GUARDIAN_DOMAIN);
+    std::mem::take(&mut *encoded)
 }
 
 /// Encodes a raw `S3G\x01` binary frame into `s3nomi://guardian/v1#<base64url_nopad>`.
@@ -860,12 +865,6 @@ pub fn decode_guardian_share_input(raw: &[u8]) -> Result<GuardianShareCardV1, S3
         )
     })?;
     let trimmed = text.trim();
-    if trimmed.len() < GUARDIAN_QR_URI_PREFIX.len() {
-        return Err(S3nomiError::guardian_share_corrupt(
-            "Unrecognized guardian share input (expected S3G\\x01, S3NOMI://GUARDIAN/V1/..., or s3nomi://guardian/v1#...)",
-        ));
-    }
-
     let trimmed_bytes = trimmed.as_bytes();
     let wire = if trimmed_bytes
         .get(..GUARDIAN_QR_URI_PREFIX.len())
@@ -887,9 +886,12 @@ pub fn decode_guardian_share_input(raw: &[u8]) -> Result<GuardianShareCardV1, S3
         decode_base64url_nopad_bounded(payload, GUARDIAN_MAX_FRAME_BYTES).map_err(|_| {
             S3nomiError::guardian_share_corrupt("Malformed base64url guardian fragment URI")
         })?
+    } else if is_strict_rfc4648_base32_token_ci(trimmed) {
+        decode_opaque_qr_base32(trimmed, OPAQUE_QR_GUARDIAN_DOMAIN, GUARDIAN_MAX_FRAME_BYTES)
+            .map_err(|e| S3nomiError::guardian_share_corrupt(e.message))?
     } else {
         return Err(S3nomiError::guardian_share_corrupt(
-            "Unrecognized guardian share URI prefix",
+            "Unrecognized guardian share input (expected S3G\\x01, scheme-free Base32 token, S3NOMI://GUARDIAN/V1/..., or s3nomi://guardian/v1#...)",
         ));
     };
 

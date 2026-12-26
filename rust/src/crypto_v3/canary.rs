@@ -69,6 +69,26 @@ pub fn compute_salted_canary_key_tag(
     tag
 }
 
+pub(crate) fn is_sealed_canary_wire_sane(wire: &[u8], expected_len: usize) -> bool {
+    if wire.len() != expected_len
+        || wire.len() < ENVELOPE_OVERHEAD_LEN + VAULT_CANARY_TRAILER_LEN
+        || wire[..4] != ENVELOPE_MAGIC_V3
+    {
+        return false;
+    }
+    let body_end = wire.len() - VAULT_CANARY_TRAILER_LEN;
+    let ct_and_tag = &wire[ENVELOPE_HEADER_LEN..body_end];
+    if ct_and_tag.len() <= ENVELOPE_TAG_LEN {
+        return false;
+    }
+    let tag = &ct_and_tag[ct_and_tag.len() - ENVELOPE_TAG_LEN..];
+    if tag.iter().all(|&b| b == 0) {
+        return false;
+    }
+    let first = ct_and_tag[0];
+    !ct_and_tag.iter().all(|&b| b == first)
+}
+
 /// Constructs an authenticated v3 STREAM AEAD vault canary bound to `(master_key, bucket, tenant_id)`
 /// with a 32-byte `[16B salted_tenant_tag || 16B salted_key_tag]` trailer cross-verified inside the
 /// encrypted JSON payload (`29.5`, `29.6`, `29.37`).
@@ -87,7 +107,6 @@ pub fn build_vault_canary_v3(
         ));
     }
 
-    let mut last_wire: Option<Vec<u8>> = None;
     for _ in 0..8 {
         let ctx = init_single_chunk_v3_context(&key_guard)?;
         let tenant_tag = compute_salted_canary_tenant_tag(&ctx.header.salt, tenant_id);
@@ -137,13 +156,15 @@ pub fn build_vault_canary_v3(
         aead_tag.zeroize();
         key_tag.zeroize();
 
-        if s3nomi_inspection::is_slice_entropy_valid(&wire) {
+        if is_sealed_canary_wire_sane(&wire, total_len) {
             return Ok(bytes::Bytes::from(wire));
         }
-        last_wire = Some(wire);
+        wire.zeroize();
     }
 
-    Ok(bytes::Bytes::from(last_wire.unwrap_or_default()))
+    Err(S3nomiError::internal(
+        "Failed to produce a valid sealed vault canary envelope",
+    ))
 }
 
 /// Decrypts and verifies a per-bucket v3 vault canary against `master_key`, `expected_bucket`,

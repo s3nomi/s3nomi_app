@@ -291,10 +291,27 @@ abstract final class AppleStorageBridge {
     required S3NomiSession session,
     required RecoveryManifestExportFormat format,
     required String suggestedFileName,
+    bool Function()? isStillValidSession,
   }) async {
     final safeName = s3SanitizeBridgeFilename(suggestedFileName);
     int? handleId;
     Uint8List? archiveBytes;
+    Future<void> abortStreamIfOpen() async {
+      final id = handleId;
+      handleId = null;
+      if (id != null) {
+        try {
+          await channel.invokeMethod<bool>(
+            'abortExportWriteStream',
+            <String, Object?>{'handleId': id},
+          );
+        } catch (_) {}
+      }
+    }
+
+    if (isStillValidSession != null && !isStillValidSession()) {
+      return (savedPath: null, exportedEntries: 0);
+    }
     try {
       final Map<Object?, Object?>? opened;
       try {
@@ -303,6 +320,9 @@ abstract final class AppleStorageBridge {
           <String, Object?>{'fileName': safeName},
         );
       } on MissingPluginException {
+        if (isStillValidSession != null && !isStillValidSession()) {
+          return (savedPath: null, exportedEntries: 0);
+        }
         final dlDir = session.getDownloadsDir().replaceFirst(
           RegExp(r'[/\\]+$'),
           '',
@@ -333,6 +353,9 @@ abstract final class AppleStorageBridge {
         for (var n = 1; localFileExistsSync(candidatePath); n++) {
           candidatePath = '$dlDir/$stem ($n)$ext';
         }
+        if (isStillValidSession != null && !isStillValidSession()) {
+          return (savedPath: null, exportedEntries: 0);
+        }
         final exported = await session.exportBucketRecoveryManifestToPath(
           targetPath: candidatePath,
           format: format,
@@ -349,14 +372,26 @@ abstract final class AppleStorageBridge {
           'iOS export bridge did not return a valid write stream handle',
         );
       }
+      if (isStillValidSession != null && !isStillValidSession()) {
+        await abortStreamIfOpen();
+        return (savedPath: null, exportedEntries: 0);
+      }
       final bundle = await session.exportBucketRecoveryManifestToBytes(
         format: format,
       );
       archiveBytes = bundle.archiveBytes;
+      if (isStillValidSession != null && !isStillValidSession()) {
+        await abortStreamIfOpen();
+        return (savedPath: null, exportedEntries: 0);
+      }
       await channel.invokeMethod<int>(
         'writeExportStreamChunk',
         <String, Object?>{'handleId': handleId, 'bytes': archiveBytes},
       );
+      if (isStillValidSession != null && !isStillValidSession()) {
+        await abortStreamIfOpen();
+        return (savedPath: null, exportedEntries: 0);
+      }
       final completed = handleId;
       handleId = null;
       final savedName = await channel.invokeMethod<String>(
@@ -371,14 +406,7 @@ abstract final class AppleStorageBridge {
         exportedEntries: bundle.exportedEntries.toInt(),
       );
     } catch (_) {
-      if (handleId != null) {
-        try {
-          await channel.invokeMethod<bool>(
-            'abortExportWriteStream',
-            <String, Object?>{'handleId': handleId},
-          );
-        } catch (_) {}
-      }
+      await abortStreamIfOpen();
       rethrow;
     } finally {
       if (archiveBytes != null) {

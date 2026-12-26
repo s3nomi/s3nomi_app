@@ -23,6 +23,7 @@ import 'package:s3nomi_app/src/transfers/explorer_transfer_controller.dart';
 import 'package:s3nomi_app/src/transfers/folder_download_coordinator.dart';
 import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
 import 'package:s3nomi_app/src/transfers/worker_batch_runner.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
@@ -886,7 +887,11 @@ void main() {
             key: 'records/patient_zero_knowledge.bin',
           );
           expect(workerMeta, isNotNull);
-          expect(workerMeta!.dataMap, startsWith('autonomi://'));
+          expect(
+            s3IsCommittedDatamap(workerMeta!.dataMap),
+            isTrue,
+            reason: workerMeta.dataMap,
+          );
           expect(find.byKey(AppKeys.badgeShellReadOnlyOob), findsOneWidget);
           expect(find.byKey(AppKeys.bannerReadOnlyOobRecovery), findsOneWidget);
           expect(

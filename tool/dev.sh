@@ -108,7 +108,6 @@ SNAPSHOT_TARGETS = {
 }
 
 PROTECTED_PREFIXES = (
-    "rust/s3nomi_inspection/fallback/",
     "rust/patches/",
     "rust/s3nomi_oob_wasm/target/",
     "lib/src/rust/",
@@ -1256,10 +1255,7 @@ def run_fmt(repo_root: Path, check_only: bool, all_files: bool, raw_paths: list[
             skipped_protected.append(rel)
             continue
         if rel.endswith(".rs"):
-            if rel.startswith("rust/s3nomi_inspection/"):
-                rs_2024.append(rel)
-            else:
-                rs_2021.append(rel)
+            rs_2021.append(rel)
         elif rel.endswith(".dart"):
             dart_files.append(rel)
 
@@ -1579,7 +1575,6 @@ def scan_rust_ignored_tests(repo_root: Path) -> list[str]:
         return []
     excluded_prefixes = (
         "rust/patches/",
-        "rust/s3nomi_inspection/fallback/",
     )
     excluded_exact = {
         "rust/src/frb_generated.rs",
@@ -2340,7 +2335,6 @@ def run_self_tests(repo_root: Path) -> None:
 
     # 1. Protected path filter invariants (including `.dart_tool/` dot-prefix and custom `CARGO_TARGET_DIR`).
     assert is_protected_fmt_path("rust/src/frb_generated.rs")
-    assert is_protected_fmt_path("./rust/s3nomi_inspection/fallback/inspection.rs")
     assert is_protected_fmt_path("rust/patches/bincode/src/lib.rs")
     assert is_protected_fmt_path("./rust/patches/curve25519-dalek/src/lib.rs")
     assert is_protected_fmt_path("rust/s3nomi_oob_wasm/target/debug/build/out.rs")
@@ -2354,7 +2348,6 @@ def run_self_tests(repo_root: Path) -> None:
     assert is_protected_fmt_path("rust/custom-target/debug/build/out/vault_data.rs", ("rust/custom-target/",))
     assert not is_protected_fmt_path("lib/src/l10n/l10n.dart")
     assert not is_protected_fmt_path("rust/src/api/payload.rs")
-    assert not is_protected_fmt_path("rust/s3nomi_inspection/src/lib.rs")
     assert not is_protected_fmt_path("lib/main.dart")
 
     # 2. Synthetic WASM & JS bridge parity verification across i32 boundaries (`INT32_MIN`, `INT32_MAX`, `0`).
@@ -2851,16 +2844,13 @@ def run_self_tests(repo_root: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         probe_repo = Path(tmp)
         (probe_repo / "rust/src").mkdir(parents=True)
-        (probe_repo / "rust/s3nomi_inspection/src").mkdir(parents=True)
         (probe_repo / "rust/patches/upstream").mkdir(parents=True)
-        (probe_repo / "rust/s3nomi_inspection/fallback").mkdir(parents=True)
         (probe_repo / "rust/target/debug").mkdir(parents=True)
         (probe_repo / "test/support").mkdir(parents=True)
 
         # Legitimate Rust & Dart patterns must pass cleanly.
         (probe_repo / "rust/src/frb_generated.rs").write_text("#[ignore]\nfn gen() {}\n", encoding="utf-8")
         (probe_repo / "rust/patches/upstream/lib.rs").write_text("#[ignore]\nfn upstream() {}\n", encoding="utf-8")
-        (probe_repo / "rust/s3nomi_inspection/fallback/lib.rs").write_text("#[ignore]\nfn fb() {}\n", encoding="utf-8")
         (probe_repo / "rust/target/debug/out.rs").write_text("#[ignore]\nfn built() {}\n", encoding="utf-8")
         (probe_repo / "rust/src/ok.rs").write_text(
             "use std::marker::PhantomData;\n"
@@ -2894,7 +2884,7 @@ def run_self_tests(repo_root: Path) -> None:
         assert scan_dart_skips(probe_repo) == []
 
         # Forbidden Rust `#[ignore]` and `#[cfg_attr(..., ignore)]` must fail closed.
-        bad_rust = probe_repo / "rust/s3nomi_inspection/src/bad.rs"
+        bad_rust = probe_repo / "rust/src/bad.rs"
         for bad_attr in (
             "#[test]\n#[ignore]\nfn disabled() {}\n",
             '#[test]\n#[ignore = "slow"]\nfn disabled2() {}\n',
@@ -2929,7 +2919,7 @@ def run_self_tests(repo_root: Path) -> None:
     assert resolve_rust_test_floor(["--", "--nocapture"], 395) == (395, False)
     assert resolve_rust_test_floor(["--quiet", "--", "--show-output"], 395) == (395, False)
     assert resolve_rust_test_floor(["crypto_v3"], 395) == (1, True)
-    assert resolve_rust_test_floor(["-p", "s3nomi_inspection"], 395) == (1, True)
+    assert resolve_rust_test_floor(["-p", "s3nomi_cli"], 395) == (1, True)
     assert resolve_rust_test_floor(["--", "test_canary"], 395) == (1, True)
 
     # Verify Rust & Flutter output summary parsers catch ignored/skipped/vacuous counts.
@@ -3163,7 +3153,7 @@ Fast Inner-Loop & Cone-Scoped Subcommands:
       Formats (or checks with `--check`) hand-written Rust & Dart files in
       isolation (`rustfmt --emit stdout` via stdin so `mod ...;` children are
       never traversed), protecting `rust/src/frb_generated.rs`,
-      `rust/s3nomi_inspection/fallback/**`, `rust/patches/**`, `lib/src/rust/**`,
+      `rust/patches/**`, `lib/src/rust/**`,
       `lib/src/l10n/app_localizations*.dart`, and `rust_builder/cargokit/**`.
       Defaults to files changed/untracked since `HEAD` when no paths are given.
 
@@ -3218,7 +3208,7 @@ Codegen, WASM & Full Pre-PR Gate Subcommands:
       Prints this usage guide.
 
 Environment Knobs:
-  S3NOMI_DIR=<path>              Override sibling `s3nomi` checkout (used strictly by `live-daemon` and `tool/sync_inspection_fallback.sh`)
+  S3NOMI_DIR=<path>              Override sibling `s3nomi` checkout (used strictly by `live-daemon`)
   S3NOMI_SKIP_CARGO_BUILD=1      Reuse prebuilt `rust/target/{dev-ffi,release}/` in `flutter test`
   S3NOMI_TEST_CONCURRENCY=<N>    Override hardware-paced `flutter test --concurrency` (default: min(4, cpus/2))
   S3NOMI_APP_MIN_RUST_TESTS=<N>  Minimum executed Rust test floor in unfiltered `./tool/dev.sh rust`/`ci` (default: 455)

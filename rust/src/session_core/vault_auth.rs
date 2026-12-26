@@ -1,20 +1,25 @@
 use crate::api::client::config::{
-    BucketVaultStatus, ConnectionConfig, GuardianQuorumProgress, PassphraseRating,
-    PassphraseStrengthInfo, VaultUnlockPosture,
+    ActiveBucketDataMapPosture, BucketVaultStatus, ConnectionConfig, DataMapEncryptionPostureMode,
+    GuardianQuorumProgress, PassphraseRating, PassphraseStrengthInfo, VaultUnlockPosture,
 };
 use crate::crypto_v3::{
-    build_vault_canary_v3, ct_eq_bytes, open_first_chunk_v3_preview, verify_vault_canary_v3,
-    MlockedSecret32, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN,
-    STREAM_FRAME_WIRE_LEN,
+    build_vault_canary_v3, ct_eq_bytes, decode_tenant_datamap_pubkey_b64,
+    derive_tenant_datamap_keypair_v1, open_first_chunk_v3_preview,
+    tenant_datamap_pubkey_fingerprint_hex, verify_vault_canary_v3, MlockedSecret32,
+    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN, STREAM_FRAME_WIRE_LEN,
 };
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::guardian_recovery::{parse_guardian_share_v1_frame, GuardianShareCardV1};
 use crate::local_profile::ProfilePathMode;
-use crate::s3_client::{S3HttpClient, TenantQuotaHeaders};
+use crate::s3_client::{
+    cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+    clear_bucket_datamap_policy, parse_structured_http_error_prefix, record_bucket_datamap_policy,
+    BucketDataMapPolicyMode, S3HttpClient, TenantQuotaHeaders,
+};
 use crate::s3_utils::{
     ensure_endpoint_secure_transport, is_endpoint_secure, is_reserved_vault_sentinel_key,
-    is_vault_canary_key, normalize_bucket_name, validate_bucket_name, validate_tenant_name,
-    INSECURE_ENDPOINT_ERROR, VAULT_CANARY_OBJECT_KEY,
+    is_strict_dns_datamap_bucket_name, is_vault_canary_key, normalize_bucket_name,
+    validate_bucket_name, validate_tenant_name, INSECURE_ENDPOINT_ERROR, VAULT_CANARY_OBJECT_KEY,
 };
 use std::collections::HashSet;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -85,6 +90,9 @@ fn ct_eq_slice(a: &[u8], b: &[u8]) -> bool {
 pub struct VaultAuthState {
     config: ConnectionConfig,
     derived_key: Option<MlockedSecret32>,
+    cached_datamap_pubkey_b64: Option<String>,
+    cached_datamap_fingerprint_short: Option<String>,
+    cached_datamap_pubkey_error: Option<String>,
     keyless_vault_key: Option<MlockedSecret32>,
     path_mode: ProfilePathMode,
     path_mode_explicit: bool,
@@ -114,6 +122,9 @@ impl Zeroize for VaultAuthState {
             key.zeroize();
         }
         self.derived_key = None;
+        self.cached_datamap_pubkey_b64 = None;
+        self.cached_datamap_fingerprint_short = None;
+        self.cached_datamap_pubkey_error = None;
         if let Some(vk) = self.keyless_vault_key.as_mut() {
             vk.zeroize();
         }
@@ -166,6 +177,9 @@ impl VaultAuthState {
         Self {
             config,
             derived_key: None,
+            cached_datamap_pubkey_b64: None,
+            cached_datamap_fingerprint_short: None,
+            cached_datamap_pubkey_error: None,
             keyless_vault_key: None,
             path_mode: default_path_mode,
             path_mode_explicit: false,
@@ -396,15 +410,48 @@ impl VaultAuthState {
                 old.zeroize();
             }
             self.derived_key = Some(mlocked);
+            self.refresh_cached_datamap_pubkey();
         } else {
             self.clear_verified_vault_cache();
             if let Some(mut old) = self.derived_key.take() {
                 old.zeroize();
             }
+            self.cached_datamap_pubkey_b64 = None;
+            self.cached_datamap_fingerprint_short = None;
+            self.cached_datamap_pubkey_error = None;
             self.pending_recovery_kit_save_gate = false;
             self.gateway_session_active = false;
         }
         derived_key.zeroize();
+    }
+
+    fn refresh_cached_datamap_pubkey(&mut self) {
+        match self.derived_key.as_ref() {
+            Some(m) => {
+                match derive_tenant_datamap_keypair_v1(m.expose()).and_then(|kp| {
+                    let pk_b64 = kp.pubkey_b64()?;
+                    let fp_hex = kp.fingerprint_hex();
+                    let short_fp = fp_hex.chars().take(16).collect::<String>();
+                    Ok((pk_b64, short_fp))
+                }) {
+                    Ok((pk_b64, short_fp)) => {
+                        self.cached_datamap_pubkey_b64 = Some(pk_b64);
+                        self.cached_datamap_fingerprint_short = Some(short_fp);
+                        self.cached_datamap_pubkey_error = None;
+                    }
+                    Err(e) => {
+                        self.cached_datamap_pubkey_b64 = None;
+                        self.cached_datamap_fingerprint_short = None;
+                        self.cached_datamap_pubkey_error = Some(e.message);
+                    }
+                }
+            }
+            None => {
+                self.cached_datamap_pubkey_b64 = None;
+                self.cached_datamap_fingerprint_short = None;
+                self.cached_datamap_pubkey_error = None;
+            }
+        }
     }
 
     pub fn prepare_key_derivation(&self) -> Result<KeyDerivationPrep, S3nomiError> {
@@ -439,7 +486,16 @@ impl VaultAuthState {
             }
         }
         if self.config.passphrase.as_str() == passphrase && self.config.tenant.trim() == tenant {
-            self.derived_key = MlockedSecret32::try_new_nonzero(*derived).ok();
+            let mlocked = MlockedSecret32::try_new_nonzero(*derived).map_err(|_| {
+                S3nomiError::missing_vault_key("Derived vault master key must not be all zeros")
+            })?;
+            let kp = derive_tenant_datamap_keypair_v1(mlocked.expose())?;
+            let pk_b64 = kp.pubkey_b64()?;
+            let short_fp = kp.fingerprint_hex().chars().take(16).collect::<String>();
+            self.cached_datamap_pubkey_b64 = Some(pk_b64);
+            self.cached_datamap_fingerprint_short = Some(short_fp);
+            self.cached_datamap_pubkey_error = None;
+            self.derived_key = Some(mlocked);
         } else if self.config.passphrase.trim().is_empty() {
             return Err(S3nomiError::missing_vault_key(
                 "Vault passphrase is required for zero-knowledge encryption/decryption",
@@ -612,8 +668,94 @@ impl VaultAuthState {
         Ok(user_tid.to_string())
     }
 
+    pub fn active_bucket_datamap_posture_nonblocking(
+        &self,
+        bucket_override: Option<&str>,
+    ) -> ActiveBucketDataMapPosture {
+        let clean_bucket =
+            normalize_bucket_name(bucket_override.unwrap_or(&self.config.bucket)).to_string();
+        if clean_bucket.is_empty() {
+            let mode = if self.derived_key.is_some() {
+                DataMapEncryptionPostureMode::Unconfigured
+            } else {
+                DataMapEncryptionPostureMode::Unkeyed
+            };
+            return ActiveBucketDataMapPosture {
+                bucket: clean_bucket,
+                mode,
+                key_fingerprint_short: self.cached_datamap_fingerprint_short.clone(),
+            };
+        }
+        match cached_bucket_datamap_policy(
+            &self.http_client.endpoint,
+            &self.http_client.access_key,
+            &clean_bucket,
+        ) {
+            Some(BucketDataMapPolicyMode::GatewayInterop) => ActiveBucketDataMapPosture {
+                bucket: clean_bucket,
+                mode: DataMapEncryptionPostureMode::GatewayInterop,
+                key_fingerprint_short: None,
+            },
+            Some(BucketDataMapPolicyMode::TenantSealed) => ActiveBucketDataMapPosture {
+                bucket: clean_bucket,
+                mode: DataMapEncryptionPostureMode::TenantSealed,
+                key_fingerprint_short: self.cached_datamap_fingerprint_short.clone(),
+            },
+            None | Some(BucketDataMapPolicyMode::Unconfigured) => {
+                if self.derived_key.is_some() {
+                    ActiveBucketDataMapPosture {
+                        bucket: clean_bucket,
+                        mode: DataMapEncryptionPostureMode::Unconfigured,
+                        key_fingerprint_short: self.cached_datamap_fingerprint_short.clone(),
+                    }
+                } else {
+                    ActiveBucketDataMapPosture {
+                        bucket: clean_bucket,
+                        mode: DataMapEncryptionPostureMode::Unkeyed,
+                        key_fingerprint_short: None,
+                    }
+                }
+            }
+        }
+    }
+
     pub fn is_http_client_configured(&self) -> bool {
         self.http_client.is_configured()
+    }
+
+    fn attach_datamap_pubkey_for_bucket(&self, client: &mut S3HttpClient, bucket: &str) {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty()
+            && matches!(
+                cached_bucket_datamap_policy(&client.endpoint, &client.access_key, clean_bucket),
+                Some(
+                    BucketDataMapPolicyMode::GatewayInterop | BucketDataMapPolicyMode::Unconfigured
+                )
+            )
+        {
+            client.datamap_pubkey = None;
+            client.datamap_pubkey_error = None;
+            client.datamap_pubkey_explicit = false;
+            return;
+        }
+        if let Some(ref err_msg) = self.cached_datamap_pubkey_error {
+            client.datamap_pubkey = None;
+            client.datamap_pubkey_error = Some(err_msg.clone());
+            client.datamap_pubkey_explicit = false;
+            return;
+        }
+        if self.derived_key.is_some() && self.cached_datamap_pubkey_b64.is_none() {
+            client.datamap_pubkey = None;
+            client.datamap_pubkey_error = Some(
+                "Tenant DataMap public key derivation failed for the unlocked vault key"
+                    .to_string(),
+            );
+            client.datamap_pubkey_explicit = false;
+            return;
+        }
+        client.datamap_pubkey = self.cached_datamap_pubkey_b64.clone();
+        client.datamap_pubkey_error = None;
+        client.datamap_pubkey_explicit = false;
     }
 
     pub fn clone_http_client(&self) -> S3HttpClient {
@@ -625,11 +767,13 @@ impl VaultAuthState {
         {
             client.cancel_flag = crate::s3_client::current_endpoint_cancel_flag(&client.endpoint);
         }
+        self.attach_datamap_pubkey_for_bucket(&mut client, &self.config.bucket);
         client
     }
 
     pub fn clone_http_client_for_bucket(&self, target_bucket: &str) -> S3HttpClient {
         let mut client = self.http_client.clone();
+        self.attach_datamap_pubkey_for_bucket(&mut client, target_bucket);
         if self.is_worker_session || self.explicitly_cancelled || self.transfer_group_id.is_some() {
             return client;
         }
@@ -703,12 +847,19 @@ impl VaultAuthState {
         let _ = self.http_client.cancel_and_reset();
         if !self.is_worker_session {
             self.http_client.clear_advisory_headers();
+            clear_bucket_datamap_policies_for_client(
+                &self.http_client.endpoint,
+                &self.http_client.access_key,
+            );
         }
         self.config.passphrase.zeroize();
         self.config.passphrase.clear();
         if let Some(mut key) = self.derived_key.take() {
             key.zeroize();
         }
+        self.cached_datamap_pubkey_b64 = None;
+        self.cached_datamap_fingerprint_short = None;
+        self.cached_datamap_pubkey_error = None;
         if let Some(mut vk) = self.keyless_vault_key.take() {
             vk.zeroize();
         }
@@ -729,6 +880,10 @@ impl VaultAuthState {
         let _ = self.http_client.cancel_and_reset();
         if !self.is_worker_session {
             self.http_client.clear_advisory_headers();
+            clear_bucket_datamap_policies_for_client(
+                &self.http_client.endpoint,
+                &self.http_client.access_key,
+            );
         }
         self.config.access_key.zeroize();
         self.config.access_key.clear();
@@ -739,6 +894,9 @@ impl VaultAuthState {
         if let Some(mut key) = self.derived_key.take() {
             key.zeroize();
         }
+        self.cached_datamap_pubkey_b64 = None;
+        self.cached_datamap_fingerprint_short = None;
+        self.cached_datamap_pubkey_error = None;
         if let Some(mut vk) = self.keyless_vault_key.take() {
             vk.zeroize();
         }
@@ -838,6 +996,10 @@ impl VaultAuthState {
         );
         if auth_or_context_changed && !self.is_worker_session {
             http_client.clear_advisory_headers();
+            clear_bucket_datamap_policies_for_client(
+                &self.http_client.endpoint,
+                &self.http_client.access_key,
+            );
         }
         if auth_or_context_changed || diff.next_derived_key.is_none() {
             self.clear_verified_vault_cache();
@@ -857,6 +1019,7 @@ impl VaultAuthState {
             k.zeroize();
             out
         });
+        self.refresh_cached_datamap_pubkey();
         if let Some(mut prev_vk) = self.keyless_vault_key.take() {
             prev_vk.zeroize();
         }
@@ -1154,6 +1317,7 @@ impl VaultAuthState {
             k.zeroize();
             out
         });
+        self.refresh_cached_datamap_pubkey();
         if let Some(mut prev_vk) = self.keyless_vault_key.take() {
             prev_vk.zeroize();
         }
@@ -1218,6 +1382,9 @@ pub fn probe_or_init_bucket_vault_remote(
     //    - Rejects cross-tenant `403 AccessDenied`
     //    - Accepts unmaterialized lazy buckets (`404 NoSuchBucket` -> empty page)
     //    - Detects `.s3nomi-vault-canary.v3` or pre-canary encrypted v3 objects in 1 round-trip
+    //    Run canary / passphrase verification BEFORE `datamap-key` fingerprint comparison so
+    //    wrong-passphrase and wrong-tenant-case attempts still report `VaultPassphraseMismatch`
+    //    / `VaultTenantMismatch` instead of a generic key-fingerprint error.
     let page = http_client
         .list_objects_page(clean_bucket, None, 16)
         .map_err(|error| BucketVaultVerifyFailure {
@@ -1225,8 +1392,9 @@ pub fn probe_or_init_bucket_vault_remote(
             invalidate_bucket_cache: false,
         })?;
     let listed_has_canary = page.objects.iter().any(|o| is_vault_canary_key(&o.key));
+    let bucket_has_existing_objects = listed_has_canary || !page.objects.is_empty();
 
-    if listed_has_canary || !page.objects.is_empty() {
+    if bucket_has_existing_objects {
         let canary_opt = http_client
             .get_object_optional(clean_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)
             .map_err(|error| BucketVaultVerifyFailure {
@@ -1246,6 +1414,13 @@ pub fn probe_or_init_bucket_vault_remote(
                         invalidate_bucket_cache: true,
                     });
                 }
+                let _ = sync_bucket_datamap_policy_remote(
+                    http_client,
+                    clean_bucket,
+                    &key_guard,
+                    create_canary_if_empty,
+                    bucket_has_existing_objects,
+                )?;
                 return Ok(BucketVaultStatus::VerifiedExistingVault);
             }
         }
@@ -1278,9 +1453,16 @@ pub fn probe_or_init_bucket_vault_remote(
                             invalidate_bucket_cache: true,
                         });
                     }
+                    let (effective_dm_client, _) = sync_bucket_datamap_policy_remote(
+                        http_client,
+                        clean_bucket,
+                        &key_guard,
+                        create_canary_if_empty,
+                        bucket_has_existing_objects,
+                    )?;
                     if create_canary_if_empty {
                         put_canary_if_none_match_or_verify_existing(
-                            http_client,
+                            &effective_dm_client,
                             clean_bucket,
                             effective_tenant,
                             *key_guard,
@@ -1290,6 +1472,37 @@ pub fn probe_or_init_bucket_vault_remote(
                 }
                 Ok(_) => {}
                 Err(e) if e.code == S3nomiErrorCode::NotFound => {}
+                Err(e)
+                    if match parse_structured_http_error_prefix(&e.message) {
+                        Some((403, Some("TenantSealedDataMap"))) => true,
+                        Some((403, None)) => e.message.contains("<Code>TenantSealedDataMap</Code>"),
+                        _ => false,
+                    } =>
+                {
+                    let (effective_dm_client, verified_tenant_sealed_now) =
+                        sync_bucket_datamap_policy_remote(
+                            http_client,
+                            clean_bucket,
+                            &key_guard,
+                            false,
+                            true,
+                        )?;
+                    if !verified_tenant_sealed_now {
+                        return Err(BucketVaultVerifyFailure {
+                            error: e,
+                            invalidate_bucket_cache: false,
+                        });
+                    }
+                    if create_canary_if_empty {
+                        put_canary_if_none_match_or_verify_existing(
+                            &effective_dm_client,
+                            clean_bucket,
+                            effective_tenant,
+                            *key_guard,
+                        )?;
+                    }
+                    return Ok(BucketVaultStatus::VerifiedExistingVault);
+                }
                 Err(error) => {
                     return Err(BucketVaultVerifyFailure {
                         error,
@@ -1300,20 +1513,511 @@ pub fn probe_or_init_bucket_vault_remote(
         }
     }
 
-    // 3. Bucket is empty / uninitialized: conditionally write `.s3nomi-vault-canary.v3`
-    //    using `If-None-Match: *` so concurrent first-device initializations converge on the
-    //    same vault key or fail closed on mismatch.
+    // 3. Bucket is empty / uninitialized: synchronize DataMap policy first (so conflicting
+    //    server `fingerprint_hex` fails closed and `gateway_interop` omits `x-s3nomi-datamap-pubkey`),
+    //    then conditionally write `.s3nomi-vault-canary.v3` using `If-None-Match: *`.
+    let (effective_dm_client, _) = sync_bucket_datamap_policy_remote(
+        http_client,
+        clean_bucket,
+        &key_guard,
+        create_canary_if_empty,
+        bucket_has_existing_objects,
+    )?;
     if create_canary_if_empty {
         put_canary_if_none_match_or_verify_existing(
-            http_client,
+            &effective_dm_client,
             clean_bucket,
             effective_tenant,
             *key_guard,
         )?;
+        if effective_dm_client.datamap_pubkey.is_some()
+            && cached_bucket_datamap_policy(
+                &effective_dm_client.endpoint,
+                &effective_dm_client.access_key,
+                clean_bucket,
+            )
+            .is_none()
+        {
+            let _ = sync_bucket_datamap_policy_remote(
+                http_client,
+                clean_bucket,
+                &key_guard,
+                false,
+                bucket_has_existing_objects,
+            )?;
+        }
         return Ok(BucketVaultStatus::VerifiedExistingVault);
     }
 
     Ok(BucketVaultStatus::UninitializedEmptyVault)
+}
+
+#[inline]
+fn is_datamap_policy_endpoint_unsupported(err: &S3nomiError) -> bool {
+    matches!(
+        parse_structured_http_error_prefix(&err.message),
+        Some((501 | 405, _))
+    )
+}
+
+#[inline]
+fn is_non_empty_unconfigured_datamap_conflict(err: &S3nomiError) -> bool {
+    matches!(
+        parse_structured_http_error_prefix(&err.message),
+        Some((409, Some("BucketDataMapPolicyConflict")))
+    ) && err.message.contains("non-empty bucket")
+}
+
+#[inline]
+pub(crate) fn is_datamap_policy_bucket_not_found_404(err: &S3nomiError) -> bool {
+    err.code == S3nomiErrorCode::NotFound
+        && matches!(
+            parse_structured_http_error_prefix(&err.message),
+            Some((404, Some("NoSuchBucket" | "NotFound") | None))
+        )
+}
+
+#[inline]
+fn fingerprint_hex_ct_eq(server_fp: Option<&str>, expected_fp: &str) -> bool {
+    let server = server_fp.map(str::trim).unwrap_or("").to_ascii_lowercase();
+    let expected = expected_fp.to_ascii_lowercase();
+    if server.len() != 32 || expected.len() != 32 {
+        return false;
+    }
+    let (Ok(s_arr), Ok(e_arr)) = (
+        <[u8; 32]>::try_from(server.as_bytes()),
+        <[u8; 32]>::try_from(expected.as_bytes()),
+    ) else {
+        return false;
+    };
+    ct_eq_bytes::<32>(&s_arr, &e_arr)
+}
+
+#[inline]
+fn clear_non_sealed_bucket_datamap_policy(endpoint: &str, access_key: &str, clean_bucket: &str) {
+    clear_bucket_datamap_policy(endpoint, access_key, clean_bucket);
+}
+
+fn verify_remote_sealed_datamap_policy(
+    http_client: &S3HttpClient,
+    clean_bucket: &str,
+    policy: &crate::s3_client::BucketDataMapPolicy,
+    expected_pk: &[u8; crate::crypto_v3::TENANT_DATAMAP_PUBKEY_BYTES],
+    derived_fp: &str,
+    op_label: &str,
+) -> Result<(), BucketVaultVerifyFailure> {
+    if policy.mode != BucketDataMapPolicyMode::TenantSealed {
+        clear_non_sealed_bucket_datamap_policy(
+            &http_client.endpoint,
+            &http_client.access_key,
+            clean_bucket,
+        );
+        return Err(BucketVaultVerifyFailure {
+            error: S3nomiError::auth_failed(format!(
+                "Bucket '{clean_bucket}' tenant-sealed DataMap {op_label} returned unexpected policy mode '{}'",
+                policy.mode.as_wire_str()
+            )),
+            invalidate_bucket_cache: true,
+        });
+    }
+    if !fingerprint_hex_ct_eq(policy.fingerprint_hex.as_deref(), derived_fp) {
+        clear_non_sealed_bucket_datamap_policy(
+            &http_client.endpoint,
+            &http_client.access_key,
+            clean_bucket,
+        );
+        return Err(BucketVaultVerifyFailure {
+            error: S3nomiError::auth_failed(format!(
+                "Bucket '{clean_bucket}' tenant-sealed DataMap {op_label} fingerprint mismatch: \
+                 server fingerprint does not match the unlocked vault master key"
+            )),
+            invalidate_bucket_cache: true,
+        });
+    }
+    if let Some(ref server_pk_b64) = policy.pubkey {
+        let server_pk = match decode_tenant_datamap_pubkey_b64(server_pk_b64.trim()) {
+            Ok(pk) => pk,
+            Err(_) => {
+                clear_non_sealed_bucket_datamap_policy(
+                    &http_client.endpoint,
+                    &http_client.access_key,
+                    clean_bucket,
+                );
+                return Err(BucketVaultVerifyFailure {
+                    error: S3nomiError::auth_failed(format!(
+                        "Bucket '{clean_bucket}' tenant-sealed DataMap {op_label} returned an invalid public key"
+                    )),
+                    invalidate_bucket_cache: true,
+                });
+            }
+        };
+        let server_pk_fp = tenant_datamap_pubkey_fingerprint_hex(&server_pk);
+        if !ct_eq_bytes(&server_pk, expected_pk)
+            || !fingerprint_hex_ct_eq(Some(&server_pk_fp), derived_fp)
+        {
+            clear_non_sealed_bucket_datamap_policy(
+                &http_client.endpoint,
+                &http_client.access_key,
+                clean_bucket,
+            );
+            return Err(BucketVaultVerifyFailure {
+                error: S3nomiError::auth_failed(format!(
+                    "Bucket '{clean_bucket}' tenant-sealed DataMap {op_label} public key mismatch: \
+                     server public key does not match the unlocked vault master key"
+                )),
+                invalidate_bucket_cache: true,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn sync_bucket_datamap_policy_remote_for_test(
+    http_client: &S3HttpClient,
+    clean_bucket: &str,
+    master_key: &[u8; 32],
+    register_if_unconfigured: bool,
+) -> Result<S3HttpClient, BucketVaultVerifyFailure> {
+    sync_bucket_datamap_policy_remote(
+        http_client,
+        clean_bucket,
+        master_key,
+        register_if_unconfigured,
+        false,
+    )
+    .map(|(c, _)| c)
+}
+
+#[cfg(test)]
+pub(crate) fn sync_bucket_datamap_policy_remote_with_existing_objects_for_test(
+    http_client: &S3HttpClient,
+    clean_bucket: &str,
+    master_key: &[u8; 32],
+    register_if_unconfigured: bool,
+    bucket_has_existing_objects: bool,
+) -> Result<S3HttpClient, BucketVaultVerifyFailure> {
+    sync_bucket_datamap_policy_remote(
+        http_client,
+        clean_bucket,
+        master_key,
+        register_if_unconfigured,
+        bucket_has_existing_objects,
+    )
+    .map(|(c, _)| c)
+}
+
+fn sync_bucket_datamap_policy_remote(
+    http_client: &S3HttpClient,
+    clean_bucket: &str,
+    master_key: &[u8; 32],
+    register_if_unconfigured: bool,
+    bucket_has_existing_objects: bool,
+) -> Result<(S3HttpClient, bool), BucketVaultVerifyFailure> {
+    let kp = match derive_tenant_datamap_keypair_v1(master_key) {
+        Ok(kp) => kp,
+        Err(error) => {
+            return Err(BucketVaultVerifyFailure {
+                error,
+                invalidate_bucket_cache: false,
+            })
+        }
+    };
+    let derived_fp = kp.fingerprint_hex();
+    let derived_pk_b64 = match kp.pubkey_b64() {
+        Ok(b64) => b64,
+        Err(error) => {
+            return Err(BucketVaultVerifyFailure {
+                error,
+                invalidate_bucket_cache: false,
+            })
+        }
+    };
+    let prior_cached =
+        cached_bucket_datamap_policy(&http_client.endpoint, &http_client.access_key, clean_bucket);
+
+    match http_client.get_bucket_datamap_policy(clean_bucket) {
+        Ok(policy) => match policy.mode {
+            BucketDataMapPolicyMode::GatewayInterop => {
+                if prior_cached == Some(BucketDataMapPolicyMode::TenantSealed) {
+                    clear_non_sealed_bucket_datamap_policy(
+                        &http_client.endpoint,
+                        &http_client.access_key,
+                        clean_bucket,
+                    );
+                    return Err(BucketVaultVerifyFailure {
+                        error: S3nomiError::auth_failed(format!(
+                            "Bucket '{clean_bucket}' refused silent DataMap policy downgrade from tenant_sealed to gateway_interop"
+                        )),
+                        invalidate_bucket_cache: true,
+                    });
+                }
+                record_bucket_datamap_policy(
+                    &http_client.endpoint,
+                    &http_client.access_key,
+                    clean_bucket,
+                    BucketDataMapPolicyMode::GatewayInterop,
+                );
+                Ok((http_client.clone().with_datamap_pubkey(None), false))
+            }
+            BucketDataMapPolicyMode::TenantSealed => {
+                verify_remote_sealed_datamap_policy(
+                    http_client,
+                    clean_bucket,
+                    &policy,
+                    kp.pubkey(),
+                    &derived_fp,
+                    "policy",
+                )?;
+                if !record_bucket_datamap_policy(
+                    &http_client.endpoint,
+                    &http_client.access_key,
+                    clean_bucket,
+                    BucketDataMapPolicyMode::TenantSealed,
+                ) {
+                    return Err(BucketVaultVerifyFailure {
+                        error: S3nomiError::internal(
+                            "TenantSealed DataMap policy anchor cache saturated",
+                        ),
+                        invalidate_bucket_cache: false,
+                    });
+                }
+                Ok((
+                    http_client
+                        .clone()
+                        .with_datamap_pubkey(Some(derived_pk_b64)),
+                    true,
+                ))
+            }
+            BucketDataMapPolicyMode::Unconfigured => {
+                if prior_cached == Some(BucketDataMapPolicyMode::TenantSealed) {
+                    clear_non_sealed_bucket_datamap_policy(
+                        &http_client.endpoint,
+                        &http_client.access_key,
+                        clean_bucket,
+                    );
+                    return Err(BucketVaultVerifyFailure {
+                        error: S3nomiError::auth_failed(format!(
+                            "Bucket '{clean_bucket}' refused silent DataMap policy downgrade from tenant_sealed to unconfigured"
+                        )),
+                        invalidate_bucket_cache: true,
+                    });
+                }
+                if bucket_has_existing_objects {
+                    record_bucket_datamap_policy(
+                        &http_client.endpoint,
+                        &http_client.access_key,
+                        clean_bucket,
+                        BucketDataMapPolicyMode::Unconfigured,
+                    );
+                    return Ok((http_client.clone().with_datamap_pubkey(None), false));
+                }
+                let mut verified_tenant_sealed_now = false;
+                if register_if_unconfigured {
+                    match http_client.put_bucket_datamap_pubkey(
+                        clean_bucket,
+                        &derived_pk_b64,
+                        Some(&derived_fp),
+                    ) {
+                        Ok(put_resp) => {
+                            verify_remote_sealed_datamap_policy(
+                                http_client,
+                                clean_bucket,
+                                &put_resp,
+                                kp.pubkey(),
+                                &derived_fp,
+                                "registration",
+                            )?;
+                            if !record_bucket_datamap_policy(
+                                &http_client.endpoint,
+                                &http_client.access_key,
+                                clean_bucket,
+                                BucketDataMapPolicyMode::TenantSealed,
+                            ) {
+                                return Err(BucketVaultVerifyFailure {
+                                    error: S3nomiError::internal(
+                                        "TenantSealed DataMap policy anchor cache saturated",
+                                    ),
+                                    invalidate_bucket_cache: false,
+                                });
+                            }
+                            verified_tenant_sealed_now = true;
+                        }
+                        Err(e) if e.code == S3nomiErrorCode::AlreadyExists => {
+                            if is_non_empty_unconfigured_datamap_conflict(&e) {
+                                if let Ok(rechecked) =
+                                    http_client.get_bucket_datamap_policy(clean_bucket)
+                                {
+                                    match rechecked.mode {
+                                        BucketDataMapPolicyMode::Unconfigured => {
+                                            if prior_cached
+                                                == Some(BucketDataMapPolicyMode::TenantSealed)
+                                            {
+                                                clear_non_sealed_bucket_datamap_policy(
+                                                    &http_client.endpoint,
+                                                    &http_client.access_key,
+                                                    clean_bucket,
+                                                );
+                                                return Err(BucketVaultVerifyFailure {
+                                                    error: S3nomiError::auth_failed(format!(
+                                                        "Bucket '{clean_bucket}' refused silent DataMap policy downgrade from tenant_sealed to unconfigured"
+                                                    )),
+                                                    invalidate_bucket_cache: true,
+                                                });
+                                            }
+                                            record_bucket_datamap_policy(
+                                                &http_client.endpoint,
+                                                &http_client.access_key,
+                                                clean_bucket,
+                                                BucketDataMapPolicyMode::Unconfigured,
+                                            );
+                                            return Ok((
+                                                http_client.clone().with_datamap_pubkey(None),
+                                                false,
+                                            ));
+                                        }
+                                        BucketDataMapPolicyMode::TenantSealed => {
+                                            verify_remote_sealed_datamap_policy(
+                                                http_client,
+                                                clean_bucket,
+                                                &rechecked,
+                                                kp.pubkey(),
+                                                &derived_fp,
+                                                "policy",
+                                            )?;
+                                            if !record_bucket_datamap_policy(
+                                                &http_client.endpoint,
+                                                &http_client.access_key,
+                                                clean_bucket,
+                                                BucketDataMapPolicyMode::TenantSealed,
+                                            ) {
+                                                return Err(BucketVaultVerifyFailure {
+                                                    error: S3nomiError::internal(
+                                                        "TenantSealed DataMap policy anchor cache saturated",
+                                                    ),
+                                                    invalidate_bucket_cache: false,
+                                                });
+                                            }
+                                            return Ok((
+                                                http_client
+                                                    .clone()
+                                                    .with_datamap_pubkey(Some(derived_pk_b64)),
+                                                true,
+                                            ));
+                                        }
+                                        BucketDataMapPolicyMode::GatewayInterop => {}
+                                    }
+                                }
+                            }
+                            clear_non_sealed_bucket_datamap_policy(
+                                &http_client.endpoint,
+                                &http_client.access_key,
+                                clean_bucket,
+                            );
+                            return Err(BucketVaultVerifyFailure {
+                                error: e,
+                                invalidate_bucket_cache: true,
+                            });
+                        }
+                        Err(e) if e.code == S3nomiErrorCode::AuthFailed => {
+                            clear_non_sealed_bucket_datamap_policy(
+                                &http_client.endpoint,
+                                &http_client.access_key,
+                                clean_bucket,
+                            );
+                            return Err(BucketVaultVerifyFailure {
+                                error: e,
+                                invalidate_bucket_cache: true,
+                            });
+                        }
+                        Err(e) if is_datamap_policy_bucket_not_found_404(&e) => {}
+                        Err(e) if is_datamap_policy_endpoint_unsupported(&e) => {}
+                        Err(e) => {
+                            return Err(BucketVaultVerifyFailure {
+                                error: e,
+                                invalidate_bucket_cache: false,
+                            });
+                        }
+                    }
+                }
+                Ok((
+                    http_client
+                        .clone()
+                        .with_datamap_pubkey(Some(derived_pk_b64)),
+                    verified_tenant_sealed_now,
+                ))
+            }
+        },
+        Err(e) if e.code == S3nomiErrorCode::InvalidBucketName => {
+            if prior_cached == Some(BucketDataMapPolicyMode::TenantSealed) {
+                clear_non_sealed_bucket_datamap_policy(
+                    &http_client.endpoint,
+                    &http_client.access_key,
+                    clean_bucket,
+                );
+                return Err(BucketVaultVerifyFailure {
+                    error: S3nomiError::auth_failed(format!(
+                        "Bucket '{clean_bucket}' refused silent DataMap policy downgrade from tenant_sealed after InvalidBucketName on /_s3nomi/datamap-key"
+                    )),
+                    invalidate_bucket_cache: true,
+                });
+            }
+            if !is_strict_dns_datamap_bucket_name(clean_bucket) {
+                record_bucket_datamap_policy(
+                    &http_client.endpoint,
+                    &http_client.access_key,
+                    clean_bucket,
+                    BucketDataMapPolicyMode::Unconfigured,
+                );
+                return Ok((http_client.clone().with_datamap_pubkey(None), false));
+            }
+            Err(BucketVaultVerifyFailure {
+                error: e,
+                invalidate_bucket_cache: true,
+            })
+        }
+        Err(e) if e.code == S3nomiErrorCode::AlreadyExists => {
+            clear_non_sealed_bucket_datamap_policy(
+                &http_client.endpoint,
+                &http_client.access_key,
+                clean_bucket,
+            );
+            Err(BucketVaultVerifyFailure {
+                error: e,
+                invalidate_bucket_cache: true,
+            })
+        }
+        Err(e)
+            if is_datamap_policy_bucket_not_found_404(&e)
+                || is_datamap_policy_endpoint_unsupported(&e) =>
+        {
+            if prior_cached == Some(BucketDataMapPolicyMode::TenantSealed) {
+                clear_non_sealed_bucket_datamap_policy(
+                    &http_client.endpoint,
+                    &http_client.access_key,
+                    clean_bucket,
+                );
+                return Err(BucketVaultVerifyFailure {
+                    error: S3nomiError::auth_failed(format!(
+                        "Bucket '{clean_bucket}' refused silent DataMap policy downgrade from tenant_sealed after 404/405/501 on /_s3nomi/datamap-key"
+                    )),
+                    invalidate_bucket_cache: true,
+                });
+            }
+            // Older servers, unmaterialized buckets, or legacy mocks without `/_s3nomi/datamap-key`:
+            // degrade gracefully and still carry `x-s3nomi-datamap-pubkey` on uploads.
+            Ok((
+                http_client
+                    .clone()
+                    .with_datamap_pubkey(Some(derived_pk_b64)),
+                false,
+            ))
+        }
+        Err(e) => Err(BucketVaultVerifyFailure {
+            error: e,
+            invalidate_bucket_cache: false,
+        }),
+    }
 }
 
 fn put_canary_if_none_match_or_verify_existing(

@@ -13,7 +13,10 @@ use crate::guardian_recovery::{
     decode_guardian_share_input, encode_qr_alphanumeric_m, QrCodeMatrix,
     GUARDIAN_FRAGMENT_URI_PREFIX, GUARDIAN_QR_URI_PREFIX,
 };
-use crate::local_profile::{ParsedRecoveryKitV1, KIT_QR_URI_PREFIX_V1, KIT_TOKEN_PREFIX_V1};
+use crate::local_profile::{
+    is_opaque_qr_base32_token_shape, is_strict_rfc4648_base32_token_ci, ParsedRecoveryKitV1,
+    KIT_QR_URI_PREFIX_V1, KIT_TOKEN_PREFIX_V1,
+};
 use std::fmt::Write as _;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -94,7 +97,7 @@ pub fn encode_qr_matrix(text: &str) -> Result<QrCodeMatrix, S3nomiError> {
 /// a single compound `<path d="..." fill="#000000" />` with a 4-module quiet zone (`33.2.2`).
 pub fn render_qr_svg_from_matrix(qr: &QrCodeMatrix, aria_label: &str) -> String {
     let label = if aria_label.trim().is_empty() {
-        "s3nomi Pairing QR Code"
+        "QR Code"
     } else {
         aria_label.trim()
     };
@@ -720,8 +723,19 @@ fn validate_extracted_qr_candidate(candidate: &str) -> Result<Zeroizing<String>,
         let _card = decode_guardian_share_input(trimmed.as_bytes())?;
         return Ok(Zeroizing::new(trimmed.to_string()));
     }
+    if is_strict_rfc4648_base32_token_ci(trimmed) {
+        if decode_guardian_share_input(trimmed.as_bytes()).is_ok() {
+            return Ok(Zeroizing::new(trimmed.to_string()));
+        }
+        if ParsedRecoveryKitV1::parse_str(trimmed).is_ok() {
+            return Ok(Zeroizing::new(trimmed.to_string()));
+        }
+        return Err(S3nomiError::internal(
+            "Opaque Base32 QR payload failed authentication or format validation",
+        ));
+    }
     Err(S3nomiError::internal(
-        "QR payload does not match s3nomi://claim/v1#, s3nomi-kit-v1:, or S3NOMI://GUARDIAN/V1/",
+        "QR payload does not match scheme-free Base32 token, s3nomi://claim/v1#, s3nomi-kit-v1:, or S3NOMI://GUARDIAN/V1/",
     ))
 }
 
@@ -966,8 +980,22 @@ pub fn extract_claim_or_guardian_qr_payload(
         return validate_extracted_qr_candidate(&decoded);
     }
 
+    // 4. Scheme-free opaque RFC 4648 Base32 QR token (direct or whitespace/delimiter-separated).
+    if is_opaque_qr_base32_token_shape(trimmed) {
+        return validate_extracted_qr_candidate(trimmed);
+    }
+    for tok in trimmed.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ',' | '=' | ':' | ';')
+    }) {
+        if is_opaque_qr_base32_token_shape(tok) {
+            if let Ok(valid) = validate_extracted_qr_candidate(tok) {
+                return Ok(valid);
+            }
+        }
+    }
+
     Err(S3nomiError::internal(
-        "Unrecognized QR payload (expected s3nomi://claim/v1#, s3nomi-kit-v1:, or S3NOMI://GUARDIAN/V1/)",
+        "Unrecognized QR payload (expected scheme-free Base32 token, s3nomi://claim/v1#, s3nomi-kit-v1:, or S3NOMI://GUARDIAN/V1/)",
     ))
 }
 

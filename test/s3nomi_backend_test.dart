@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 
 import 'support/s3_wire_contract_suite.dart';
 import 'test_helpers/s3nomi_fixture.dart';
@@ -640,7 +641,10 @@ void main() {
       expect(uploaded.key, equals('tenant2/secret_record.bin'));
       expect(
         uploaded.dataMap,
-        anyOf(equals('spooled'), startsWith('autonomi://')),
+        anyOf(
+          equals('spooled'),
+          predicate<String>(s3IsCommittedDatamap, 'committed Autonomi DataMap'),
+        ),
       );
       expect(uploaded.dataMap, isNot(startsWith('enc:')));
       expect(uploaded.dataMap, isNot(startsWith('raw:')));
@@ -717,7 +721,13 @@ void main() {
       );
 
       expect(meta.key, equals('reports/audit_2026.pdf'));
-      expect(meta.dataMap, anyOf(startsWith('autonomi://'), equals('spooled')));
+      expect(
+        meta.dataMap,
+        anyOf(
+          predicate<String>(s3IsCommittedDatamap, 'committed Autonomi DataMap'),
+          equals('spooled'),
+        ),
+      );
       expect(meta.dataMap, isNot(startsWith('enc:')));
       expect(meta.dataMap, isNot(startsWith('raw:')));
       expect(meta.dataMap, isNot(startsWith('autonomi://datamap/')));
@@ -1126,7 +1136,10 @@ void main() {
       );
       expect(
         folderInitial.dataMap,
-        anyOf(equals('spooled'), startsWith('autonomi://')),
+        anyOf(
+          equals('spooled'),
+          predicate<String>(s3IsCommittedDatamap, 'committed Autonomi DataMap'),
+        ),
       );
 
       final fileA = await session.uploadObject(
@@ -1157,7 +1170,7 @@ void main() {
         if (objs.length >= 3 &&
             objs.every(
               (o) =>
-                  o.dataMap.startsWith('autonomi://') &&
+                  s3IsCommittedDatamap(o.dataMap) &&
                   !o.dataMap.startsWith('autonomi://folder-marker'),
             )) {
           allCommitted = true;
@@ -1174,10 +1187,14 @@ void main() {
 
       final resolvedObjects = session.listObjects();
       for (final obj in resolvedObjects) {
-        expect(obj.dataMap, startsWith('autonomi://'));
-        final rawJson = obj.dataMap.substring('autonomi://'.length);
-        final decoded = jsonDecode(rawJson);
-        expect(decoded, isA<Map<String, dynamic>>());
+        expect(s3IsCommittedDatamap(obj.dataMap), isTrue, reason: obj.dataMap);
+        if (obj.dataMap.startsWith('autonomi://')) {
+          final rawJson = obj.dataMap.substring('autonomi://'.length);
+          final decoded = jsonDecode(rawJson);
+          expect(decoded, isA<Map<String, dynamic>>());
+        } else {
+          expect(obj.dataMap, startsWith('autonomi-sealed://s3dm1:'));
+        }
         expect(obj.batchOffset, greaterThanOrEqualTo(BigInt.zero));
         if (obj.key == 'manifest_dir/') {
           expect(obj.fileLength, equals(BigInt.zero));
@@ -1579,13 +1596,9 @@ void main() {
         key: 'oob/sovereign.bin',
         rawBytes: expectedPlain,
       );
-      if (!meta.dataMap.startsWith('autonomi://')) {
+      if (!s3IsCommittedDatamap(meta.dataMap)) {
         await fixture.triggerImmediateBatchFlush();
-        for (
-          var i = 0;
-          i < 40 && !meta.dataMap.startsWith('autonomi://');
-          i++
-        ) {
+        for (var i = 0; i < 40 && !s3IsCommittedDatamap(meta.dataMap); i++) {
           await Future<void>.delayed(const Duration(seconds: 1));
           final updates = await session.fetchPendingDatamaps(
             bucket: bucketName,
@@ -1600,7 +1613,7 @@ void main() {
           }
         }
       }
-      expect(meta.dataMap, startsWith('autonomi://'));
+      expect(s3IsCommittedDatamap(meta.dataMap), isTrue, reason: meta.dataMap);
 
       recordedGetObjectPaths.clear();
       session.resetOobReadTelemetry();
@@ -1768,13 +1781,9 @@ void main() {
       );
       expect(meta.isStandalone, isTrue);
       expect(meta.batchOffset, equals(BigInt.zero));
-      if (!meta.dataMap.startsWith('autonomi://')) {
+      if (!s3IsCommittedDatamap(meta.dataMap)) {
         await fixture.triggerImmediateBatchFlush();
-        for (
-          var i = 0;
-          i < 40 && !meta.dataMap.startsWith('autonomi://');
-          i++
-        ) {
+        for (var i = 0; i < 40 && !s3IsCommittedDatamap(meta.dataMap); i++) {
           await Future<void>.delayed(const Duration(seconds: 1));
           final updates = await publisher.fetchPendingDatamaps(
             bucket: bucketName,
@@ -1789,7 +1798,7 @@ void main() {
           }
         }
       }
-      expect(meta.dataMap, startsWith('autonomi://'));
+      expect(s3IsCommittedDatamap(meta.dataMap), isTrue, reason: meta.dataMap);
 
       final customSeeds = _discoverLiveDevnetQuicSeeds(fixture.runDir.path);
       if (customSeeds.isNotEmpty) {
@@ -1884,13 +1893,9 @@ void main() {
           standalone: true,
           bucket: bucketName,
         );
-        if (!meta.dataMap.startsWith('autonomi://')) {
+        if (!s3IsCommittedDatamap(meta.dataMap)) {
           await fixture.triggerImmediateBatchFlush();
-          for (
-            var i = 0;
-            i < 40 && !meta.dataMap.startsWith('autonomi://');
-            i++
-          ) {
+          for (var i = 0; i < 40 && !s3IsCommittedDatamap(meta.dataMap); i++) {
             await Future<void>.delayed(const Duration(seconds: 1));
             final updates = await session.fetchPendingDatamaps(
               bucket: bucketName,
@@ -1905,7 +1910,11 @@ void main() {
             }
           }
         }
-        expect(meta.dataMap, startsWith('autonomi://'));
+        expect(
+          s3IsCommittedDatamap(meta.dataMap),
+          isTrue,
+          reason: meta.dataMap,
+        );
         return meta;
       }
 
@@ -2132,7 +2141,7 @@ void main() {
       }
       expect((await guiSession.verifyAndConnect()).isConnected, isTrue);
 
-      if (!'${putJson['data_map']}'.startsWith('autonomi://')) {
+      if (!s3IsCommittedDatamap('${putJson['data_map']}')) {
         await fixture.triggerImmediateBatchFlush();
         for (var i = 0; i < 40; i++) {
           await Future<void>.delayed(const Duration(seconds: 1));
@@ -2144,7 +2153,7 @@ void main() {
             key: 'cli/live_secret.bin',
             bucket: bucketName,
           );
-          if (meta != null && meta.dataMap.startsWith('autonomi://')) {
+          if (meta != null && s3IsCommittedDatamap(meta.dataMap)) {
             break;
           }
         }
@@ -2228,13 +2237,9 @@ void main() {
         standalone: true,
         bucket: bucketName,
       );
-      if (!guiMeta.dataMap.startsWith('autonomi://')) {
+      if (!s3IsCommittedDatamap(guiMeta.dataMap)) {
         await fixture.triggerImmediateBatchFlush();
-        for (
-          var i = 0;
-          i < 40 && !guiMeta.dataMap.startsWith('autonomi://');
-          i++
-        ) {
+        for (var i = 0; i < 40 && !s3IsCommittedDatamap(guiMeta.dataMap); i++) {
           await Future<void>.delayed(const Duration(seconds: 1));
           final updates = await guiSession.fetchPendingDatamaps(
             bucket: bucketName,
@@ -2247,7 +2252,11 @@ void main() {
           if (refreshed != null) guiMeta = refreshed;
         }
       }
-      expect(guiMeta.dataMap, startsWith('autonomi://'));
+      expect(
+        s3IsCommittedDatamap(guiMeta.dataMap),
+        isTrue,
+        reason: guiMeta.dataMap,
+      );
 
       final cliGetOut = '${tmp.path}/cli_get_from_gui.bin';
       await _runLiveCliJson(cliBinPath, <String>[
@@ -2341,7 +2350,18 @@ void main() {
       final bundle = connSession.exportCompleteRecoveryKitBundle();
       expect(bundle.bip39Words.length, equals(24));
       expect(bundle.setupToken, startsWith('s3nomi-kit-v1:'));
-      expect(bundle.claimQrUri, startsWith('s3nomi://claim/v1#'));
+      expect(bundle.claimQrUri, matches(RegExp(r'^[A-Z2-7]{128,}$')));
+      final lowerClaimQr = bundle.claimQrUri.toLowerCase();
+      for (final term in const [
+        's3nomi',
+        'claim',
+        'guardian',
+        'vault',
+        'safe',
+        '://',
+      ]) {
+        expect(lowerClaimQr, isNot(contains(term)));
+      }
       final decodedClaim = jsonDecode(bundle.kitJson) as Map<String, dynamic>;
       expect(decodedClaim['m'], equals('claim'));
       expect(decodedClaim['pm'], equals('siv'));
@@ -2505,11 +2525,11 @@ void main() {
 
       // 5. Mint 2-of-3 Family Guardian set with K_rec-sealed manifest & verify offline + live restore.
       var committedMeta = uploadedMeta;
-      if (!committedMeta.dataMap.startsWith('autonomi://')) {
+      if (!s3IsCommittedDatamap(committedMeta.dataMap)) {
         await fixture.triggerImmediateBatchFlush();
         for (
           var i = 0;
-          i < 40 && !committedMeta.dataMap.startsWith('autonomi://');
+          i < 40 && !s3IsCommittedDatamap(committedMeta.dataMap);
           i++
         ) {
           await Future<void>.delayed(const Duration(seconds: 1));
@@ -2527,7 +2547,11 @@ void main() {
           if (refreshed != null) committedMeta = refreshed;
         }
       }
-      expect(committedMeta.dataMap, startsWith('autonomi://'));
+      expect(
+        s3IsCommittedDatamap(committedMeta.dataMap),
+        isTrue,
+        reason: committedMeta.dataMap,
+      );
 
       final (guardianHandle, guardianSummary) = await claimSession
           .mintFamilyGuardianSet(

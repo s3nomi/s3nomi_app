@@ -17,7 +17,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards_with_optional_manifest`, `compute_held_guardian_share_id`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `decode_held_guardian_record_bytes`, `exit_recovery_and_restore_profile`, `explicit_ui_privacy_proxy_read`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `record_private_save_acl_disposition`, `remove_keys`, `remove_prefix`, `resolve_pairing_site_origin`, `seal_verified_guardian_card_to_pairing_code`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `with_card_and_manifest`, `write_inner`, `write_ui_prefs`
+// These functions are ignored because they are not marked as `pub`: `apply_datamap_updates`, `apply_metrics_status`, `apply_parsed_recovery_kit`, `apply_rotation_kit`, `build_recovery_kit_bundle_internal`, `combine_and_install_guardian_cards_with_optional_manifest`, `compute_held_guardian_share_id`, `decode_guardian_share_or_kit_input`, `decode_guardian_share_or_kit_or_svg_input`, `decode_held_guardian_record_bytes`, `exit_recovery_and_restore_profile`, `explicit_ui_privacy_proxy_read`, `fetch_and_import_lapsed_manifest`, `install_unlocked_profile_into_session`, `mark_verified_uncommitted_keys`, `mount_lapsed_recovery_into_session`, `probe_bucket_vault_status_impl`, `read_inner`, `read_ui_prefs`, `record_private_save_acl_disposition`, `remove_keys`, `remove_prefix`, `resolve_pairing_site_origin`, `save_private_svg_to_path`, `seal_verified_guardian_card_to_pairing_code`, `set_latest_commit_verification_disposition_internal`, `spawned_server_matches_active_endpoint`, `spawned_server_matches_endpoint`, `stage_verified_guardian_card_or_unlock`, `upsert_objects`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `with_card_and_manifest`, `write_inner`, `write_ui_prefs`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DecodedHeldGuardianRecord`, `HeldGuardianRecordV1`, `MintedGuardianSetInternal`, `S3nomiSessionInner`, `SessionQrScanRollbackCheckpoint`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `drop`, `eq`, `fmt`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `install_cli_unlocked_material`, `is_transfer_cancelled`, `list_objects`, `record_raw_wire_key_override`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
@@ -64,6 +64,12 @@ Future<bool> deleteHeldGuardianShare({
   customDir: customDir,
 );
 
+/// Returns `true` when `input` decodes and authenticates as a single Guardian share token
+/// (scheme-free Base32 token, legacy `S3NOMI://GUARDIAN/V1/...`, or `s3nomi://guardian/v1#...`)
+/// without returning any secret bytes across FFI.
+bool isValidGuardianShareText({required String input}) => RustLib.instance.api
+    .crateApiClientSessionIsValidGuardianShareText(input: input);
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MintedGuardianSetHandle>>
 abstract class MintedGuardianSetHandle implements RustOpaqueInterface {
   void close();
@@ -84,7 +90,12 @@ abstract class MintedGuardianSetHandle implements RustOpaqueInterface {
   /// containing zero plaintext `tid`, `bkt`, `ep`, `ak`, `sk`, or `vk` (`40.2`).
   String renderShareFridgeSafetySheetSvg({required int shareIndex});
 
-  /// Renders a compact `21:1` inline SVG QR code for `share_index` (`1..=total`) (`40.2`).
+  /// Renders an unbranded `"Wall Art / Plain Matrix"` printable `21:1` WCAG 2.1 AAA SVG sheet
+  /// (`180mm x 240mm`, `160x160 mm` centered QR with zero text, labels, URLs, or app markers)
+  /// for `share_index` (`1..=total`).
+  String renderSharePlainMatrixSheetSvg({required int shareIndex});
+
+  /// Renders a compact `21:1` unbranded inline SVG QR code for `share_index` (`1..=total`).
   String renderShareQrSvg({required int shareIndex});
 
   /// Writes `share_index` (`1..=total`) atomically to `target_path` with `0600` `O_NOFOLLOW`
@@ -99,6 +110,15 @@ abstract class MintedGuardianSetHandle implements RustOpaqueInterface {
   /// Writes `share_index`'s printable `21:1` WCAG 2.1 AAA SVG Fridge Safety Sheet atomically
   /// to `target_path` with `0600` `O_NOFOLLOW` protections (`AtomicPartFile`, `sync_all`) (`40.2`).
   Future<String> saveShareFridgeSafetySheetSvgToPath({
+    required int shareIndex,
+    required String targetPath,
+    required bool overwrite,
+  });
+
+  /// Writes `share_index`'s unbranded plain-matrix `21:1` WCAG 2.1 AAA SVG sheet atomically
+  /// to `target_path` with `0600` `O_NOFOLLOW` protections (`AtomicPartFile`, `sync_all`),
+  /// post-commit private ACL enforcement, and `last_save_non_persistent_acl_volume` tracking.
+  Future<String> saveSharePlainMatrixSheetSvgToPath({
     required int shareIndex,
     required String targetPath,
     required bool overwrite,
@@ -144,6 +164,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   /// Acknowledges an account or statutory notice via `POST /_s3nomi/notices/{notice_id}/ack` (`38.2`).
   Future<void> acknowledgeAccountNotice({required String noticeId});
+
+  /// Returns the active bucket's cached DataMap encryption posture without blocking on network I/O.
+  ActiveBucketDataMapPosture activeBucketDatamapPosture({String? bucket});
 
   AppDesignSystem activeDesignSystem({required String osName});
 
@@ -285,6 +308,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   });
 
   String currentBucket();
+
+  /// Returns the sticky cached scheduled Zulu maintenance window for this session's configured
+  /// endpoint (`0` network I/O).
+  ///
+  /// Remains `Active` across clock overrun, `502`/`503` gateway outages, and logout until the
+  /// server explicitly reports `AllClear` at an equal or newer revision.
+  MaintenanceWindowStatus? currentMaintenanceWindow();
 
   Future<bool> deleteBucket({required String name});
 
@@ -441,6 +471,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   /// Fetches zero-email statutory and account notices via `GET /_s3nomi/notices` (`38.2`).
   Future<List<AccountNoticeItem>> fetchAccountNotices();
+
+  /// Fetches a single content-addressed encrypted Autonomi chunk via SigV4-authenticated
+  /// `GET /_s3nomi/chunks/{xorname_hex}`, verifying size (`1..=4 MiB`) and BLAKE3 XorName hash.
+  Future<Uint8List> fetchEncryptedAutonomiChunk({required String xornameHex});
 
   /// Network phase for gateway metadata (`list_buckets` and `/metrics` only).
   /// Pair with `stream_gateway_objects` for paginated object listing and
@@ -657,6 +691,15 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// and marks the gateway session inactive while preserving non-secret profile settings.
   void lockVault();
 
+  /// Returns the sticky cached scheduled Zulu maintenance window for an arbitrary endpoint
+  /// origin (`0` network I/O), enabling pre-unlock banner display in `ConnectionView`.
+  static MaintenanceWindowStatus? maintenanceWindowForEndpoint({
+    required String endpoint,
+  }) => RustLib.instance.api
+      .crateApiClientSessionS3NomiSessionMaintenanceWindowForEndpoint(
+        endpoint: endpoint,
+      );
+
   /// Mints a `T`-of-`N` `S3G\x01` Family Guardian share set (`2 <= threshold <= total <= 5`)
   /// inside an opaque `ZeroizeOnDrop` [`MintedGuardianSetHandle`] without exposing `K_rec`,
   /// share coordinates, or vault secrets across FFI (`40.2`).
@@ -778,6 +821,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
         dirPath: dirPath,
       );
 
+  /// Probes unauthenticated `GET /_s3nomi/maintenance` (`<= 64 KiB`, `Cache-Control: no-store`)
+  /// for `endpoint_override` (or the session's configured endpoint), updating and returning the
+  /// sticky maintenance status without throwing on offline/legacy `404` responses.
+  Future<MaintenanceWindowStatus?> probeMaintenanceWindow({
+    String? endpointOverride,
+  });
+
   /// Re-uploads an existing externally encrypted raw-ciphertext object (`.age`, `.gpg`,
   /// `rclone`) in place as `is_sync: true`, `standalone: true`, preserving original
   /// `Content-Type` and user `x-amz-meta-*` headers without wrapping in `S3N\x03`.
@@ -825,7 +875,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   AppScreenMode resolveScreenLayout({required double widthDp});
 
   /// Resolves whether a Web Vault download should stream via `web/pkg-oob/` WebRTC Direct
-  /// (`CommittedOob`) or fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`) (`34.4`).
+  /// (`CommittedOob`), via object-blind `GET /_s3nomi/chunks/{xorname}` (`BlindGatewayChunks`),
+  /// or fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`) (`34.4`).
   Future<WebObjectReadPlan> resolveWebObjectReadPlan({
     required String key,
     String? bucket,

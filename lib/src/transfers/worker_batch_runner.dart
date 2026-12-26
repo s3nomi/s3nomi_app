@@ -69,7 +69,7 @@ List<List<ObjectMetadata>> groupObjectsByAutonomiContainer(
 
   for (final obj in files) {
     final dm = obj.dataMap.trim();
-    if (dm.startsWith('autonomi://') && dm.length > 'autonomi://'.length) {
+    if (s3IsCommittedDatamap(dm)) {
       final list = byDatamap[dm];
       if (list == null) {
         seenOrder.add(dm);

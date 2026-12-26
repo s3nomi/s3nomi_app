@@ -590,9 +590,8 @@ class AppLocalizationsHi extends AppLocalizations {
       '[4096 बाइट छद्म-यादृच्छिक CSPRNG बाइनरी स्ट्रीम]';
 
   @override
-  String generatedRandomPayloadAnnouncement(String entropy) {
-    return '4096 बाइट CSPRNG बाइनरी स्ट्रीम तैयार की गई। शैनन एन्ट्रॉपी $entropy बिट प्रति बाइट है। पेलोड s3nomi नीति के अनुरूप है।';
-  }
+  String get generatedRandomPayloadAnnouncement =>
+      '4096 बाइट CSPRNG बाइनरी स्ट्रीम तैयार की गई और S3N v3 एन्वलप में सील की गई। अपलोड के लिए तैयार।';
 
   @override
   String failedGenerateRandomBytesError(String error) {
@@ -625,9 +624,8 @@ class AppLocalizationsHi extends AppLocalizations {
   }
 
   @override
-  String payloadEncryptedAnnouncement(String entropy) {
-    return 'पेलोड को नए CSPRNG नॉन्स के साथ ChaCha20-Poly1305 से एन्क्रिप्ट किया गया। शैनन एन्ट्रॉपी अब $entropy बिट प्रति बाइट है। शून्य-ज्ञान आवश्यकताएँ पूर्ण हुईं।';
-  }
+  String get payloadEncryptedAnnouncement =>
+      'पेलोड को नए CSPRNG नॉन्स के साथ ChaCha20-Poly1305 S3N v3 एन्वलप में एन्क्रिप्ट किया गया। अपलोड के लिए तैयार।';
 
   @override
   String encryptionErrorSnackbar(String error) {
@@ -643,10 +641,6 @@ class AppLocalizationsHi extends AppLocalizations {
   String chunkSlicingError(String error) {
     return 'चंक विभाजन त्रुटि: $error';
   }
-
-  @override
-  String get cannotUploadLowEntropySnackbar =>
-      'अपलोड नहीं हो सकता: s3nomi नीति के अनुसार शैनन एन्ट्रॉपी >= 7.9 अनिवार्य है!';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -730,38 +724,6 @@ class AppLocalizationsHi extends AppLocalizations {
   }
 
   @override
-  String get entropyCompliantSemanticSuffix =>
-      'पेलोड s3nomi शून्य-ज्ञान नीति के अनुरूप है';
-
-  @override
-  String get entropyWarningSemanticSuffix =>
-      'चेतावनी: एन्ट्रॉपी 7.9 से कम है। s3nomi इस पेलोड को HTTP 403 AccessDenied के साथ अस्वीकार कर देगा';
-
-  @override
-  String entropyInspectionSemantic(String entropy, String statusSuffix) {
-    return 'शैनन एन्ट्रॉपी जांच: 8.0 में से $entropy बिट प्रति बाइट। $statusSuffix';
-  }
-
-  @override
-  String get shannonEntropyInspectionLabel => 'शैनन एन्ट्रॉपी जांच:';
-
-  @override
-  String entropyBitsPerByteValue(String entropy) {
-    return '$entropy / 8.0000 बिट/बाइट';
-  }
-
-  @override
-  String get entropyProgressMeterSemantic => 'शैनन एन्ट्रॉपी प्रगति मीटर';
-
-  @override
-  String get entropyBelowThresholdWarning =>
-      'एन्ट्रॉपी 7.9 से कम है! s3nomi इस पेलोड को HTTP 403 AccessDenied के साथ अस्वीकार कर देगा।';
-
-  @override
-  String get entropyCompliantSuccess =>
-      'अनुपालित! शैनन एन्ट्रॉपी >= 7.9 बिट/बाइट। शून्य-ज्ञान शर्तें पूरी हुईं।';
-
-  @override
   String get encryptInRustSemantic =>
       'ChaCha20-Poly1305 का उपयोग कर Rust में पेलोड एन्क्रिप्ट करें';
 
@@ -801,10 +763,6 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get commitUploadSemantic => 's3nomi गेटवे पर अपलोड कमिट करें';
-
-  @override
-  String get cannotUploadEntropyBelowThresholdSemantic =>
-      'अपलोड नहीं कर सकते: शैनन एन्ट्रॉपी 7.9 से कम है';
 
   @override
   String get commitUploadButton => 's3nomi पर अपलोड करें';
@@ -1069,7 +1027,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get payloadStudioOptionSubtitle =>
-      'लाइव शैनन एन्ट्रॉपी मीटर, ChaCha20 एन्क्रिप्शन और चंक विभाजन';
+      'S3N v3 ChaCha20-Poly1305 एन्क्रिप्शन, BLAKE3 हैश और चंक विभाजन';
 
   @override
   String downloadedObjectSnackbar(String key, String savedPath) {
@@ -1892,7 +1850,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String forceRawCiphertextDialogBody(String targetName) {
-    return '\"$targetName\" में S3N\\x03 Vault v3 AEAD आवरण नहीं है (उदाहरण के लिए बाहरी .age, .gpg, rclone, restic या SDK पूर्व-एन्क्रिप्शन)। क्या आप बाहरी रूप से डिक्रिप्ट करने के लिए सीधे Autonomi से कच्चे एन्क्रिप्टेड बाइट्स डाउनलोड करना चाहते हैं?';
+    return '\"$targetName\" में S3N v3 Vault AEAD आवरण नहीं है (उदाहरण के लिए बाहरी .age, .gpg, rclone, restic या SDK पूर्व-एन्क्रिप्शन)। क्या आप बाहरी रूप से डिक्रिप्ट करने के लिए सीधे Autonomi से कच्चे एन्क्रिप्टेड बाइट्स डाउनलोड करना चाहते हैं?';
   }
 
   @override
@@ -1997,7 +1955,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
-      'बिना S3N\\x03 वॉल्ट पासफ़्रेज़ वाले बाहरी पूर्व-एन्क्रिप्टेड S3 बकेट (.age, .gpg, rclone, restic) के लिए।';
+      'बिना S3N v3 वॉल्ट पासफ़्रेज़ वाले बाहरी पूर्व-एन्क्रिप्टेड S3 बकेट (.age, .gpg, rclone, restic) के लिए।';
 
   @override
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
@@ -2145,7 +2103,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String rawCiphertextShareDialogBody(String targetName) {
-    return '\"$targetName\" में S3N\\x03 वॉल्ट आवरण नहीं है (बाहरी पूर्व-एन्क्रिप्शन)। कच्चा साइफ़रटेक्स्ट साझा लिंक बनाने से प्राप्तकर्ता बाहरी डिक्रिप्शन के लिए सीधे Autonomi से कच्चे एन्क्रिप्टेड बाइट्स डाउनलोड कर सकते हैं। जारी रखें?';
+    return '\"$targetName\" में S3N v3 वॉल्ट आवरण नहीं है (बाहरी पूर्व-एन्क्रिप्शन)। कच्चा साइफ़रटेक्स्ट साझा लिंक बनाने से प्राप्तकर्ता बाहरी डिक्रिप्शन के लिए सीधे Autonomi से कच्चे एन्क्रिप्टेड बाइट्स डाउनलोड कर सकते हैं। जारी रखें?';
   }
 
   @override
@@ -2217,7 +2175,7 @@ class AppLocalizationsHi extends AppLocalizations {
   String get openShareSaveAsButton => 'इस रूप में सहेजें…';
 
   @override
-  String get openShareVerifiedV3ModeBadge => 'डिक्रिप्टेड (S3N\\x03 उप-कुंजी)';
+  String get openShareVerifiedV3ModeBadge => 'डिक्रिप्टेड (S3N v3 उप-कुंजी)';
 
   @override
   String get openShareRawModeWarningBadge =>
@@ -2630,7 +2588,7 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get coldGuardianSharesInputHint =>
-      '2 या अधिक S3NOMI://GUARDIAN/V1/... पंक्तियाँ चिपकाएँ';
+      '2 या अधिक A-Z2-7 QR कोड चिपकाएँ (पुरानी शीट स्वीकार्य)';
 
   @override
   String get unlockWithGuardianSharesButton => 'गार्जियन शेयर से अनलॉक करें';
@@ -2802,6 +2760,9 @@ class AppLocalizationsHi extends AppLocalizations {
   String get guardianManualShareUriLabel => 'या सुरक्षा कार्ड URI चिपकाएँ';
 
   @override
+  String get guardianManualShareUriHint => 'ABCD2345... (पुराने URI स्वीकार्य)';
+
+  @override
   String get guardianStageShareButton => 'सुरक्षा कार्ड जोड़ें';
 
   @override
@@ -2944,6 +2905,18 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get guardianExportPrintableFridgeSvgButton =>
       'प्रिंट करने योग्य फ्रिज सुरक्षा शीट सहेजें (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleTitle =>
+      'वॉल आर्ट / प्लेन मैट्रिक्स (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleSubtitle =>
+      'बिना किसी शीर्षक, लेबल या ऐप पहचानकर्ता के अनब्रांडेड काले-सफ़ेद QR मैट्रिक्स शीट निर्यात करता है (ऐप के भीतर सामान्य रूप से स्कैन होता है)।';
+
+  @override
+  String get guardianExportPlainMatrixSvgButton =>
+      'प्लेन मैट्रिक्स QR शीट सहेजें (.svg)';
 
   @override
   String guardianExportHelperShareFileButton(int index) {
@@ -3279,4 +3252,66 @@ class AppLocalizationsHi extends AppLocalizations {
   @override
   String get activeManifestRecoverySessionSubtitle =>
       'ऑफ़लाइन मैनिफ़ेस्ट रिकवरी सक्रिय है। तेज़ भविष्य के अनलॉक के लिए आप स्थानीय प्रोफ़ाइल सील कर सकते हैं या रिकवरी से बाहर निकल सकते हैं।';
+
+  @override
+  String get scheduledMaintenanceBannerTitle => 'निर्धारित रखरखाव';
+
+  @override
+  String scheduledMaintenanceWindowRange(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return 'निर्धारित अवधि (UTC/Zulu): $startsAtZulu – $endsAtZulu';
+  }
+
+  @override
+  String get scheduledMaintenanceBackupReminder =>
+      'अपने बकेट निर्देशांक मैनिफ़ेस्ट (.s3nomi-manifest.v3 / .ndjson) का सुरक्षित ऑफ़लाइन बैकअप रखें ताकि गेटवे ऑफ़लाइन रहने पर आपकी फ़ाइलें Autonomi P2P से पुनर्प्राप्त की जा सकें।';
+
+  @override
+  String get scheduledMaintenancePersistentNote =>
+      'जब तक सर्वर पूर्ण समाप्ति की पुष्टि नहीं करता, यह सूचना दिखाई देती रहेगी।';
+
+  @override
+  String get scheduledMaintenanceBackupManifestButton => 'मैनिफ़ेस्ट बैकअप लें';
+
+  @override
+  String scheduledMaintenanceBannerSemanticLabel(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return 'निर्धारित रखरखाव चेतावनी, $startsAtZulu से $endsAtZulu UTC/Zulu। बकेट मैनिफ़ेस्ट का सुरक्षित ऑफ़लाइन बैकअप रखें। सर्वर की पुष्टि तक सक्रिय।';
+  }
+
+  @override
+  String get datamapEncryptionSectionTitle => 'बकेट DataMap एन्क्रिप्शन';
+
+  @override
+  String get datamapEncryptionTenantSealedTitle =>
+      'हाइब्रिड-PQ क्लाइंट-सीलबंद (s3dm1:)';
+
+  @override
+  String get datamapEncryptionTenantSealedSubtitle =>
+      'ऑब्जेक्ट DataMap स्थानीय रूप से आपकी X25519 + ML-KEM-768 टेनेंट कुंजी से सील किए जाते हैं। गेटवे संग्रहण में या प्रॉक्सी रीड के दौरान पुष्ट किए गए DataMap नहीं पढ़ सकता।';
+
+  @override
+  String datamapEncryptionFingerprintLabel(String fingerprint) {
+    return 'DataMap कुंजी फ़िंगरप्रिंट: $fingerprint';
+  }
+
+  @override
+  String get datamapEncryptionGatewayInteropTitle =>
+      'गेटवे इंटरऑप मोड (अनसीलबंद)';
+
+  @override
+  String get datamapEncryptionGatewayInteropSubtitle =>
+      'DataMap गेटवे पर अनसीलबंद रहते हैं ताकि बाहरी S3 क्लाइंट (rclone, restic, kopia) GetObject के माध्यम से पुष्ट किए गए ऑब्जेक्ट पढ़ सकें। फ़ाइल डेटा क्लाइंट-साइड एन्क्रिप्टेड रहता है।';
+
+  @override
+  String get datamapEncryptionUnconfiguredSubtitle =>
+      'बकेट DataMap नीति अभी सिंक नहीं हुई है। अनलॉक किए गए वॉल्ट अपलोड स्वचालित रूप से हाइब्रिड-PQ क्लाइंट सीलिंग (s3dm1:) पंजीकृत करते हैं।';
+
+  @override
+  String get datamapEncryptionUnkeyedSubtitle =>
+      'हाइब्रिड-PQ क्लाइंट-सीलबंद DataMap (s3dm1:) सक्रिय करने के लिए अपना वॉल्ट पासफ़्रेज़ या रिकवरी किट अनलॉक करें।';
 }

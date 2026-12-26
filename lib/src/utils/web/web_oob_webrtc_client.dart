@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import '../../rust/api/client.dart';
 import '../oob_wasm_error_parser.dart';
+import '../s3nomi_error_formatter.dart';
 import '../s3nomi_ffi_validators.dart';
 import '../web_runtime_config.dart';
 import 'fsa_dom_types.dart';
@@ -44,6 +45,14 @@ extension type S3nomiOobWasmModule._(JSObject _) implements JSObject {
     JSNumber batchOffset,
     JSNumber fileLength, [
     JSAny? customWebrtcSeeds,
+    JsOobAbortSignal? abortSignal,
+  ]);
+
+  external JSPromise<JSNumber> openBlindChunkRangeReader(
+    JSString datamapJson,
+    JSNumber batchOffset,
+    JSNumber fileLength,
+    JSFunction fetchChunkFn, [
     JsOobAbortSignal? abortSignal,
   ]);
 
@@ -209,6 +218,64 @@ abstract final class WebOobWebrtcClient {
             batchOffset.toDouble().toJS,
             fileLength.toDouble().toJS,
             seedsArg,
+            abortSignal,
+          )
+          .toDart;
+      return WebOobRangeReader._(
+        mod,
+        jsHandle.toDartInt,
+        fileLength: fileLength,
+      );
+    } catch (e) {
+      throw _mapJsError(e);
+    }
+  }
+
+  /// Opens a chunk-selective range reader backed by SigV4-authenticated
+  /// `GET /_s3nomi/chunks/{xorname_hex}` without initiating any WebRTC UDP probes.
+  ///
+  /// Copies every returned chunk into a JS `Uint8Array` and zero-fill scrubs the Dart
+  /// source buffer immediately in `finally`.
+  static Future<WebOobRangeReader> openBlindChunkRangeReader({
+    required String datamapUri,
+    required int batchOffset,
+    required int fileLength,
+    required Future<Uint8List?> Function(String xornameHex) fetchChunk,
+    JsOobAbortSignal? abortSignal,
+  }) async {
+    final mod = await _ensureLoaded();
+    final jsFetchFn = ((JSString xornameHexJs) {
+      return (() async {
+        try {
+          final chunk = await fetchChunk(xornameHexJs.toDart);
+          if (chunk == null) {
+            return null;
+          }
+          try {
+            return Uint8List.fromList(chunk).toJS;
+          } finally {
+            chunk.fillRange(0, chunk.length, 0);
+          }
+        } on TransferCancelledException {
+          Error.throwWithStackTrace(
+            '[s3nomi:cancelled] Transfer cancelled'.toJS,
+            StackTrace.current,
+          );
+        } on S3nomiError catch (e) {
+          Error.throwWithStackTrace(
+            '[s3nomi:${e.code.name}] ${e.message}'.toJS,
+            StackTrace.current,
+          );
+        }
+      })().toJS;
+    }).toJS;
+    try {
+      final jsHandle = await mod
+          .openBlindChunkRangeReader(
+            datamapUri.toJS,
+            batchOffset.toDouble().toJS,
+            fileLength.toDouble().toJS,
+            jsFetchFn,
             abortSignal,
           )
           .toDart;

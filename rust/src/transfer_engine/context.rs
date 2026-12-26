@@ -118,6 +118,28 @@ pub fn ensure_session_bucket_vault_verified_for_write(
     Ok(())
 }
 
+/// Drops a pre-attached `x-s3nomi-datamap-pubkey` header on a cloned `S3HttpClient` once bucket
+/// vault verification discovers an explicit `gateway_interop` or legacy `unconfigured` policy.
+#[inline]
+pub(super) fn refresh_client_datamap_pubkey_for_bucket(client: &mut S3HttpClient, bucket: &str) {
+    let clean_bucket = normalize_bucket_name(bucket);
+    if !clean_bucket.is_empty()
+        && matches!(
+            crate::s3_client::cached_bucket_datamap_policy(
+                &client.endpoint,
+                &client.access_key,
+                clean_bucket,
+            ),
+            Some(
+                crate::s3_client::BucketDataMapPolicyMode::GatewayInterop
+                    | crate::s3_client::BucketDataMapPolicyMode::Unconfigured
+            )
+        )
+    {
+        *client = client.clone().with_datamap_pubkey(None);
+    }
+}
+
 /// Records an uploaded object's metadata in `session`'s catalog and quota tracker, evicting
 /// any stale `oob_state.hydrated_coordinates` entry so overwritten objects never send an old
 /// `If-Match` ETag (`412 Precondition Failed`).

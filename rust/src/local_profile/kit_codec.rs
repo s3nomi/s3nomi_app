@@ -1,8 +1,9 @@
-//! Canonical `v = 1` `.s3nomi-kit` / `s3nomi-kit-v1:` token / `s3nomi://claim/v1#` QR URI codec (`33.1`).
+//! Canonical `v = 1` `.s3nomi-kit` / `s3nomi-kit-v1:` token / opaque scheme-free Base32 QR
+//! (plus legacy `s3nomi://claim/v1#` decode support) codec.
 //!
 //! Pure-Rust domain codec with zero upward dependency on `crate::api`. Uses strict
-//! `#[serde(deny_unknown_fields)]`, constant-time 4-byte BLAKE3 integrity verification on
-//! compact tokens/URIs, and deterministic `Zeroize` / `ZeroizeOnDrop` scrubbing.
+//! `#[serde(deny_unknown_fields)]`, constant-time BLAKE3 integrity verification on compact
+//! tokens/QR payloads, and deterministic `Zeroize` / `ZeroizeOnDrop` scrubbing.
 
 use crate::crypto_v3::ct_eq_bytes;
 use crate::errors::S3nomiError;
@@ -21,11 +22,327 @@ pub const KIT_JSON_VERSION_V1: u8 = 1;
 /// Compact setup-token prefix (`s3nomi-kit-v1:<base64url_nopad(json || blake3(json)[..4])>`).
 pub const KIT_TOKEN_PREFIX_V1: &str = "s3nomi-kit-v1:";
 
-/// Claim QR URI prefix (`s3nomi://claim/v1#<base64url_nopad(json || blake3(json)[..4])>`).
+/// Legacy Claim QR URI prefix accepted on decode (`s3nomi://claim/v1#<base64url_nopad>`).
 pub const KIT_QR_URI_PREFIX_V1: &str = "s3nomi://claim/v1#";
 
-/// Bounded ceiling on `.s3nomi-kit` / token / QR URI inputs (`64 KiB`).
+/// Bounded ceiling on `.s3nomi-kit` / token / QR inputs (`64 KiB`).
 pub const MAX_KIT_INPUT_BYTES: usize = 64 * 1024;
+
+/// Length of the per-frame synthetic-IV salt in opaque scheme-free Base32 QR frames (`8` bytes).
+pub(crate) const OPAQUE_QR_SALT_LEN: usize = 8;
+
+/// Length of the domain-separated keyed BLAKE3 authentication tag in opaque QR frames (`8` bytes).
+pub(crate) const OPAQUE_QR_TAG_LEN: usize = 8;
+
+/// Total framing overhead (`16` bytes) for opaque scheme-free Base32 QR frames.
+pub(crate) const OPAQUE_QR_OVERHEAD_LEN: usize = OPAQUE_QR_SALT_LEN + OPAQUE_QR_TAG_LEN;
+
+/// Minimum plausible character length for a scheme-free opaque Base32 Guardian or Claim QR token
+/// (shortest valid Claim JSON + 16 B frame overhead is ~160 Base32 chars; using 128 keeps redaction
+/// and CLI shape checks resilient to truncated tokens while never colliding with 64-char hex digests).
+pub const OPAQUE_QR_MIN_BASE32_LEN: usize = 128;
+
+const BASE32_UPPER_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/// Domain separation contexts for stream-masking and authenticating scheme-free Base32 QR frames.
+#[derive(Clone, Copy)]
+pub(crate) struct OpaqueQrDomain {
+    pub(crate) salt_ctx: &'static str,
+    pub(crate) mask_ctx: &'static str,
+    pub(crate) mac_ctx: &'static str,
+}
+
+pub(crate) const OPAQUE_QR_CLAIM_DOMAIN: OpaqueQrDomain = OpaqueQrDomain {
+    salt_ctx: "s3nomi-opaque-qr-salt-claim-v1",
+    mask_ctx: "s3nomi-opaque-qr-mask-claim-v1",
+    mac_ctx: "s3nomi-opaque-qr-mac-claim-v1",
+};
+
+pub(crate) const OPAQUE_QR_GUARDIAN_DOMAIN: OpaqueQrDomain = OpaqueQrDomain {
+    salt_ctx: "s3nomi-opaque-qr-salt-guardian-v1",
+    mask_ctx: "s3nomi-opaque-qr-mask-guardian-v1",
+    mac_ctx: "s3nomi-opaque-qr-mac-guardian-v1",
+};
+
+/// Encodes raw bytes as uppercase RFC 4648 Base32 without padding (`A-Z2-7`, ISO/IEC 18004
+/// Alphanumeric Mode compatible).
+pub(crate) fn encode_rfc4648_base32_upper_nopad(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let out_len = (bytes.len() * 8).div_ceil(5);
+    let mut out = String::with_capacity(out_len);
+    let mut buf: u16 = 0;
+    let mut bits: u8 = 0;
+
+    for &byte in bytes {
+        buf = (buf << 8) | u16::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let idx = ((buf >> bits) & 0x1f) as usize;
+            out.push(BASE32_UPPER_ALPHABET[idx] as char);
+        }
+    }
+    if bits > 0 {
+        let idx = ((buf << (5 - bits)) & 0x1f) as usize;
+        out.push(BASE32_UPPER_ALPHABET[idx] as char);
+    }
+    out
+}
+
+#[inline]
+fn decode_base32_quintet_ci(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a'),
+        b'2'..=b'7' => Some(b - b'2' + 26),
+        _ => None,
+    }
+}
+
+/// Returns `true` when `text` is a non-empty strict RFC 4648 Base32 no-pad token (`A-Z`, `a-z`,
+/// `2-7` only, no padding `=`, no whitespace, no scheme/punctuation).
+#[inline]
+pub fn is_strict_rfc4648_base32_token_ci(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| decode_base32_quintet_ci(b).is_some())
+}
+
+/// Returns `true` when `text` matches the shape of a scheme-free opaque Base32 QR token
+/// (`>= 128` chars strictly in `[A-Za-z2-7]`).
+#[inline]
+pub fn is_opaque_qr_base32_token_shape(text: &str) -> bool {
+    text.len() >= OPAQUE_QR_MIN_BASE32_LEN && is_strict_rfc4648_base32_token_ci(text)
+}
+
+/// Decodes unpadded RFC 4648 Base32 (case-insensitive) into `Zeroizing<Vec<u8>>`, rejecting
+/// invalid lengths, non-Base32 characters, non-canonical trailing bits, and outputs larger than
+/// `max_decoded_bytes`.
+pub(crate) fn decode_rfc4648_base32_nopad_bounded_zeroizing(
+    encoded: &str,
+    max_decoded_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
+    if encoded.is_empty() {
+        return Err(S3nomiError::internal("Empty Base32 token"));
+    }
+    if encoded.chars().any(char::is_whitespace) {
+        return Err(S3nomiError::internal("Whitespace inside Base32 token"));
+    }
+    let src = encoded.as_bytes();
+    let rem = src.len() % 8;
+    if matches!(rem, 1 | 3 | 6) {
+        return Err(S3nomiError::internal("Invalid unpadded Base32 length"));
+    }
+    let out_len = src
+        .len()
+        .checked_mul(5)
+        .ok_or_else(|| S3nomiError::internal("Base32 input length overflow"))?
+        / 8;
+    if out_len > max_decoded_bytes {
+        return Err(S3nomiError::internal(format!(
+            "Decoded Base32 payload ({out_len} bytes) exceeds {max_decoded_bytes}-byte limit"
+        )));
+    }
+
+    let mut raw = Vec::new();
+    if raw.try_reserve_exact(out_len).is_err() {
+        return Err(S3nomiError::object_too_large_for_buffer(
+            "Unable to reserve Base32 decode buffer",
+        ));
+    }
+    let mut out = Zeroizing::new(raw);
+
+    let full_groups = src.len() / 8;
+    for g in 0..full_groups {
+        let base = g * 8;
+        let q0 = decode_base32_quintet_ci(src[base])
+            .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+        let q1 = decode_base32_quintet_ci(src[base + 1])
+            .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+        let q2 = decode_base32_quintet_ci(src[base + 2])
+            .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+        let q3 = decode_base32_quintet_ci(src[base + 3])
+            .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+        let q4 = decode_base32_quintet_ci(src[base + 4])
+            .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+        let q5 = decode_base32_quintet_ci(src[base + 5])
+            .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+        let q6 = decode_base32_quintet_ci(src[base + 6])
+            .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+        let q7 = decode_base32_quintet_ci(src[base + 7])
+            .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+
+        out.push((q0 << 3) | (q1 >> 2));
+        out.push((q1 << 6) | (q2 << 1) | (q3 >> 4));
+        out.push((q3 << 4) | (q4 >> 1));
+        out.push((q4 << 7) | (q5 << 2) | (q6 >> 3));
+        out.push((q6 << 5) | q7);
+    }
+
+    let tail = full_groups * 8;
+    match rem {
+        0 => {}
+        2 => {
+            let q0 = decode_base32_quintet_ci(src[tail])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q1 = decode_base32_quintet_ci(src[tail + 1])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            if (q1 & 0x03) != 0 {
+                return Err(S3nomiError::internal(
+                    "Non-canonical trailing bits in Base32 token",
+                ));
+            }
+            out.push((q0 << 3) | (q1 >> 2));
+        }
+        4 => {
+            let q0 = decode_base32_quintet_ci(src[tail])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q1 = decode_base32_quintet_ci(src[tail + 1])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q2 = decode_base32_quintet_ci(src[tail + 2])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q3 = decode_base32_quintet_ci(src[tail + 3])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            if (q3 & 0x0f) != 0 {
+                return Err(S3nomiError::internal(
+                    "Non-canonical trailing bits in Base32 token",
+                ));
+            }
+            out.push((q0 << 3) | (q1 >> 2));
+            out.push((q1 << 6) | (q2 << 1) | (q3 >> 4));
+        }
+        5 => {
+            let q0 = decode_base32_quintet_ci(src[tail])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q1 = decode_base32_quintet_ci(src[tail + 1])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q2 = decode_base32_quintet_ci(src[tail + 2])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q3 = decode_base32_quintet_ci(src[tail + 3])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q4 = decode_base32_quintet_ci(src[tail + 4])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            if (q4 & 0x01) != 0 {
+                return Err(S3nomiError::internal(
+                    "Non-canonical trailing bits in Base32 token",
+                ));
+            }
+            out.push((q0 << 3) | (q1 >> 2));
+            out.push((q1 << 6) | (q2 << 1) | (q3 >> 4));
+            out.push((q3 << 4) | (q4 >> 1));
+        }
+        7 => {
+            let q0 = decode_base32_quintet_ci(src[tail])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q1 = decode_base32_quintet_ci(src[tail + 1])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q2 = decode_base32_quintet_ci(src[tail + 2])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q3 = decode_base32_quintet_ci(src[tail + 3])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q4 = decode_base32_quintet_ci(src[tail + 4])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q5 = decode_base32_quintet_ci(src[tail + 5])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            let q6 = decode_base32_quintet_ci(src[tail + 6])
+                .ok_or_else(|| S3nomiError::internal("Invalid Base32 character"))?;
+            if (q6 & 0x07) != 0 {
+                return Err(S3nomiError::internal(
+                    "Non-canonical trailing bits in Base32 token",
+                ));
+            }
+            out.push((q0 << 3) | (q1 >> 2));
+            out.push((q1 << 6) | (q2 << 1) | (q3 >> 4));
+            out.push((q3 << 4) | (q4 >> 1));
+            out.push((q4 << 7) | (q5 << 2) | (q6 >> 3));
+        }
+        _ => unreachable!(),
+    }
+
+    Ok(out)
+}
+
+fn xor_blake3_xof_stream(dst: &mut [u8], src: &[u8], mask_key: &[u8; 32]) {
+    let mut hasher = blake3::Hasher::new_keyed(mask_key);
+    hasher.update(b"qr-xof-v1");
+    let mut reader = hasher.finalize_xof();
+    let mut ks = Zeroizing::new([0u8; 64]);
+    let mut offset = 0usize;
+    while offset < src.len() {
+        let take = (src.len() - offset).min(ks.len());
+        reader.fill(&mut ks[..take]);
+        for i in 0..take {
+            dst[offset + i] = src[offset + i] ^ ks[i];
+        }
+        offset += take;
+    }
+}
+
+/// Encodes `payload` into a scheme-free, brand-free, high-entropy authenticated Base32 QR string:
+/// `BASE32_UPPER_NOPAD(salt_8B || (payload ^ blake3_xof(mask_key)) || blake3_mac(mac_key, ct)[..8])`.
+///
+/// The synthetic-IV `salt` is derived from `payload` via a domain-separated BLAKE3 KDF so
+/// distinct shares/kits share zero prefix bytes while re-encoding the same payload stays
+/// deterministic.
+pub(crate) fn encode_opaque_qr_base32(payload: &[u8], domain: OpaqueQrDomain) -> Zeroizing<String> {
+    let salt_full = Zeroizing::new(blake3::derive_key(domain.salt_ctx, payload));
+    let mut salt = [0u8; OPAQUE_QR_SALT_LEN];
+    salt.copy_from_slice(&salt_full[..OPAQUE_QR_SALT_LEN]);
+    let mask_key = Zeroizing::new(blake3::derive_key(domain.mask_ctx, &salt));
+    let mac_key = Zeroizing::new(blake3::derive_key(domain.mac_ctx, &salt));
+
+    let mut frame = Zeroizing::new(vec![0u8; OPAQUE_QR_OVERHEAD_LEN + payload.len()]);
+    frame[..OPAQUE_QR_SALT_LEN].copy_from_slice(&salt);
+    let ct_end = OPAQUE_QR_SALT_LEN + payload.len();
+    xor_blake3_xof_stream(&mut frame[OPAQUE_QR_SALT_LEN..ct_end], payload, &mask_key);
+    let mac = blake3::keyed_hash(&mac_key, &frame[OPAQUE_QR_SALT_LEN..ct_end]);
+    frame[ct_end..].copy_from_slice(&mac.as_bytes()[..OPAQUE_QR_TAG_LEN]);
+
+    Zeroizing::new(encode_rfc4648_base32_upper_nopad(&frame))
+}
+
+/// Decodes and MAC-verifies a scheme-free opaque Base32 QR string encoded with [`encode_opaque_qr_base32`].
+pub(crate) fn decode_opaque_qr_base32(
+    encoded: &str,
+    domain: OpaqueQrDomain,
+    max_payload_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
+    let max_frame = max_payload_bytes
+        .checked_add(OPAQUE_QR_OVERHEAD_LEN)
+        .ok_or_else(|| S3nomiError::object_too_large_for_buffer("QR frame size overflow"))?;
+    let frame = decode_rfc4648_base32_nopad_bounded_zeroizing(encoded, max_frame)?;
+    if frame.len() < OPAQUE_QR_OVERHEAD_LEN + 1 {
+        return Err(S3nomiError::internal("Truncated opaque QR frame payload"));
+    }
+    let ct_end = frame.len() - OPAQUE_QR_TAG_LEN;
+    let salt = &frame[..OPAQUE_QR_SALT_LEN];
+    let ct = &frame[OPAQUE_QR_SALT_LEN..ct_end];
+    let tag: &[u8; OPAQUE_QR_TAG_LEN] = frame[ct_end..]
+        .try_into()
+        .map_err(|_| S3nomiError::internal("Truncated opaque QR authentication tag"))?;
+
+    let mac_key = Zeroizing::new(blake3::derive_key(domain.mac_ctx, salt));
+    let expected_mac = blake3::keyed_hash(&mac_key, ct);
+    let mut expected_tag = [0u8; OPAQUE_QR_TAG_LEN];
+    expected_tag.copy_from_slice(&expected_mac.as_bytes()[..OPAQUE_QR_TAG_LEN]);
+    if !ct_eq_bytes(tag, &expected_tag) {
+        return Err(S3nomiError::internal(
+            "Opaque QR frame authentication check failed (corrupted or mismatched token)",
+        ));
+    }
+
+    let mask_key = Zeroizing::new(blake3::derive_key(domain.mask_ctx, salt));
+    let mut plaintext_raw = Vec::new();
+    if plaintext_raw.try_reserve_exact(ct.len()).is_err() {
+        return Err(S3nomiError::object_too_large_for_buffer(
+            "Unable to reserve opaque QR plaintext buffer",
+        ));
+    }
+    plaintext_raw.resize(ct.len(), 0);
+    let mut plaintext = Zeroizing::new(plaintext_raw);
+    xor_blake3_xof_stream(&mut plaintext, ct, &mask_key);
+    Ok(plaintext)
+}
 
 /// Mode tag (`"m"`) inside a canonical `v = 1` kit payload (`33.1`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -325,15 +642,14 @@ impl ParsedRecoveryKitV1 {
         Ok(out)
     }
 
-    /// Emits `s3nomi://claim/v1#<base64url_nopad(json || blake3(json)[..4])>`.
+    /// Emits a scheme-free, brand-free uppercase RFC 4648 Base32 no-pad (`A-Z2-7`) opaque QR
+    /// payload over the stream-masked, BLAKE3-authenticated canonical kit frame.
+    ///
+    /// Fits ISO/IEC 18004 Alphanumeric Mode (`5.5` bits/char) with zero URLs, brand strings, or
+    /// JSON keys in either the QR text or the Base32-decoded bytes.
     pub fn to_claim_qr_uri(&self) -> Result<Zeroizing<String>, S3nomiError> {
-        let payload = self.to_checksummed_b64u_payload()?;
-        let mut out = Zeroizing::new(String::with_capacity(
-            KIT_QR_URI_PREFIX_V1.len() + payload.len(),
-        ));
-        out.push_str(KIT_QR_URI_PREFIX_V1);
-        out.push_str(&payload);
-        Ok(out)
+        let json_bytes = self.to_canonical_json_bytes()?;
+        Ok(encode_opaque_qr_base32(&json_bytes, OPAQUE_QR_CLAIM_DOMAIN))
     }
 
     /// Parses and validates canonical kit JSON bytes (`#[serde(deny_unknown_fields)]`).
@@ -444,36 +760,42 @@ impl ParsedRecoveryKitV1 {
             return Self::from_canonical_json_bytes(trimmed.as_bytes());
         }
 
-        let b64_payload = strip_ascii_prefix_ci(trimmed, KIT_TOKEN_PREFIX_V1)
+        if let Some(b64_payload) = strip_ascii_prefix_ci(trimmed, KIT_TOKEN_PREFIX_V1)
             .or_else(|| strip_ascii_prefix_ci(trimmed, KIT_QR_URI_PREFIX_V1))
-            .ok_or_else(|| {
-                S3nomiError::internal(
-                    "Unrecognized recovery kit format (expected JSON, 's3nomi-kit-v1:', or 's3nomi://claim/v1#')",
-                )
-            })?;
+        {
+            if b64_payload.is_empty() || b64_payload.chars().any(char::is_whitespace) {
+                return Err(S3nomiError::internal(
+                    "Malformed recovery setup token payload",
+                ));
+            }
 
-        if b64_payload.is_empty() || b64_payload.chars().any(char::is_whitespace) {
-            return Err(S3nomiError::internal(
-                "Malformed recovery setup token payload",
-            ));
+            let decoded = decode_base64url_nopad_bounded(b64_payload, MAX_KIT_INPUT_BYTES)
+                .map_err(|_| S3nomiError::internal("Malformed base64url recovery token"))?;
+            if decoded.len() < 6 {
+                return Err(S3nomiError::internal(
+                    "Truncated recovery token (missing JSON payload or 4-byte checksum)",
+                ));
+            }
+            let split_at = decoded.len() - 4;
+            let json_bytes = &decoded[..split_at];
+            let tag4 = &decoded[split_at..];
+            let expected_hash = blake3::hash(json_bytes);
+            if !ct_eq_4(tag4, &expected_hash.as_bytes()[..4]) {
+                return Err(S3nomiError::internal(
+                    "Recovery token checksum verification failed (corrupted or truncated token)",
+                ));
+            }
+            return Self::from_canonical_json_bytes(json_bytes);
         }
 
-        let decoded = decode_base64url_nopad_bounded(b64_payload, MAX_KIT_INPUT_BYTES)
-            .map_err(|_| S3nomiError::internal("Malformed base64url recovery token"))?;
-        if decoded.len() < 6 {
-            return Err(S3nomiError::internal(
-                "Truncated recovery token (missing JSON payload or 4-byte checksum)",
-            ));
+        if is_strict_rfc4648_base32_token_ci(trimmed) {
+            let json_bytes =
+                decode_opaque_qr_base32(trimmed, OPAQUE_QR_CLAIM_DOMAIN, MAX_KIT_INPUT_BYTES)?;
+            return Self::from_canonical_json_bytes(&json_bytes);
         }
-        let split_at = decoded.len() - 4;
-        let json_bytes = &decoded[..split_at];
-        let tag4 = &decoded[split_at..];
-        let expected_hash = blake3::hash(json_bytes);
-        if !ct_eq_4(tag4, &expected_hash.as_bytes()[..4]) {
-            return Err(S3nomiError::internal(
-                "Recovery token checksum verification failed (corrupted or truncated token)",
-            ));
-        }
-        Self::from_canonical_json_bytes(json_bytes)
+
+        Err(S3nomiError::internal(
+            "Unrecognized recovery kit format (expected JSON, scheme-free Base32 QR token, 's3nomi-kit-v1:', or legacy 's3nomi://claim/v1#')",
+        ))
     }
 }

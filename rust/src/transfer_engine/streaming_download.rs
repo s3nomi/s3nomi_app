@@ -564,8 +564,47 @@ impl StreamingDownloadCore {
         is_recovery_only: bool,
     ) -> Result<Self, S3nomiError> {
         let fetcher = super::oob_router::connect_native_oob_fetcher(endpoint_hint, custom_seeds)?;
+        Self::begin_native_with_fetcher(
+            fetcher,
+            target_bucket,
+            clean_key,
+            wire_key,
+            recovery_alt_bind_key,
+            effective_tenant,
+            coords,
+            endpoint_hint,
+            http_client_for_diag,
+            cancel_flag,
+            telemetry,
+            raw_ciphertext,
+            derived_key,
+            is_recovery_only,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    fn begin_native_with_fetcher(
+        fetcher: Arc<dyn crate::oob_read::ChunkFetcher>,
+        target_bucket: &str,
+        clean_key: &str,
+        wire_key: &str,
+        recovery_alt_bind_key: Option<&str>,
+        effective_tenant: &str,
+        coords: &RoutedOobCoordinates,
+        endpoint_hint: Option<&str>,
+        http_client_for_diag: Option<&S3HttpClient>,
+        cancel_flag: Arc<AtomicBool>,
+        telemetry: Arc<OobReadTelemetry>,
+        raw_ciphertext: bool,
+        derived_key: Option<Zeroizing<[u8; 32]>>,
+        is_recovery_only: bool,
+    ) -> Result<Self, S3nomiError> {
         let policy = crate::oob_read::OobRangeRetryPolicy::default();
-        let initial_dm = crate::oob_read::parse_autonomi_datamap_uri(&coords.datamap)?;
+        let unsealed_uri =
+            crate::s3_utils::unseal_datamap_uri_if_sealed(&coords.datamap, derived_key.as_deref())?;
+        let initial_dm = crate::oob_read::parse_autonomi_datamap_uri(&unsealed_uri)?;
+        drop(unsealed_uri);
         let root_dm = crate::oob_read::client_pool::run_on_oob_runtime(
             crate::oob_read::resolve_root_datamap(
                 initial_dm,
@@ -987,7 +1026,19 @@ pub fn session_begin_streaming_download_mode(
         )?;
 
         let derived_key = if raw_ciphertext {
-            None
+            match &route {
+                ObjectReadRoutePlan::BlindGatewayChunks { coords, .. }
+                | ObjectReadRoutePlan::CommittedOob { coords, .. }
+                    if crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap) =>
+                {
+                    match session.derive_vault_key() {
+                        Ok(key) => Some(Zeroizing::new(key)),
+                        Err(e) if e.code == crate::errors::S3nomiErrorCode::MissingVaultKey => None,
+                        Err(e) => return Err(e),
+                    }
+                }
+                _ => None,
+            }
         } else {
             Some(Zeroizing::new(session.derive_vault_key()?))
         };
@@ -1029,32 +1080,32 @@ pub fn session_begin_streaming_download_mode(
                     )
                 }
             }
-            ObjectReadRoutePlan::CommittedOob {
+            ObjectReadRoutePlan::BlindGatewayChunks {
                 target_bucket,
                 clean_key,
                 wire_key,
                 recovery_alt_bind_key,
                 effective_tenant,
                 coords,
-                custom_seeds,
-                fallback_target,
+                http_client,
+                legacy_get_object_fallback,
                 cancel_flag,
                 telemetry,
             } => {
-                let endpoint_hint = fallback_target
-                    .as_ref()
-                    .map(|t| t.http_client.endpoint.as_str());
-                let diag_client = fallback_target.as_ref().map(|t| &t.http_client);
-                match StreamingDownloadCore::begin_native_oob(
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let blind_fetcher: Arc<dyn crate::oob_read::ChunkFetcher> = Arc::new(
+                    crate::oob_read::HttpGatewayChunkFetcher::new(http_client.clone()),
+                );
+                match StreamingDownloadCore::begin_native_with_fetcher(
+                    blind_fetcher,
                     &target_bucket,
                     &clean_key,
                     &wire_key,
                     recovery_alt_bind_key.as_deref(),
                     &effective_tenant,
                     &coords,
-                    &custom_seeds,
-                    endpoint_hint,
-                    diag_client,
+                    Some(&http_client.endpoint),
+                    Some(&http_client),
                     cancel_flag,
                     Arc::clone(&telemetry),
                     raw_ciphertext,
@@ -1063,13 +1114,10 @@ pub fn session_begin_streaming_download_mode(
                 ) {
                     Ok(core) => Ok(core),
                     Err(e)
-                        if matches!(
-                            e.code,
-                            S3nomiErrorCode::OutOfBandUdpBlocked
-                                | S3nomiErrorCode::OutOfBandP2pFailed
-                        ) =>
+                        if !is_sealed
+                            && crate::oob_read::is_blind_chunks_endpoint_unsupported(&e) =>
                     {
-                        if let Some(target) = fallback_target {
+                        if let Some(target) = legacy_get_object_fallback {
                             telemetry.record_gateway_udp_blocked_fallback();
                             if raw_ciphertext {
                                 StreamingDownloadCore::begin_http_range_raw_ciphertext(
@@ -1091,6 +1139,107 @@ pub fn session_begin_streaming_download_mode(
                                     coords.s3n_bind.as_deref(),
                                     recovery_alt_bind_key.as_deref(),
                                 )
+                            }
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            ObjectReadRoutePlan::CommittedOob {
+                target_bucket,
+                clean_key,
+                wire_key,
+                recovery_alt_bind_key,
+                effective_tenant,
+                coords,
+                custom_seeds,
+                fallback_target,
+                cancel_flag,
+                telemetry,
+            } => {
+                let endpoint_hint = fallback_target
+                    .as_ref()
+                    .map(|t| t.http_client.endpoint.as_str());
+                let diag_client = fallback_target.as_ref().map(|t| &t.http_client);
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                match StreamingDownloadCore::begin_native_oob(
+                    &target_bucket,
+                    &clean_key,
+                    &wire_key,
+                    recovery_alt_bind_key.as_deref(),
+                    &effective_tenant,
+                    &coords,
+                    &custom_seeds,
+                    endpoint_hint,
+                    diag_client,
+                    cancel_flag.clone(),
+                    Arc::clone(&telemetry),
+                    raw_ciphertext,
+                    derived_key.clone(),
+                    is_recovery_only,
+                ) {
+                    Ok(core) => Ok(core),
+                    Err(e)
+                        if matches!(
+                            e.code,
+                            S3nomiErrorCode::OutOfBandUdpBlocked
+                                | S3nomiErrorCode::OutOfBandP2pFailed
+                        ) =>
+                    {
+                        if let Some(target) = fallback_target {
+                            let blind_fetcher: Arc<dyn crate::oob_read::ChunkFetcher> =
+                                Arc::new(crate::oob_read::HttpGatewayChunkFetcher::new(
+                                    target.http_client.clone(),
+                                ));
+                            match StreamingDownloadCore::begin_native_with_fetcher(
+                                blind_fetcher,
+                                &target_bucket,
+                                &clean_key,
+                                &wire_key,
+                                recovery_alt_bind_key.as_deref(),
+                                &effective_tenant,
+                                &coords,
+                                Some(&target.http_client.endpoint),
+                                Some(&target.http_client),
+                                cancel_flag,
+                                Arc::clone(&telemetry),
+                                raw_ciphertext,
+                                derived_key.clone(),
+                                is_recovery_only,
+                            ) {
+                                Ok(core) => Ok(core),
+                                Err(blind_err)
+                                    if !is_sealed
+                                        && crate::oob_read::is_blind_chunks_endpoint_unsupported(
+                                            &blind_err,
+                                        ) =>
+                                {
+                                    telemetry.record_gateway_udp_blocked_fallback();
+                                    if raw_ciphertext {
+                                        StreamingDownloadCore::begin_http_range_raw_ciphertext(
+                                            target,
+                                            &wire_key,
+                                            coords.etag,
+                                        )
+                                    } else {
+                                        let key_guard = derived_key.ok_or_else(|| {
+                                            S3nomiError::missing_vault_key(
+                                                "Vault passphrase is required for zero-knowledge encryption/decryption",
+                                            )
+                                        })?;
+                                        StreamingDownloadCore::begin_http_range_strict_v3(
+                                            target,
+                                            &wire_key,
+                                            &effective_tenant,
+                                            *key_guard,
+                                            coords.s3n_bind.as_deref(),
+                                            recovery_alt_bind_key.as_deref(),
+                                        )
+                                    }
+                                }
+                                Err(blind_err) => Err(blind_err),
                             }
                         } else {
                             Err(e)

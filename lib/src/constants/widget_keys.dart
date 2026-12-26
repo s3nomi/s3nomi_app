@@ -293,11 +293,6 @@ abstract final class AppKeys {
   static const Key inputLocalFilePath = Key('input_local_file_path');
   static const Key btnBrowseLocalFile = Key('btn_browse_local_file');
   static const Key btnLoadLocalFile = Key('btn_load_local_file');
-  static const Key entropyGauge = Key('entropy_gauge');
-  static const Key entropyValueText = Key('entropy_value_text');
-  static const Key entropyProgressBar = Key('entropy_progress_bar');
-  static const Key entropyWarningBadge = Key('entropy_warning_badge');
-  static const Key entropySuccessBadge = Key('entropy_success_badge');
   static const Key btnEncrypt = Key('btn_encrypt');
   static const Key btnGenerateRandom = Key('btn_generate_random');
   static const Key btnSliceChunk = Key('btn_slice_chunk');
@@ -385,7 +380,6 @@ abstract final class AppKeys {
   static const Key snackbarDropSuccess = Key('snackbar_drop_success');
   static const Key snackbarDropError = Key('snackbar_drop_error');
   static const Key snackbarEncryptionError = Key('snackbar_encryption_error');
-  static const Key snackbarEntropyWarning = Key('snackbar_entropy_warning');
   static const Key snackbarFileDeleted = Key('snackbar_file_deleted');
   static const Key snackbarFileDeleteError = Key('snackbar_file_delete_error');
   static const Key snackbarFolderCreateError = Key(
@@ -715,6 +709,21 @@ abstract final class AppKeys {
   static const Key btnExportAndMountLapsedP2pRescue = Key(
     'btn_export_and_mount_lapsed_p2p_rescue',
   );
+  static const Key bannerScheduledMaintenance = Key(
+    'banner_scheduled_maintenance',
+  );
+  static const Key textScheduledMaintenanceWindow = Key(
+    'text_scheduled_maintenance_window',
+  );
+  static const Key textScheduledMaintenanceBackupReminder = Key(
+    'text_scheduled_maintenance_backup_reminder',
+  );
+  static const Key textScheduledMaintenanceSummary = Key(
+    'text_scheduled_maintenance_summary',
+  );
+  static const Key btnBackupManifestMaintenanceBanner = Key(
+    'btn_backup_manifest_maintenance_banner',
+  );
 
   // Compromise-Proof Self-Updater & Release Attestation (`39.2`)
   static const Key cardSoftwareUpdatesAttestation = Key(
@@ -934,6 +943,9 @@ abstract final class AppKeys {
   static const Key switchGuardianIncludeManifestSnapshot = Key(
     'switch_guardian_include_manifest_snapshot',
   );
+  static const Key switchGuardianPlainMatrixSheet = Key(
+    'switch_guardian_plain_matrix_sheet',
+  );
   static const Key btnMintFamilyGuardianSet = Key(
     'btn_mint_family_guardian_set',
   );
@@ -1033,5 +1045,11 @@ abstract final class AppKeys {
   static const Key panelActiveVaultSession = Key('panel_active_vault_session');
   static const Key panelUnlockSavedLocalProfile = Key(
     'panel_unlock_saved_local_profile',
+  );
+  static const Key cardDatamapEncryptionPosture = Key(
+    'card_datamap_encryption_posture',
+  );
+  static const Key badgeDatamapEncryptionPosture = Key(
+    'badge_datamap_encryption_posture',
   );
 }

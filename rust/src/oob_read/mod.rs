@@ -45,11 +45,11 @@ pub use client_pool::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use datamap_range::{
-    fetch_oob_wire_range_async, parse_autonomi_datamap_uri, resolve_root_datamap,
-    stream_container_subrange_async, validate_container_window,
-    verify_committed_datamap_spot_check_async, ChunkFetcher, OobContainerSubrangeRequest,
-    OobRangeRetryPolicy, MAX_DATAMAP_CHILD_DEPTH, MAX_SERIALIZED_DATAMAP_BYTES,
-    OOB_CHUNK_MAX_ATTEMPTS, OOB_DOWNLOAD_IDLE_TIMEOUT,
+    fetch_oob_wire_range_async, is_blind_chunks_endpoint_unsupported, parse_autonomi_datamap_uri,
+    resolve_root_datamap, stream_container_subrange_async, validate_container_window,
+    verify_committed_datamap_spot_check_async, ChunkFetcher, HttpGatewayChunkFetcher,
+    OobContainerSubrangeRequest, OobRangeRetryPolicy, MAX_DATAMAP_CHILD_DEPTH,
+    MAX_SERIALIZED_DATAMAP_BYTES, OOB_CHUNK_MAX_ATTEMPTS, OOB_DOWNLOAD_IDLE_TIMEOUT,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use datamap_range::{stream_indexed_root_subrange_async, IndexedSubrangeSpec};

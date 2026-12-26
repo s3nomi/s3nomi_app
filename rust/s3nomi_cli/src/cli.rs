@@ -31,6 +31,12 @@ pub enum PathModeArg {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataMapModeArg {
+    TenantSealed,
+    GatewayInterop,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditSurfaceArg {
     Auto,
     Vault,
@@ -154,6 +160,25 @@ pub enum Commands {
         /// Overwrite existing object without prompting
         #[arg(long)]
         overwrite: bool,
+        /// Bucket DataMap encryption policy (tenant-sealed | gateway-interop)
+        #[arg(long, value_enum, value_name = "MODE")]
+        datamap_mode: Option<DataMapModeArg>,
+    },
+
+    /// Provision or configure a bucket's DataMap encryption policy (alias: create-bucket)
+    #[command(alias = "create-bucket")]
+    Mb {
+        /// Target bucket name or s3://bucket URI
+        bucket: String,
+        /// Bucket DataMap encryption policy (tenant-sealed | gateway-interop)
+        #[arg(long, value_enum, value_name = "MODE")]
+        datamap_mode: Option<DataMapModeArg>,
+    },
+
+    /// Inspect or configure per-bucket hybrid-PQ client-sealed DataMap encryption (s3dm1:)
+    DatamapEncryption {
+        #[command(subcommand)]
+        action: DatamapEncryptionCommands,
     },
 
     /// Download and verify an object (Out-of-Band Autonomi QUIC P2P by default via AtomicPartFile)
@@ -504,6 +529,28 @@ pub enum VersioningCommands {
     },
 }
 
+#[derive(Subcommand, Debug)]
+pub enum DatamapEncryptionCommands {
+    /// Query bucket DataMap encryption policy and verify local key fingerprint when available
+    Status {
+        /// Target bucket name (defaults to --bucket / S3NOMI_BUCKET)
+        #[arg(long, value_name = "BUCKET")]
+        bucket: Option<String>,
+    },
+    /// Enable hybrid-PQ client-sealed DataMaps (s3dm1:) using the active vault keypair
+    Enable {
+        /// Target bucket name (defaults to --bucket / S3NOMI_BUCKET)
+        #[arg(long, value_name = "BUCKET")]
+        bucket: Option<String>,
+    },
+    /// Opt a bucket into unsealed gateway-interop mode for external S3 clients (rclone/restic/kopia)
+    GatewayInterop {
+        /// Target bucket name (defaults to --bucket / S3NOMI_BUCKET)
+        #[arg(long, value_name = "BUCKET")]
+        bucket: Option<String>,
+    },
+}
+
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VersioningArg {
     Unversioned,
@@ -628,9 +675,12 @@ pub enum GuardianCommands {
         /// Optional .s3nomi-manifest.v3 or .ndjson archive to seal under K_rec into helper .s3nomi-guardian-kit files
         #[arg(long, value_name = "PATH")]
         manifest: Option<PathBuf>,
-        /// Output directory for share-*.s3nomi-guardian, share-1-fridge-sheet.svg, and .s3nomi-guardian-kit files (0600)
+        /// Output directory for share-*.s3nomi-guardian, share-1-fridge-sheet.svg (or share-1-plain-matrix.svg with --plain-matrix), and .s3nomi-guardian-kit files (0600)
         #[arg(long, value_name = "DIR", default_value = ".")]
         out_dir: PathBuf,
+        /// Export a brand-free plain QR matrix SVG (Wall Art / Plain Matrix) instead of the labeled fridge sheet
+        #[arg(long)]
+        plain_matrix: bool,
         /// Overwrite existing share/kit/SVG files in --out-dir
         #[arg(long)]
         overwrite: bool,

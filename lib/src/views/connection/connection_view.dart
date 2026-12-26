@@ -12,8 +12,10 @@ import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/deep_link_bridge.dart';
 import '../../utils/platform_io.dart';
+import '../../utils/s3nomi_ffi_validators.dart' show isRustFfiReady;
 import '../../utils/secret_screen_protection.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
+import '../../widgets/maintenance_window_banner.dart';
 import '../explorer/explorer_catalog_controller.dart';
 import '../explorer/explorer_dialogs.dart';
 import '../explorer/explorer_notices_and_rescue.dart';
@@ -152,6 +154,10 @@ class _ConnectionViewState extends State<ConnectionView> {
   BuildContext? _connVaultPassphraseCardContext;
   bool _isRescuingLapsedSubscription = false;
   bool _isGuardianSheetOpen = false;
+  MaintenanceWindowStatus? _probedMaintenanceWindow;
+  Timer? _maintenanceProbeDebounce;
+  int _maintenanceProbeGeneration = 0;
+  String _lastObservedEndpoint = '';
   late ConnectionTab _selectedTab;
   final ScrollController _scrollController = ScrollController();
   String? _lastAutoScrolledError;
@@ -199,8 +205,16 @@ class _ConnectionViewState extends State<ConnectionView> {
       initialTabIsAdvanced: _selectedTab == ConnectionTab.advanced,
     );
     _auth.addListener(_onAuthChangedForErrorScroll);
+    _lastObservedEndpoint = _resolveCandidateMaintenanceEndpoint();
+    _auth.endpointCtrl.addListener(_onEndpointChangedForMaintenance);
+    _syncCachedMaintenanceWindow();
     DeepLinkBridge.instance.pendingUri.addListener(_onPendingDeepLink);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _onPendingDeepLink());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _onPendingDeepLink();
+      if (mounted) {
+        unawaited(_probeMaintenanceWindow());
+      }
+    });
     if (widget.focusSealedProfileUnlockRevision > 0) {
       if (!_isShowingActiveAuthenticatedSession()) {
         _selectedTab = ConnectionTab.signIn;
@@ -244,12 +258,17 @@ class _ConnectionViewState extends State<ConnectionView> {
     });
   }
 
+  static final RegExp _opaqueBase32QrTokenRegex = RegExp(
+    r'^[A-Za-z2-7]{128,}$',
+  );
+
   String? _pendingShareDeepLink;
   void _onPendingDeepLink() {
     if (!mounted) return;
     final uri = DeepLinkBridge.instance.pendingUri.value;
     if (uri == null || uri.isEmpty) return;
-    final lower = uri.toLowerCase();
+    final trimmed = uri.trim();
+    final lower = trimmed.toLowerCase();
     if (lower.startsWith('s3nomi://share/') && !kIsWeb) {
       final consumed = DeepLinkBridge.instance.consumePendingUri();
       if (consumed != null) {
@@ -292,6 +311,43 @@ class _ConnectionViewState extends State<ConnectionView> {
                 widget.onOfflineRecoveryMounted ?? widget.onConnected,
           ),
         );
+      }
+    } else if (_opaqueBase32QrTokenRegex.hasMatch(trimmed)) {
+      final consumed = DeepLinkBridge.instance.consumePendingUri();
+      if (consumed != null) {
+        final token = consumed.trim();
+        if (isRustFfiReady && isValidGuardianShareText(input: token)) {
+          _maintenanceProbeDebounce?.cancel();
+          _maintenanceProbeGeneration++;
+          setState(() {
+            _selectedTab = ConnectionTab.recovery;
+          });
+          unawaited(
+            _auth.stageGuardianShareText(
+              rawShareText: token,
+              resolveL10n: () => context.l10n,
+              isMounted: () => mounted,
+              announce: _announceIfMounted,
+              onConnected: widget.onConnected,
+              onOfflineRecoveryMounted:
+                  widget.onOfflineRecoveryMounted ?? widget.onConnected,
+            ),
+          );
+        } else {
+          setState(() {
+            _selectedTab = ConnectionTab.signIn;
+            _onboardingOptionNotifier.value = KeylessOnboardingOption.importKit;
+          });
+          unawaited(
+            _auth.importOnboardingClaimQr(
+              rawQrInput: token,
+              resolveL10n: () => context.l10n,
+              isMounted: () => mounted,
+              announce: _announceIfMounted,
+              onConnected: widget.onConnected,
+            ),
+          );
+        }
       }
     }
   }
@@ -372,10 +428,17 @@ class _ConnectionViewState extends State<ConnectionView> {
     _auth.setActiveConnectionTabIsAdvanced(
       _selectedTab == ConnectionTab.advanced,
     );
+    if (sessionChanged) {
+      _lastObservedEndpoint = _resolveCandidateMaintenanceEndpoint();
+      _syncCachedMaintenanceWindow();
+      unawaited(_probeMaintenanceWindow());
+    }
   }
 
   @override
   void dispose() {
+    _maintenanceProbeDebounce?.cancel();
+    _auth.endpointCtrl.removeListener(_onEndpointChangedForMaintenance);
     DeepLinkBridge.instance.pendingUri.removeListener(_onPendingDeepLink);
     _auth.removeListener(_onAuthChangedForErrorScroll);
     _auth.dispose();
@@ -404,6 +467,8 @@ class _ConnectionViewState extends State<ConnectionView> {
       return;
     }
     _isGuardianSheetOpen = true;
+    _maintenanceProbeDebounce?.cancel();
+    _maintenanceProbeGeneration++;
     final style = context.adaptiveStyleFor(session: widget.session);
     var didClose = false;
 
@@ -573,24 +638,174 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
-  Future<void> _verifyConnection() {
-    return _auth.verifyConnection(
-      resolveL10n: () => context.l10n,
-      isMounted: () => mounted,
-      announce: _announceIfMounted,
-      onConnected: widget.onConnected,
-      onRequestConfirmPassphraseFocus: _confirmPassphraseFocusNode.requestFocus,
-    );
+  String _resolveCandidateMaintenanceEndpoint() {
+    final ctrlEndpoint = _auth.endpointCtrl.text.trim();
+    if (ctrlEndpoint.isNotEmpty) return ctrlEndpoint;
+    if (widget.session.isDisposed) return '';
+    try {
+      return widget.session.getConfig().endpoint.trim();
+    } on NoSuchMethodError {
+      return '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static MaintenanceWindowStatus? _safeCachedMaintenanceWindow(
+    S3NomiSession session,
+    String candidateEndpoint,
+  ) {
+    if (candidateEndpoint.isNotEmpty) {
+      try {
+        return S3NomiSession.maintenanceWindowForEndpoint(
+          endpoint: candidateEndpoint,
+        );
+      } catch (_) {
+        // Fall through to session lookup when bindings/cache aren't available.
+      }
+    }
+    if (session.isDisposed) return null;
+    try {
+      return session.currentMaintenanceWindow();
+    } on NoSuchMethodError {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _syncCachedMaintenanceWindow({bool notify = false}) {
+    final endpoint = _resolveCandidateMaintenanceEndpoint();
+    final next = _safeCachedMaintenanceWindow(widget.session, endpoint);
+    if (_probedMaintenanceWindow != next) {
+      if (notify && mounted) {
+        setState(() {
+          _probedMaintenanceWindow = next;
+        });
+      } else {
+        _probedMaintenanceWindow = next;
+      }
+    }
+  }
+
+  bool get _shouldSuppressMaintenanceNetworkProbe {
+    final s = widget.session;
+    if (s.isDisposed) return true;
+    if (_selectedTab == ConnectionTab.recovery || _isGuardianSheetOpen) {
+      return true;
+    }
+    try {
+      if (s.isOobRecoveryOnly()) return true;
+    } on NoSuchMethodError {
+      // Ignore partial fake sessions in unit tests.
+    }
+    try {
+      if (s.hasPendingGuardianOfflineManifest()) return true;
+    } on NoSuchMethodError {
+      // Ignore partial fake sessions in unit tests.
+    }
+    return false;
+  }
+
+  void _onEndpointChangedForMaintenance() {
+    final nextEndpoint = _resolveCandidateMaintenanceEndpoint();
+    if (nextEndpoint == _lastObservedEndpoint) return;
+    _maintenanceProbeGeneration++;
+    _lastObservedEndpoint = nextEndpoint;
+    _syncCachedMaintenanceWindow(notify: true);
+    _maintenanceProbeDebounce?.cancel();
+    if (_shouldSuppressMaintenanceNetworkProbe) return;
+    final parsed = Uri.tryParse(nextEndpoint);
+    if (parsed == null ||
+        !parsed.hasAuthority ||
+        (parsed.scheme != 'https' && parsed.scheme != 'http')) {
+      return;
+    }
+    _maintenanceProbeDebounce = Timer(const Duration(milliseconds: 400), () {
+      if (mounted && !_shouldSuppressMaintenanceNetworkProbe) {
+        unawaited(_probeMaintenanceWindow(endpointOverride: nextEndpoint));
+      }
+    });
+  }
+
+  Future<void> _probeMaintenanceWindow({String? endpointOverride}) async {
+    if (!mounted || _shouldSuppressMaintenanceNetworkProbe) {
+      _maintenanceProbeDebounce?.cancel();
+      return;
+    }
+    final targetSession = widget.session;
+    final targetEndpoint =
+        (endpointOverride ?? _resolveCandidateMaintenanceEndpoint()).trim();
+    if (targetEndpoint.isEmpty) return;
+    final gen = ++_maintenanceProbeGeneration;
+    try {
+      final result = await targetSession.probeMaintenanceWindow(
+        endpointOverride: targetEndpoint,
+      );
+      if (!mounted ||
+          gen != _maintenanceProbeGeneration ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+      final currentEndpoint = _resolveCandidateMaintenanceEndpoint();
+      if (currentEndpoint != targetEndpoint) {
+        return;
+      }
+      final resolved =
+          result ?? _safeCachedMaintenanceWindow(targetSession, targetEndpoint);
+      if (_probedMaintenanceWindow != resolved) {
+        setState(() {
+          _probedMaintenanceWindow = resolved;
+        });
+      }
+    } on NoSuchMethodError {
+      return;
+    } catch (_) {
+      // Best-effort pre-unlock probe: ignore offline/network errors and keep sticky state.
+      if (!mounted ||
+          gen != _maintenanceProbeGeneration ||
+          !identical(widget.session, targetSession) ||
+          targetSession.isDisposed) {
+        return;
+      }
+      _syncCachedMaintenanceWindow(notify: true);
+    }
+  }
+
+  Future<void> _verifyConnection() async {
+    try {
+      await _auth.verifyConnection(
+        resolveL10n: () => context.l10n,
+        isMounted: () => mounted,
+        announce: _announceIfMounted,
+        onConnected: widget.onConnected,
+        onRequestConfirmPassphraseFocus:
+            _confirmPassphraseFocusNode.requestFocus,
+      );
+    } finally {
+      if (mounted) {
+        _syncCachedMaintenanceWindow(notify: true);
+        unawaited(_probeMaintenanceWindow());
+      }
+    }
   }
 
   Future<void> _startLocalServer() async {
-    await _auth.startLocalServer(
-      resolveL10n: () => context.l10n,
-      isMounted: () => mounted,
-      announce: _announceIfMounted,
-      onConnected: widget.onConnected,
-      onRequestConfirmPassphraseFocus: _confirmPassphraseFocusNode.requestFocus,
-    );
+    try {
+      await _auth.startLocalServer(
+        resolveL10n: () => context.l10n,
+        isMounted: () => mounted,
+        announce: _announceIfMounted,
+        onConnected: widget.onConnected,
+        onRequestConfirmPassphraseFocus:
+            _confirmPassphraseFocusNode.requestFocus,
+      );
+    } finally {
+      if (mounted) {
+        _syncCachedMaintenanceWindow(notify: true);
+      }
+    }
     if (mounted &&
         _selectedTab != ConnectionTab.advanced &&
         (_auth.awaitingNewVaultConfirmation ||
@@ -1371,6 +1586,12 @@ class _ConnectionViewState extends State<ConnectionView> {
     if (_selectedTab == tab) return;
     setState(() => _selectedTab = tab);
     _auth.setActiveConnectionTabIsAdvanced(tab == ConnectionTab.advanced);
+    if (_shouldSuppressMaintenanceNetworkProbe) {
+      _maintenanceProbeDebounce?.cancel();
+      _maintenanceProbeGeneration++;
+    } else if (tab == ConnectionTab.signIn || tab == ConnectionTab.advanced) {
+      unawaited(_probeMaintenanceWindow());
+    }
   }
 
   Widget _buildConnectionTabBar({
@@ -1685,13 +1906,33 @@ class _ConnectionViewState extends State<ConnectionView> {
             pairingRemainingSeconds: _auth.pairingRemainingSeconds,
             clipboardScrubbedNoticeVisible:
                 _auth.clipboardScrubbedNoticeVisible,
-            onImportClaimQr: (rawQrInput) => _auth.importOnboardingClaimQr(
-              rawQrInput: rawQrInput,
-              resolveL10n: () => context.l10n,
-              isMounted: () => mounted,
-              announce: _announceIfMounted,
-              onConnected: widget.onConnected,
-            ),
+            onImportClaimQr: (rawQrInput) async {
+              final trimmed = rawQrInput.trim();
+              if (isRustFfiReady && isValidGuardianShareText(input: trimmed)) {
+                _maintenanceProbeDebounce?.cancel();
+                _maintenanceProbeGeneration++;
+                setState(() {
+                  _selectedTab = ConnectionTab.recovery;
+                });
+                await _auth.stageGuardianShareText(
+                  rawShareText: trimmed,
+                  resolveL10n: () => context.l10n,
+                  isMounted: () => mounted,
+                  announce: _announceIfMounted,
+                  onConnected: widget.onConnected,
+                  onOfflineRecoveryMounted:
+                      widget.onOfflineRecoveryMounted ?? widget.onConnected,
+                );
+                return;
+              }
+              await _auth.importOnboardingClaimQr(
+                rawQrInput: rawQrInput,
+                resolveL10n: () => context.l10n,
+                isMounted: () => mounted,
+                announce: _announceIfMounted,
+                onConnected: widget.onConnected,
+              );
+            },
             onImportClaimQrLumaFrame: (frame) =>
                 _auth.importOnboardingClaimQrLumaFrame(
                   frame: frame,
@@ -2145,6 +2386,15 @@ class _ConnectionViewState extends State<ConnectionView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    MaintenanceWindowBanner(
+                      status:
+                          _safeCachedMaintenanceWindow(
+                            widget.session,
+                            _resolveCandidateMaintenanceEndpoint(),
+                          ) ??
+                          _probedMaintenanceWindow,
+                      adaptiveStyle: style,
+                    ),
                     _buildSecurityEpochDowngradeBanner(context, l10n),
                     if (_auth.awaitingRecoveryKitBackup) ...[
                       SaveCompleteRecoveryKitGateCard(

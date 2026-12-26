@@ -97,6 +97,7 @@ impl From<&RoutedOobCoordinates> for crate::oob_read::OobObjectCoordinates {
 }
 
 /// Internal read routing decision produced by [`resolve_read_route_for_session`].
+#[allow(clippy::large_enum_variant)]
 pub enum ObjectReadRoutePlan {
     CommittedOob {
         target_bucket: String,
@@ -109,6 +110,24 @@ pub enum ObjectReadRoutePlan {
         /// Present when connected to an S3 gateway (permitting fallback strictly on
         /// `OutOfBandUdpBlocked`); `None` in Read-Only Offline Recovery mode.
         fallback_target: Option<PreparedDownloadTarget>,
+        cancel_flag: Arc<AtomicBool>,
+        telemetry: Arc<OobReadTelemetry>,
+    },
+    /// Object-blind HTTPS chunk streaming via `GET /_s3nomi/chunks/{xorname_hex}` (used for
+    /// `Privacy Proxy Read` and `OutOfBandUdpBlocked` fallback on committed objects, especially
+    /// `s3dm1:` tenant-sealed DataMaps where server-decrypted `GetObject` returns `403`).
+    BlindGatewayChunks {
+        target_bucket: String,
+        clean_key: String,
+        wire_key: String,
+        recovery_alt_bind_key: Option<String>,
+        effective_tenant: String,
+        coords: RoutedOobCoordinates,
+        http_client: S3HttpClient,
+        /// Present ONLY for unsealed `autonomi://` coordinates so older gateways without
+        /// `/_s3nomi/chunks/` can fall back to legacy `GetObject`; strictly `None` for `s3dm1:`
+        /// tenant-sealed objects so `GetObject` is never called.
+        legacy_get_object_fallback: Option<PreparedDownloadTarget>,
         cancel_flag: Arc<AtomicBool>,
         telemetry: Arc<OobReadTelemetry>,
     },
@@ -127,16 +146,19 @@ pub enum WebObjectReadRouteKind {
     CommittedOob,
     GatewaySpooled,
     GatewayUdpBlocked,
+    BlindGatewayChunks,
 }
 
 /// Resolved Web read plan telling `web_oob_stream_pump.dart` whether to stream via `web/pkg-oob/`
-/// (`CommittedOob`) or fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`).
+/// (`CommittedOob`), via object-blind `GET /_s3nomi/chunks/{xorname}` (`BlindGatewayChunks`), or
+/// fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebObjectReadPlan {
     pub route: WebObjectReadRouteKind,
     pub target_bucket: String,
     pub clean_key: String,
     pub datamap: String,
+    pub datamap_sealed: bool,
     pub batch_offset: u64,
     pub file_length: u64,
     pub etag: Option<String>,
@@ -217,6 +239,156 @@ fn has_custom_oob_seeds(custom_seeds: &[String]) -> bool {
         raw.split([',', ';', '\n', '\r'])
             .any(|part| !part.trim().is_empty())
     })
+}
+
+/// Returns `true` when `dm` is eligible to be read via object-blind `GET /_s3nomi/chunks/{xorname}`.
+fn can_use_blind_chunks(dm: &str) -> bool {
+    if crate::s3_utils::is_tenant_sealed_datamap(dm) {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::oob_read::parse_autonomi_datamap_uri(dm).is_ok()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        true
+    }
+}
+
+#[inline]
+pub(super) fn is_remote_devnet_without_seeds(
+    head_is_devnet: bool,
+    endpoint: &str,
+    custom_seeds: &[String],
+) -> bool {
+    (head_is_devnet || crate::s3_client::is_devnet_gateway_endpoint(endpoint))
+        && !is_loopback_endpoint_url(endpoint)
+        && !has_custom_oob_seeds(custom_seeds)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_remote_devnet_head_route(
+    session: &S3nomiSession,
+    target: PreparedDownloadTarget,
+    target_wire_key: String,
+    effective_tenant: String,
+    cached_obj: Option<&ObjectMetadata>,
+    head: &crate::s3_client::HeadObjectResult,
+    head_size: u64,
+    head_file_length: u64,
+    clean_head_etag: String,
+    resolved_etag: Option<String>,
+    head_s3n_bind: Option<String>,
+    telemetry: Arc<crate::session_core::OobReadTelemetry>,
+    record_fallback_telemetry: bool,
+) -> (ObjectReadRoutePlan, WebObjectReadRouteKind) {
+    let norm_dm = normalize_manifest_datamap(&head.data_map);
+    let is_standalone =
+        head.is_standalone && head.batch_offset == 0 && !target.clean_key.ends_with('/');
+    if is_committed_datamap(&norm_dm) && can_use_blind_chunks(&norm_dm) {
+        let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&norm_dm);
+        record_object_s3n_bind(
+            &target.http_client.endpoint,
+            &effective_tenant,
+            &target.target_bucket,
+            &target_wire_key,
+            head_s3n_bind.as_deref(),
+        );
+        {
+            let last_mod = cached_obj
+                .as_ref()
+                .map(|o| o.last_modified_epoch_ms)
+                .unwrap_or(0);
+            let size_bytes = cached_obj
+                .as_ref()
+                .map(|o| o.size_bytes)
+                .filter(|&s| s > 0)
+                .unwrap_or(head_file_length);
+            let meta = ObjectMetadata {
+                key: target.clean_key.clone(),
+                size_bytes,
+                last_modified_epoch_ms: last_mod,
+                data_map: norm_dm.clone(),
+                batch_offset: head.batch_offset,
+                file_length: head_file_length,
+                is_standalone,
+                s3n_bind: head_s3n_bind.clone(),
+            };
+            let mut inner = session.write_inner();
+            if !clean_head_etag.is_empty() {
+                inner.oob_state.record_hydrated_coordinates(
+                    &target.target_bucket,
+                    ResolvedObjectCoordinates {
+                        key: target.clean_key.clone(),
+                        size_bytes: head_size,
+                        etag: clean_head_etag,
+                        data_map: norm_dm.clone(),
+                        batch_offset: head.batch_offset,
+                        file_length: head_file_length,
+                        is_standalone,
+                        s3n_bind: head_s3n_bind.clone(),
+                    },
+                );
+            }
+            inner.apply_datamap_updates(&target.target_bucket, vec![meta]);
+        }
+        if record_fallback_telemetry {
+            telemetry.record_gateway_udp_blocked_fallback();
+        }
+        let coords = RoutedOobCoordinates {
+            datamap: norm_dm,
+            batch_offset: head.batch_offset,
+            file_length: head_file_length,
+            etag: resolved_etag,
+            s3n_bind: head_s3n_bind,
+        };
+        let http_client = target.http_client.clone();
+        let cancel_flag = target.http_client.cancel_flag.clone();
+        return (
+            ObjectReadRoutePlan::BlindGatewayChunks {
+                target_bucket: target.target_bucket.clone(),
+                clean_key: target.clean_key.clone(),
+                wire_key: target_wire_key,
+                recovery_alt_bind_key: None,
+                effective_tenant,
+                coords,
+                http_client,
+                legacy_get_object_fallback: (!is_sealed).then_some(target),
+                cancel_flag,
+                telemetry,
+            },
+            WebObjectReadRouteKind::GatewayUdpBlocked,
+        );
+    }
+    if !clean_head_etag.is_empty() {
+        session.read_inner().oob_state.record_hydrated_coordinates(
+            &target.target_bucket,
+            ResolvedObjectCoordinates {
+                key: target.clean_key.clone(),
+                size_bytes: head_size,
+                etag: clean_head_etag,
+                data_map: norm_dm,
+                batch_offset: head.batch_offset,
+                file_length: head_file_length,
+                is_standalone,
+                s3n_bind: head_s3n_bind,
+            },
+        );
+    }
+    if record_fallback_telemetry {
+        telemetry.record_gateway_udp_blocked_fallback();
+    }
+    (
+        ObjectReadRoutePlan::HttpGatewayFallback {
+            target,
+            wire_key: target_wire_key,
+            recovery_alt_bind_key: None,
+            effective_tenant,
+            expected_etag: resolved_etag,
+        },
+        WebObjectReadRouteKind::GatewayUdpBlocked,
+    )
 }
 
 /// Checks whether an Out-of-Band P2P bootstrap transport is eligible for `(endpoint, custom_seeds)`
@@ -509,43 +681,6 @@ fn resolve_read_route_for_session_inner(
         .map(|c| normalize_etag(&c.etag))
         .filter(|e| !e.is_empty());
 
-    // Opt-in Privacy Proxy Read (`38.1`): on authenticated vault sessions (never public share
-    // links), route reads directly via Gateway HTTPS without direct Autonomi P2P UDP/WebRTC probes
-    // that would expose client IP to swarm nodes.
-    if session_ui_privacy_proxy
-        || crate::s3_utils::privacy_proxy_read_for_endpoint(Some(&target.http_client.endpoint))
-    {
-        return Ok((
-            ObjectReadRoutePlan::HttpGatewayFallback {
-                target,
-                wire_key: target_wire_key,
-                recovery_alt_bind_key: None,
-                effective_tenant,
-                expected_etag: cached_etag,
-            },
-            WebObjectReadRouteKind::GatewayUdpBlocked,
-        ));
-    }
-
-    // Pre-check bootstrap eligibility before issuing speculative HEAD probes so pure HTTP mock
-    // servers without local devnet UDP peers fall back cleanly with zero extra HEAD requests.
-    if !check_oob_bootstrap_available(&target.http_client.endpoint, &custom_seeds)? {
-        if record_fallback_telemetry {
-            telemetry.record_gateway_udp_blocked_fallback();
-        }
-        return Ok((
-            ObjectReadRoutePlan::HttpGatewayFallback {
-                target,
-                wire_key: target_wire_key,
-                recovery_alt_bind_key: None,
-                effective_tenant,
-                expected_etag: cached_etag,
-            },
-            WebObjectReadRouteKind::GatewayUdpBlocked,
-        ));
-    }
-
-    // Check already-committed coordinates in catalog or shared `hydrated_coordinates`.
     let cached_or_reg_bind = cached_obj
         .as_ref()
         .and_then(|o| o.s3n_bind.clone())
@@ -589,6 +724,220 @@ fn resolve_read_route_for_session_inner(
                     r
                 })
         });
+
+    let proxy_read_active = session_ui_privacy_proxy
+        || crate::s3_utils::privacy_proxy_read_for_endpoint(Some(&target.http_client.endpoint));
+    let oob_bootstrap_available = if proxy_read_active {
+        false
+    } else {
+        check_oob_bootstrap_available(&target.http_client.endpoint, &custom_seeds)?
+    };
+
+    // Opt-in Privacy Proxy Read (`38.1` / `48.2`) OR missing local UDP bootstrap:
+    // - Never issue direct Autonomi P2P UDP/WebRTC probes that expose client IP to swarm nodes.
+    // - For committed `s3dm1:` objects, route exclusively through object-blind
+    //   `GET /_s3nomi/chunks/{xorname_hex}` (`legacy_get_object_fallback: None` — zero `GetObject`!).
+    // - For committed unsealed `autonomi://` objects, try blind chunks first and only fall back
+    //   to legacy `GetObject` if `/_s3nomi/chunks/` returns `404`/`405`/`501`.
+    // - For `"spooled"` objects, fall back directly to Gateway `GetObject`.
+    if !oob_bootstrap_available {
+        if !proxy_read_active && record_fallback_telemetry {
+            telemetry.record_gateway_udp_blocked_fallback();
+        }
+        if let Some(mut coords) = existing_committed {
+            if coords.file_length > target.expected_size {
+                target.expected_size = coords.file_length;
+            }
+            if raw_ciphertext && coords.etag.is_none() {
+                if let Ok(head) = target
+                    .http_client
+                    .head_object(&target.target_bucket, &target_wire_key)
+                {
+                    let clean_etag = normalize_etag(&head.etag);
+                    if !clean_etag.is_empty() {
+                        coords.etag = Some(clean_etag);
+                    }
+                }
+            }
+            if can_use_blind_chunks(&coords.datamap) {
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let http_client = target.http_client.clone();
+                let cancel_flag = target.http_client.cancel_flag.clone();
+                return Ok((
+                    ObjectReadRoutePlan::BlindGatewayChunks {
+                        target_bucket: target.target_bucket.clone(),
+                        clean_key: target.clean_key.clone(),
+                        wire_key: target_wire_key,
+                        recovery_alt_bind_key: None,
+                        effective_tenant,
+                        coords,
+                        http_client,
+                        legacy_get_object_fallback: (!is_sealed).then_some(target),
+                        cancel_flag,
+                        telemetry,
+                    },
+                    WebObjectReadRouteKind::GatewayUdpBlocked,
+                ));
+            }
+            let expected_etag = coords.etag;
+            return Ok((
+                ObjectReadRoutePlan::HttpGatewayFallback {
+                    target,
+                    wire_key: target_wire_key,
+                    recovery_alt_bind_key: None,
+                    effective_tenant,
+                    expected_etag,
+                },
+                WebObjectReadRouteKind::GatewayUdpBlocked,
+            ));
+        }
+
+        // When Privacy Proxy Read is not explicitly active, the cached bucket policy is not
+        // `TenantSealed`, and the object is either already cached as non-committed (e.g.
+        // `"spooled"`) or the bucket policy is cached as `GatewayInterop`, skip the speculative
+        // `HEAD` probe so spooled / loopback-mock fallback stays a single HTTP `GetObject`
+        // round-trip. Uncached objects without a cached `GatewayInterop` policy still probe
+        // `HEAD` so cold-key / raw-ciphertext sessions discover `s3dm1:` objects and route
+        // straight to blind chunks with zero `GetObject` calls.
+        let cached_policy = crate::s3_client::cached_bucket_datamap_policy(
+            &target.http_client.endpoint,
+            &target.http_client.access_key,
+            &target.target_bucket,
+        );
+        let should_probe_head = proxy_read_active
+            || cached_policy == Some(crate::s3_client::BucketDataMapPolicyMode::TenantSealed)
+            || (cached_obj.is_none()
+                && cached_policy
+                    != Some(crate::s3_client::BucketDataMapPolicyMode::GatewayInterop));
+        let head_opt = if !should_probe_head {
+            None
+        } else {
+            match target
+                .http_client
+                .head_object(&target.target_bucket, &target_wire_key)
+            {
+                Ok(head) => Some(head),
+                Err(e)
+                    if proxy_read_active
+                        || cached_policy
+                            == Some(crate::s3_client::BucketDataMapPolicyMode::TenantSealed) =>
+                {
+                    if proxy_read_active
+                        && cached_policy
+                            != Some(crate::s3_client::BucketDataMapPolicyMode::TenantSealed)
+                        && matches!(
+                            crate::s3_client::parse_structured_http_error_prefix(&e.message),
+                            Some((405 | 501, _))
+                        )
+                    {
+                        None
+                    } else {
+                        if e.code == S3nomiErrorCode::NotFound
+                            && target_wire_key != target.clean_key
+                            && !raw_ciphertext
+                        {
+                            if let Ok(derived_key) = session.derive_vault_key() {
+                                return Err(super::context::diagnose_object_decryption_error(
+                                    &target.http_client,
+                                    &target.target_bucket,
+                                    &target.clean_key,
+                                    &effective_tenant,
+                                    derived_key,
+                                    e,
+                                    false,
+                                ));
+                            }
+                        }
+                        return Err(e);
+                    }
+                }
+                Err(_) => None,
+            }
+        };
+        if let Some(head) = head_opt {
+            let head_size = head
+                .content_length
+                .filter(|&len| len > 0)
+                .unwrap_or(head.file_length);
+            let head_file_length = if head.file_length > 0 {
+                head.file_length
+            } else {
+                head_size
+            };
+            if head_file_length > target.expected_size {
+                target.expected_size = head_file_length;
+            }
+            let clean_head_etag = normalize_etag(&head.etag);
+            let resolved_etag = (!clean_head_etag.is_empty())
+                .then(|| clean_head_etag.clone())
+                .or(cached_etag);
+            let head_s3n_bind = head
+                .s3n_bind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .or(cached_or_reg_bind);
+            if is_committed_datamap(&head.data_map) {
+                let norm_dm = normalize_manifest_datamap(&head.data_map);
+                if can_use_blind_chunks(&norm_dm) {
+                    let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&norm_dm);
+                    record_object_s3n_bind(
+                        &target.http_client.endpoint,
+                        &effective_tenant,
+                        &target.target_bucket,
+                        &target_wire_key,
+                        head_s3n_bind.as_deref(),
+                    );
+                    let coords = RoutedOobCoordinates {
+                        datamap: norm_dm,
+                        batch_offset: head.batch_offset,
+                        file_length: head_file_length,
+                        etag: resolved_etag,
+                        s3n_bind: head_s3n_bind,
+                    };
+                    let http_client = target.http_client.clone();
+                    let cancel_flag = target.http_client.cancel_flag.clone();
+                    return Ok((
+                        ObjectReadRoutePlan::BlindGatewayChunks {
+                            target_bucket: target.target_bucket.clone(),
+                            clean_key: target.clean_key.clone(),
+                            wire_key: target_wire_key,
+                            recovery_alt_bind_key: None,
+                            effective_tenant,
+                            coords,
+                            http_client,
+                            legacy_get_object_fallback: (!is_sealed).then_some(target),
+                            cancel_flag,
+                            telemetry,
+                        },
+                        WebObjectReadRouteKind::GatewayUdpBlocked,
+                    ));
+                }
+            }
+            return Ok((
+                ObjectReadRoutePlan::HttpGatewayFallback {
+                    target,
+                    wire_key: target_wire_key,
+                    recovery_alt_bind_key: None,
+                    effective_tenant,
+                    expected_etag: resolved_etag,
+                },
+                WebObjectReadRouteKind::GatewayUdpBlocked,
+            ));
+        }
+
+        return Ok((
+            ObjectReadRoutePlan::HttpGatewayFallback {
+                target,
+                wire_key: target_wire_key,
+                recovery_alt_bind_key: None,
+                effective_tenant,
+                expected_etag: cached_etag,
+            },
+            WebObjectReadRouteKind::GatewayUdpBlocked,
+        ));
+    }
 
     if let Some(mut coords) = existing_committed {
         // When explicitly downloading raw ciphertext without a cached ETag, perform a best-effort
@@ -675,45 +1024,30 @@ fn resolve_read_route_for_session_inner(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase());
-    let is_remote_devnet_no_seeds = (head.is_devnet_gateway
-        || crate::s3_client::is_devnet_gateway_endpoint(&target.http_client.endpoint))
-        && !is_loopback_endpoint_url(&target.http_client.endpoint)
-        && !has_custom_oob_seeds(&custom_seeds);
-    if is_remote_devnet_no_seeds {
+    if is_remote_devnet_without_seeds(
+        head.is_devnet_gateway,
+        &target.http_client.endpoint,
+        &custom_seeds,
+    ) {
         #[cfg(not(target_arch = "wasm32"))]
         let skip_for_override = current_test_oob_fetcher_override().is_some();
         #[cfg(target_arch = "wasm32")]
         let skip_for_override = false;
         if !skip_for_override {
-            if !clean_head_etag.is_empty() {
-                session.read_inner().oob_state.record_hydrated_coordinates(
-                    &target.target_bucket,
-                    ResolvedObjectCoordinates {
-                        key: target.clean_key.clone(),
-                        size_bytes: head_size,
-                        etag: clean_head_etag,
-                        data_map: head.data_map,
-                        batch_offset: head.batch_offset,
-                        file_length: head_file_length,
-                        is_standalone: head.is_standalone
-                            && head.batch_offset == 0
-                            && !target.clean_key.ends_with('/'),
-                        s3n_bind: head_s3n_bind,
-                    },
-                );
-            }
-            if record_fallback_telemetry {
-                telemetry.record_gateway_udp_blocked_fallback();
-            }
-            return Ok((
-                ObjectReadRoutePlan::HttpGatewayFallback {
-                    target,
-                    wire_key: target_wire_key,
-                    recovery_alt_bind_key: None,
-                    effective_tenant,
-                    expected_etag: resolved_etag,
-                },
-                WebObjectReadRouteKind::GatewayUdpBlocked,
+            return Ok(resolve_remote_devnet_head_route(
+                session,
+                target,
+                target_wire_key,
+                effective_tenant,
+                cached_obj.as_ref(),
+                &head,
+                head_size,
+                head_file_length,
+                clean_head_etag,
+                resolved_etag,
+                head_s3n_bind,
+                telemetry,
+                record_fallback_telemetry,
             ));
         }
     }
@@ -880,6 +1214,18 @@ pub(crate) fn prepare_http_gateway_stream_fallback_with_wire_for_session(
     Ok((target, wire_key, effective_tenant, expected_etag))
 }
 
+fn unseal_datamap_for_web_plan(
+    session: &S3nomiSession,
+    raw_datamap: &str,
+) -> Result<(String, bool), S3nomiError> {
+    if !crate::s3_utils::is_tenant_sealed_datamap(raw_datamap) {
+        return Ok((raw_datamap.to_string(), false));
+    }
+    let key_guard = Zeroizing::new(session.derive_vault_key()?);
+    let unsealed = crate::s3_utils::unseal_datamap_uri_if_sealed(raw_datamap, Some(&*key_guard))?;
+    Ok(((*unsealed).clone(), true))
+}
+
 /// Resolves a [`WebObjectReadPlan`] for `web_oob_stream_pump.dart` (`34.4`).
 pub fn resolve_web_object_read_plan_for_session(
     session: &S3nomiSession,
@@ -902,16 +1248,39 @@ pub fn resolve_web_object_read_plan_for_session(
             coords,
             custom_seeds,
             ..
-        } => Ok(WebObjectReadPlan {
-            route: WebObjectReadRouteKind::CommittedOob,
+        } => {
+            let (datamap, datamap_sealed) = unseal_datamap_for_web_plan(session, &coords.datamap)?;
+            Ok(WebObjectReadPlan {
+                route: WebObjectReadRouteKind::CommittedOob,
+                target_bucket,
+                clean_key,
+                datamap,
+                datamap_sealed,
+                batch_offset: coords.batch_offset,
+                file_length: coords.file_length,
+                etag: coords.etag,
+                custom_webrtc_seeds: custom_seeds,
+            })
+        }
+        ObjectReadRoutePlan::BlindGatewayChunks {
             target_bucket,
             clean_key,
-            datamap: coords.datamap,
-            batch_offset: coords.batch_offset,
-            file_length: coords.file_length,
-            etag: coords.etag,
-            custom_webrtc_seeds: custom_seeds,
-        }),
+            coords,
+            ..
+        } => {
+            let (datamap, datamap_sealed) = unseal_datamap_for_web_plan(session, &coords.datamap)?;
+            Ok(WebObjectReadPlan {
+                route: WebObjectReadRouteKind::BlindGatewayChunks,
+                target_bucket,
+                clean_key,
+                datamap,
+                datamap_sealed,
+                batch_offset: coords.batch_offset,
+                file_length: coords.file_length,
+                etag: coords.etag,
+                custom_webrtc_seeds: Vec::new(),
+            })
+        }
         ObjectReadRoutePlan::HttpGatewayFallback {
             target,
             expected_etag,
@@ -921,6 +1290,7 @@ pub fn resolve_web_object_read_plan_for_session(
             target_bucket: target.target_bucket,
             clean_key: target.clean_key,
             datamap: String::new(),
+            datamap_sealed: false,
             batch_offset: 0,
             file_length: target.expected_size,
             etag: expected_etag,
@@ -2122,7 +2492,9 @@ mod tests {
             1
         );
 
-        // 4. OutOfBandUdpBlocked falls back to HTTP GET/Range and increments gateway_udp_blocked_fallbacks.
+        // 4. OutOfBandUdpBlocked falls back to HTTP GET/Range when legacy gateway lacks
+        //    `/_s3nomi/chunks/` and increments gateway_udp_blocked_fallbacks.
+        server.with_store(|st| st.blind_chunks_disabled = true);
         mesh.set_error(Some(S3nomiError::out_of_band_udp_blocked(
             "simulated UDP block",
         )));

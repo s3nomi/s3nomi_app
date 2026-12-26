@@ -600,9 +600,8 @@ class AppLocalizationsEs extends AppLocalizations {
       '[Flujo binario pseudoaleatorio CSPRNG de 4096 bytes]';
 
   @override
-  String generatedRandomPayloadAnnouncement(String entropy) {
-    return 'Generado flujo binario pseudoaleatorio CSPRNG de 4096 bytes. La entropía de Shannon es de $entropy bits por byte. La carga útil cumple con la política de s3nomi.';
-  }
+  String get generatedRandomPayloadAnnouncement =>
+      'Generado flujo binario pseudoaleatorio CSPRNG de 4096 bytes y sellado en sobre S3N v3. Listo para subir.';
 
   @override
   String failedGenerateRandomBytesError(String error) {
@@ -635,9 +634,8 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String payloadEncryptedAnnouncement(String entropy) {
-    return 'Carga útil cifrada con ChaCha20-Poly1305 usando nonce CSPRNG nuevo. Entropía de Shannon actualizada a $entropy bits por byte. Requisitos de conocimiento cero satisfechos.';
-  }
+  String get payloadEncryptedAnnouncement =>
+      'Carga útil cifrada con sobre ChaCha20-Poly1305 S3N v3 usando nonce CSPRNG nuevo. Lista para subir.';
 
   @override
   String encryptionErrorSnackbar(String error) {
@@ -653,10 +651,6 @@ class AppLocalizationsEs extends AppLocalizations {
   String chunkSlicingError(String error) {
     return 'Error al dividir fragmento: $error';
   }
-
-  @override
-  String get cannotUploadLowEntropySnackbar =>
-      '¡No se puede subir: la política de s3nomi exige una entropía de Shannon >= 7.9!';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -741,40 +735,6 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get entropyCompliantSemanticSuffix =>
-      'La carga útil cumple con la política de conocimiento cero de s3nomi';
-
-  @override
-  String get entropyWarningSemanticSuffix =>
-      'Advertencia: La entropía es inferior a 7.9. s3nomi rechazará esta carga útil con HTTP 403 AccessDenied';
-
-  @override
-  String entropyInspectionSemantic(String entropy, String statusSuffix) {
-    return 'Inspección de entropía de Shannon: $entropy de 8.0 bits por byte. $statusSuffix';
-  }
-
-  @override
-  String get shannonEntropyInspectionLabel =>
-      'Inspección de Entropía de Shannon:';
-
-  @override
-  String entropyBitsPerByteValue(String entropy) {
-    return '$entropy / 8.0000 bits/byte';
-  }
-
-  @override
-  String get entropyProgressMeterSemantic =>
-      'Medidor de progreso de entropía de Shannon';
-
-  @override
-  String get entropyBelowThresholdWarning =>
-      '¡La entropía es inferior a 7.9! s3nomi rechazará esta carga útil con HTTP 403 AccessDenied.';
-
-  @override
-  String get entropyCompliantSuccess =>
-      '¡Cumple! Entropía de Shannon >= 7.9 bits/byte. Requisitos de conocimiento cero satisfechos.';
-
-  @override
   String get encryptInRustSemantic =>
       'Cifrar carga útil en Rust usando ChaCha20-Poly1305';
 
@@ -813,10 +773,6 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get commitUploadSemantic => 'Confirmar subida a la pasarela s3nomi';
-
-  @override
-  String get cannotUploadEntropyBelowThresholdSemantic =>
-      'No se puede subir: entropía de Shannon inferior a 7.9';
 
   @override
   String get commitUploadButton => 'Confirmar Subida a s3nomi';
@@ -1083,7 +1039,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get payloadStudioOptionSubtitle =>
-      'Medidor de entropía de Shannon en vivo, cifrado ChaCha20 y división';
+      'Sellado S3N v3 ChaCha20-Poly1305, hash BLAKE3 y división';
 
   @override
   String downloadedObjectSnackbar(String key, String savedPath) {
@@ -1915,7 +1871,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String forceRawCiphertextDialogBody(String targetName) {
-    return '«$targetName» no contiene una envolvente AEAD Vault v3 S3N\\x03 (por ejemplo, precifrado externo con .age, .gpg, rclone, restic o SDK). ¿Deseas descargar los bytes cifrados directamente desde Autonomi para descifrarlos externamente?';
+    return '«$targetName» no contiene una envolvente AEAD Vault S3N v3 (por ejemplo, precifrado externo con .age, .gpg, rclone, restic o SDK). ¿Deseas descargar los bytes cifrados directamente desde Autonomi para descifrarlos externamente?';
   }
 
   @override
@@ -2023,7 +1979,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
-      'Para cubos S3 precifrados externamente (.age, .gpg, rclone, restic) sin frase maestra S3N\\x03.';
+      'Para cubos S3 precifrados externamente (.age, .gpg, rclone, restic) sin frase maestra S3N v3.';
 
   @override
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
@@ -2175,7 +2131,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String rawCiphertextShareDialogBody(String targetName) {
-    return '«$targetName» carece de envolvente Vault S3N\\x03 (precifrado externo). Crear un enlace de texto cifrado sin procesar permite a los destinatarios descargar los bytes cifrados directamente desde Autonomi para descifrarlos externamente. ¿Continuar?';
+    return '«$targetName» carece de envolvente Vault S3N v3 (precifrado externo). Crear un enlace de texto cifrado sin procesar permite a los destinatarios descargar los bytes cifrados directamente desde Autonomi para descifrarlos externamente. ¿Continuar?';
   }
 
   @override
@@ -2248,7 +2204,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get openShareSaveAsButton => 'Guardar como…';
 
   @override
-  String get openShareVerifiedV3ModeBadge => 'Descifrado (Subclave S3N\\x03)';
+  String get openShareVerifiedV3ModeBadge => 'Descifrado (Subclave S3N v3)';
 
   @override
   String get openShareRawModeWarningBadge =>
@@ -2664,7 +2620,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get coldGuardianSharesInputHint =>
-      'Pega 2 o más líneas S3NOMI://GUARDIAN/V1/...';
+      'Pega 2 o más códigos QR A-Z2-7 (se aceptan hojas antiguas)';
 
   @override
   String get unlockWithGuardianSharesButton =>
@@ -2841,6 +2797,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'O pegar URI de la tarjeta de seguridad';
 
   @override
+  String get guardianManualShareUriHint =>
+      'ABCD2345... (se aceptan URIs antiguos)';
+
+  @override
   String get guardianStageShareButton => 'Añadir tarjeta de seguridad';
 
   @override
@@ -2984,6 +2944,18 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get guardianExportPrintableFridgeSvgButton =>
       'Guardar hoja imprimible de nevera (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleTitle =>
+      'Arte mural / Matriz simple (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleSubtitle =>
+      'Exporta una hoja de matriz QR sin marca en negro sobre blanco, sin títulos, etiquetas ni identificadores de la app (sigue escaneándose en la app).';
+
+  @override
+  String get guardianExportPlainMatrixSvgButton =>
+      'Guardar hoja QR de matriz simple (.svg)';
 
   @override
   String guardianExportHelperShareFileButton(int index) {
@@ -3324,4 +3296,66 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get activeManifestRecoverySessionSubtitle =>
       'La recuperación de manifiesto sin conexión está activa. Puedes sellar un perfil local para desbloqueos futuros más rápidos o salir de la recuperación.';
+
+  @override
+  String get scheduledMaintenanceBannerTitle => 'Mantenimiento programado';
+
+  @override
+  String scheduledMaintenanceWindowRange(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return 'Ventana programada (UTC/Zulu): $startsAtZulu – $endsAtZulu';
+  }
+
+  @override
+  String get scheduledMaintenanceBackupReminder =>
+      'Haz una copia de seguridad de los manifiestos de coordenadas de tu bucket (.s3nomi-manifest.v3 / .ndjson) en un lugar seguro sin conexión para que tus archivos sigan siendo recuperables desde Autonomi P2P mientras la pasarela esté fuera de línea.';
+
+  @override
+  String get scheduledMaintenancePersistentNote =>
+      'Este aviso permanece visible hasta que el servidor confirme todo despejado.';
+
+  @override
+  String get scheduledMaintenanceBackupManifestButton => 'Respaldar manifiesto';
+
+  @override
+  String scheduledMaintenanceBannerSemanticLabel(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return 'Alerta de mantenimiento programado, de $startsAtZulu a $endsAtZulu UTC/Zulu. Respalda los manifiestos de tu bucket en un lugar seguro sin conexión. Activa hasta que el servidor confirme todo despejado.';
+  }
+
+  @override
+  String get datamapEncryptionSectionTitle => 'Cifrado de DataMap del bucket';
+
+  @override
+  String get datamapEncryptionTenantSealedTitle =>
+      'Sellado en cliente híbrido PQ (s3dm1:)';
+
+  @override
+  String get datamapEncryptionTenantSealedSubtitle =>
+      'Los DataMaps de los objetos se sellan localmente con tu clave de inquilino X25519 + ML-KEM-768. La pasarela no puede leer DataMaps confirmados en reposo ni durante lecturas proxy.';
+
+  @override
+  String datamapEncryptionFingerprintLabel(String fingerprint) {
+    return 'Huella de clave DataMap: $fingerprint';
+  }
+
+  @override
+  String get datamapEncryptionGatewayInteropTitle =>
+      'Modo interoperable con pasarela (sin sellar)';
+
+  @override
+  String get datamapEncryptionGatewayInteropSubtitle =>
+      'Los DataMaps permanecen sin sellar en la pasarela para que clientes S3 externos (rclone, restic, kopia) lean objetos confirmados mediante GetObject. Los datos del archivo permanecen cifrados en el cliente.';
+
+  @override
+  String get datamapEncryptionUnconfiguredSubtitle =>
+      'La política DataMap del bucket aún no se ha sincronizado. Las subidas de bóveda con clave registran automáticamente el sellado híbrido PQ (s3dm1:).';
+
+  @override
+  String get datamapEncryptionUnkeyedSubtitle =>
+      'Desbloquea tu frase de contraseña o kit de recuperación para activar DataMaps sellados en cliente híbrido PQ (s3dm1:).';
 }

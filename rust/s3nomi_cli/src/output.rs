@@ -1,4 +1,5 @@
 use rust_lib_s3nomi_app::api::client::diagnostics::redact_diagnostic_text;
+use rust_lib_s3nomi_app::api::client::{MaintenanceWindowState, MaintenanceWindowStatus};
 use rust_lib_s3nomi_app::s3_client::S3HttpClient;
 use rust_lib_s3nomi_app::s3_utils::{
     sanitize_diagnostic_multiline_text, sanitize_diagnostic_single_line_text,
@@ -30,9 +31,35 @@ pub fn scrub_error(raw: &str) -> String {
     sanitize_diagnostic_multiline_text(&redacted)
 }
 
-/// Emits any gateway `x-s3nomi-pending-notices` or `x-s3nomi-deactivation-reason` advisories
-/// observed on `http_client` to stderr (unless suppressed or already printed cleanly).
+/// Formats a concise zero-PII maintenance stderr advisory when `status` is `Active`.
+pub fn format_maintenance_advisory_line(status: &MaintenanceWindowStatus) -> Option<String> {
+    if status.state != MaintenanceWindowState::Active {
+        return None;
+    }
+    let start = scrub(&status.starts_at_zulu);
+    let end = scrub(&status.ends_at_zulu);
+    if start.is_empty() || end.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "ADVISORY [maintenance]: scheduled window {start} - {end} (UTC Zulu) — run `s3nomi-cli manifest export` and store your manifest backup in a safe offline place"
+    ))
+}
+
+/// Emits the active scheduled maintenance stderr advisory for `http_client`'s endpoint origin,
+/// keeping stdout clean for `--json` consumers.
+pub fn emit_maintenance_advisory_if_active(http_client: &S3HttpClient) {
+    if let Some(status) = http_client.maintenance_window_status() {
+        if let Some(line) = format_maintenance_advisory_line(&status) {
+            eprintln!("{line}");
+        }
+    }
+}
+
+/// Emits any gateway `x-s3nomi-pending-notices`, `x-s3nomi-deactivation-reason`, or active
+/// `x-s3nomi-maintenance` advisories observed on `http_client` to stderr.
 pub fn emit_advisories_from_client(http_client: &S3HttpClient) {
+    emit_maintenance_advisory_if_active(http_client);
     let adv = http_client.advisory_headers();
     if let Some(reason) = adv.deactivation_reason.as_deref() {
         let clean = scrub(reason);

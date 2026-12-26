@@ -4,19 +4,18 @@ use super::retry::{
 };
 use super::types::{
     parse_s3nomi_commit_headers, resolve_206_total_object_size, validate_non_empty_bucket,
-    HeadObjectResult, PutObjectResult, RangeObjectResult, S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS,
+    BucketDataMapPolicyMode, HeadObjectResult, PutObjectResult, RangeObjectResult,
+    DATAMAP_PUBKEY_HEADER, S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS,
 };
 use super::xml::{
     format_complete_multipart_upload_xml, parse_complete_multipart_upload_xml,
     parse_initiate_multipart_upload_xml, parse_s3_error_xml,
 };
-use super::S3HttpClient;
+use super::{cached_bucket_datamap_policy, record_bucket_datamap_policy, S3HttpClient};
 use crate::crypto_v3::{
     derive_object_path_bind_tag_hex, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, HEADER_S3N_BIND,
 };
-use crate::errors::S3nomiError;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::errors::S3nomiErrorCode;
+use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{
     is_reserved_vault_sentinel_key, normalize_bucket_name, normalize_etag, normalize_object_key,
     object_path, reject_reserved_vault_sentinel_key, sha256_hex, uri_encode,
@@ -250,8 +249,128 @@ impl S3HttpClient {
         }
     }
 
+    fn effective_datamap_pubkey_for_bucket(&self, bucket: &str) -> Option<&str> {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            match cached_bucket_datamap_policy(&self.endpoint, &self.access_key, clean_bucket) {
+                Some(BucketDataMapPolicyMode::Unconfigured) => return None,
+                Some(BucketDataMapPolicyMode::GatewayInterop) if !self.datamap_pubkey_explicit => {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        self.datamap_pubkey.as_deref().filter(|s| !s.is_empty())
+    }
+
+    fn should_fallback_unconfigured_after_data_plane_409(
+        &self,
+        bucket: &str,
+        err: &S3nomiError,
+    ) -> bool {
+        if err.code != S3nomiErrorCode::AlreadyExists {
+            return false;
+        }
+        let clean_bucket = normalize_bucket_name(bucket);
+        if self
+            .effective_datamap_pubkey_for_bucket(clean_bucket)
+            .is_none()
+        {
+            return false;
+        }
+        if clean_bucket.is_empty()
+            || cached_bucket_datamap_policy(&self.endpoint, &self.access_key, clean_bucket)
+                .is_some()
+        {
+            return false;
+        }
+        if !matches!(
+            super::control_plane::parse_structured_http_error_prefix(&err.message),
+            Some((409, Some("BucketDataMapPolicyConflict") | None))
+        ) || !err.message.contains("BucketDataMapPolicyConflict")
+            || !err.message.contains("non-empty bucket")
+        {
+            return false;
+        }
+        match self.get_bucket_datamap_policy(clean_bucket) {
+            Ok(pol) if pol.mode == BucketDataMapPolicyMode::Unconfigured => {
+                record_bucket_datamap_policy(
+                    &self.endpoint,
+                    &self.access_key,
+                    clean_bucket,
+                    BucketDataMapPolicyMode::Unconfigured,
+                );
+                true
+            }
+            Err(pe)
+                if pe.code == S3nomiErrorCode::InvalidBucketName
+                    && !crate::s3_utils::is_strict_dns_datamap_bucket_name(clean_bucket) =>
+            {
+                record_bucket_datamap_policy(
+                    &self.endpoint,
+                    &self.access_key,
+                    clean_bucket,
+                    BucketDataMapPolicyMode::Unconfigured,
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn put_object_conditional_with_metadata(
+        &self,
+        bucket: &str,
+        key: &str,
+        payload_bytes: bytes::Bytes,
+        is_sync: bool,
+        standalone: bool,
+        s3n_bind_hex: Option<&str>,
+        precondition: ConditionalPutPrecondition<'_>,
+        content_type_override: Option<&str>,
+        extra_user_metadata: &[(&str, &str)],
+        preserve_external_encryption_meta: bool,
+    ) -> Result<ConditionalPutOutcome, S3nomiError> {
+        let retry_payload = payload_bytes.clone();
+        let res = self.put_object_conditional_with_metadata_once(
+            bucket,
+            key,
+            payload_bytes,
+            is_sync,
+            standalone,
+            s3n_bind_hex,
+            precondition.clone(),
+            content_type_override,
+            extra_user_metadata,
+            preserve_external_encryption_meta,
+        );
+        match res {
+            Err(ref err)
+                if !preserve_external_encryption_meta
+                    && self.should_fallback_unconfigured_after_data_plane_409(bucket, err) =>
+            {
+                self.clone()
+                    .with_datamap_pubkey(None)
+                    .put_object_conditional_with_metadata_once(
+                        bucket,
+                        key,
+                        retry_payload,
+                        is_sync,
+                        standalone,
+                        s3n_bind_hex,
+                        precondition,
+                        content_type_override,
+                        extra_user_metadata,
+                        preserve_external_encryption_meta,
+                    )
+            }
+            other => other,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_object_conditional_with_metadata_once(
         &self,
         bucket: &str,
         key: &str,
@@ -312,6 +431,14 @@ impl S3HttpClient {
         if !is_folder_marker && !is_sentinel {
             if let Some(bind_tag) = s3n_bind_hex.map(str::trim).filter(|s| !s.is_empty()) {
                 extra_headers.push((HEADER_S3N_BIND, bind_tag.to_string()));
+            }
+        }
+        if !preserve_external_encryption_meta {
+            if let Some(ref err_msg) = self.datamap_pubkey_error {
+                return Err(S3nomiError::internal(err_msg.clone()));
+            }
+            if let Some(pk) = self.effective_datamap_pubkey_for_bucket(bucket) {
+                extra_headers.push((DATAMAP_PUBKEY_HEADER, pk.to_string()));
             }
         }
         match precondition {
@@ -443,6 +570,33 @@ impl S3HttpClient {
         standalone: bool,
         s3n_bind_hex: Option<&str>,
     ) -> Result<String, S3nomiError> {
+        match self.create_multipart_upload_with_options_and_bind_once(
+            bucket,
+            key,
+            standalone,
+            s3n_bind_hex,
+        ) {
+            Err(ref err) if self.should_fallback_unconfigured_after_data_plane_409(bucket, err) => {
+                self.clone()
+                    .with_datamap_pubkey(None)
+                    .create_multipart_upload_with_options_and_bind_once(
+                        bucket,
+                        key,
+                        standalone,
+                        s3n_bind_hex,
+                    )
+            }
+            other => other,
+        }
+    }
+
+    fn create_multipart_upload_with_options_and_bind_once(
+        &self,
+        bucket: &str,
+        key: &str,
+        standalone: bool,
+        s3n_bind_hex: Option<&str>,
+    ) -> Result<String, S3nomiError> {
         validate_non_empty_bucket(bucket)?;
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
@@ -465,6 +619,12 @@ impl S3HttpClient {
             .flatten();
         if let Some(bind_tag) = clean_bind {
             extra_headers.push((HEADER_S3N_BIND, bind_tag));
+        }
+        if let Some(ref err_msg) = self.datamap_pubkey_error {
+            return Err(S3nomiError::internal(err_msg.clone()));
+        }
+        if let Some(pk) = self.effective_datamap_pubkey_for_bucket(bucket) {
+            extra_headers.push((DATAMAP_PUBKEY_HEADER, pk));
         }
         let client = self.http_client()?;
 
@@ -1444,12 +1604,60 @@ impl S3HttpClient {
         )
     }
 
+    fn read_sealed_source_header(
+        &self,
+        src_head: &HeadObjectResult,
+        fallback_file_len: u64,
+        key_guard: &[u8; 32],
+    ) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dm_json =
+                crate::crypto_v3::open_tenant_sealed_datamap_v1(key_guard, &src_head.data_map)?;
+            let dm_uri = Zeroizing::new(format!("autonomi://{}", dm_json.as_str()));
+            let file_len = if src_head.file_length > 0 {
+                src_head.file_length
+            } else {
+                fallback_file_len
+            };
+            let want = file_len.min(ENVELOPE_HEADER_LEN as u64);
+            if want == 0 {
+                return Ok(Zeroizing::new(Vec::new()));
+            }
+            let fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(self.clone());
+            let policy = crate::oob_read::OobRangeRetryPolicy::default();
+            let cancel_flag = self.cancel_flag.clone();
+            let batch_offset = src_head.batch_offset;
+            crate::oob_read::block_on_oob(async move {
+                crate::oob_read::fetch_oob_wire_range_async(
+                    &dm_uri,
+                    batch_offset,
+                    file_len,
+                    0..want,
+                    &fetcher,
+                    &policy,
+                    Some(cancel_flag.as_ref()),
+                )
+                .await
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (src_head, fallback_file_len, key_guard);
+            Err(S3nomiError::internal(
+                "Copying tenant-sealed objects via blind chunk unsealing is not supported on wasm32",
+            ))
+        }
+    }
+
     /// Performs zero-copy server-side S3 `CopyObject` (`PUT /{dst_bucket}/{dst_key}` with
     /// `x-amz-copy-source` and `x-amz-metadata-directive: REPLACE`) (`38.1`).
     ///
     /// Fetches source `HeadObject` metadata + `32 B` `EnvelopeHeaderV3` (`Range: bytes=0-31` when
-    /// `S3N\x03`), verifies any existing source `x-amz-meta-s3n-bind` tag, recomputes
-    /// `x-amz-meta-s3n-bind` for `(dst_bucket, dst_key)`, and explicitly re-supplies
+    /// `S3N\x03`, or unseals `s3dm1:` in RAM and reads the header via blind `/_s3nomi/chunks`
+    /// with `0` `GetObject` calls when the source is tenant-sealed), verifies any existing source
+    /// `x-amz-meta-s3n-bind` tag, recomputes `x-amz-meta-s3n-bind` for `(dst_bucket, dst_key)`,
+    /// attaches `x-s3nomi-datamap-pubkey` when configured, and explicitly re-supplies
     /// `x-amz-meta-standalone` plus all preserved user `x-amz-meta-*` headers so `REPLACE` never
     /// strips standalone eligibility or user metadata.
     pub fn copy_object(
@@ -1462,6 +1670,10 @@ impl S3HttpClient {
     ) -> Result<PutObjectResult, S3nomiError> {
         let key_guard = Zeroizing::new(derived_key);
         derived_key.zeroize();
+
+        if let Some(ref err_msg) = self.datamap_pubkey_error {
+            return Err(S3nomiError::internal(err_msg.clone()));
+        }
 
         validate_non_empty_bucket(src_bucket)?;
         validate_non_empty_bucket(dst_bucket)?;
@@ -1485,61 +1697,98 @@ impl S3HttpClient {
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
 
+        let src_is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&src_head.data_map);
         if !src_clean_key.ends_with('/') && !dst_clean_key.ends_with('/') {
-            let expected_etag = (!src_head.etag.is_empty()).then_some(src_head.etag.as_str());
-            match self.get_object_range_with_bind(
-                clean_src_bucket,
-                src_clean_key,
-                0,
-                (ENVELOPE_HEADER_LEN - 1) as u64,
-                expected_etag,
-            ) {
-                Ok((hdr_slice, range_bind)) => {
-                    if hdr_slice.total_object_size > src_size {
-                        src_size = hdr_slice.total_object_size;
-                    }
-                    let range_has_s3n_bind = range_bind
-                        .as_deref()
-                        .map(str::trim)
-                        .is_some_and(|s| !s.is_empty());
-                    if hdr_slice.bytes.len() == ENVELOPE_HEADER_LEN
-                        && hdr_slice.bytes.starts_with(&ENVELOPE_MAGIC_V3)
-                    {
-                        let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
-                        hdr32.copy_from_slice(&hdr_slice.bytes[..ENVELOPE_HEADER_LEN]);
-                        crate::transfer_engine::vault_epoch::verify_copy_source_s3n_bind_header(
-                            &self.endpoint,
-                            clean_src_bucket,
-                            src_clean_key,
-                            &hdr32,
-                            src_head.s3n_bind.as_deref(),
-                            range_bind.as_deref(),
-                            &key_guard,
-                        )?;
-                        dst_bind = Some(derive_object_path_bind_tag_hex(
-                            &key_guard,
-                            clean_dst_bucket,
-                            dst_clean_key,
-                            &hdr32,
-                        ));
-                    } else if head_has_s3n_bind || range_has_s3n_bind {
-                        return Err(S3nomiError::server_object_swap_detected(format!(
-                            "Source object '{src_clean_key}' in bucket '{clean_src_bucket}' carries x-amz-meta-s3n-bind without a valid S3N\\x03 envelope header"
-                        )));
-                    }
-                }
-                Err(err) => {
-                    let is_empty_range = err.message.contains("416")
-                        || err.message.contains("InvalidRange")
-                        || err.message.contains("Range start 0 exceeds object size 0");
-                    if is_empty_range && !head_has_s3n_bind {
-                        // Genuinely 0-byte non-v3 external object without x-amz-meta-s3n-bind.
-                    } else if is_empty_range && head_has_s3n_bind {
+            if src_is_sealed {
+                src_size = src_size.max(src_head.file_length);
+                let hdr_bytes = self.read_sealed_source_header(&src_head, src_size, &key_guard)?;
+                if hdr_bytes.is_empty() {
+                    if head_has_s3n_bind {
                         return Err(S3nomiError::server_object_swap_detected(format!(
                             "Source object '{src_clean_key}' in bucket '{clean_src_bucket}' carries x-amz-meta-s3n-bind on an empty payload"
                         )));
-                    } else {
-                        return Err(err);
+                    }
+                } else if hdr_bytes.len() == ENVELOPE_HEADER_LEN
+                    && hdr_bytes.starts_with(&ENVELOPE_MAGIC_V3)
+                {
+                    let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+                    hdr32.copy_from_slice(&hdr_bytes[..ENVELOPE_HEADER_LEN]);
+                    crate::transfer_engine::vault_epoch::verify_copy_source_s3n_bind_header(
+                        &self.endpoint,
+                        clean_src_bucket,
+                        src_clean_key,
+                        &hdr32,
+                        src_head.s3n_bind.as_deref(),
+                        None,
+                        &key_guard,
+                    )?;
+                    dst_bind = Some(derive_object_path_bind_tag_hex(
+                        &key_guard,
+                        clean_dst_bucket,
+                        dst_clean_key,
+                        &hdr32,
+                    ));
+                } else if head_has_s3n_bind {
+                    return Err(S3nomiError::server_object_swap_detected(format!(
+                        "Source object '{src_clean_key}' in bucket '{clean_src_bucket}' carries x-amz-meta-s3n-bind without a valid S3N\\x03 envelope header"
+                    )));
+                }
+            } else {
+                let expected_etag = (!src_head.etag.is_empty()).then_some(src_head.etag.as_str());
+                match self.get_object_range_with_bind(
+                    clean_src_bucket,
+                    src_clean_key,
+                    0,
+                    (ENVELOPE_HEADER_LEN - 1) as u64,
+                    expected_etag,
+                ) {
+                    Ok((hdr_slice, range_bind)) => {
+                        if hdr_slice.total_object_size > src_size {
+                            src_size = hdr_slice.total_object_size;
+                        }
+                        let range_has_s3n_bind = range_bind
+                            .as_deref()
+                            .map(str::trim)
+                            .is_some_and(|s| !s.is_empty());
+                        if hdr_slice.bytes.len() == ENVELOPE_HEADER_LEN
+                            && hdr_slice.bytes.starts_with(&ENVELOPE_MAGIC_V3)
+                        {
+                            let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+                            hdr32.copy_from_slice(&hdr_slice.bytes[..ENVELOPE_HEADER_LEN]);
+                            crate::transfer_engine::vault_epoch::verify_copy_source_s3n_bind_header(
+                                &self.endpoint,
+                                clean_src_bucket,
+                                src_clean_key,
+                                &hdr32,
+                                src_head.s3n_bind.as_deref(),
+                                range_bind.as_deref(),
+                                &key_guard,
+                            )?;
+                            dst_bind = Some(derive_object_path_bind_tag_hex(
+                                &key_guard,
+                                clean_dst_bucket,
+                                dst_clean_key,
+                                &hdr32,
+                            ));
+                        } else if head_has_s3n_bind || range_has_s3n_bind {
+                            return Err(S3nomiError::server_object_swap_detected(format!(
+                                "Source object '{src_clean_key}' in bucket '{clean_src_bucket}' carries x-amz-meta-s3n-bind without a valid S3N\\x03 envelope header"
+                            )));
+                        }
+                    }
+                    Err(err) => {
+                        let is_empty_range = err.message.contains("416")
+                            || err.message.contains("InvalidRange")
+                            || err.message.contains("Range start 0 exceeds object size 0");
+                        if is_empty_range && !head_has_s3n_bind {
+                            // Genuinely 0-byte non-v3 external object without x-amz-meta-s3n-bind.
+                        } else if is_empty_range && head_has_s3n_bind {
+                            return Err(S3nomiError::server_object_swap_detected(format!(
+                                "Source object '{src_clean_key}' in bucket '{clean_src_bucket}' carries x-amz-meta-s3n-bind on an empty payload"
+                            )));
+                        } else {
+                            return Err(err);
+                        }
                     }
                 }
             }
@@ -1564,6 +1813,65 @@ impl S3HttpClient {
         if let Some(ref bind_tag) = dst_bind {
             extra_headers.push((HEADER_S3N_BIND, bind_tag.clone()));
         }
+        let copy_pubkey = if src_is_sealed {
+            self.datamap_pubkey.as_deref().filter(|s| !s.is_empty())
+        } else {
+            self.effective_datamap_pubkey_for_bucket(clean_dst_bucket)
+        };
+        if let Some(pk) = copy_pubkey {
+            extra_headers.push((DATAMAP_PUBKEY_HEADER, pk.to_string()));
+        }
+        let res = self.execute_copy_object_put(
+            &dst_path,
+            &url,
+            &extra_headers,
+            dst_bucket,
+            dst_clean_key,
+            effective_standalone,
+            src_size,
+            &dst_bind,
+        );
+        match res {
+            Err(ref err)
+                if !src_is_sealed
+                    && self.should_fallback_unconfigured_after_data_plane_409(
+                        clean_dst_bucket,
+                        err,
+                    ) =>
+            {
+                let fallback_headers: Vec<(&str, String)> = extra_headers
+                    .into_iter()
+                    .filter(|(k, _)| *k != DATAMAP_PUBKEY_HEADER)
+                    .collect();
+                self.clone()
+                    .with_datamap_pubkey(None)
+                    .execute_copy_object_put(
+                        &dst_path,
+                        &url,
+                        &fallback_headers,
+                        dst_bucket,
+                        dst_clean_key,
+                        effective_standalone,
+                        src_size,
+                        &dst_bind,
+                    )
+            }
+            other => other,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_copy_object_put(
+        &self,
+        dst_path: &str,
+        url: &str,
+        extra_headers: &[(&str, String)],
+        dst_bucket: &str,
+        dst_clean_key: &str,
+        effective_standalone: bool,
+        src_size: u64,
+        dst_bind: &Option<String>,
+    ) -> Result<PutObjectResult, S3nomiError> {
         let header_refs: Vec<(&str, &str)> = extra_headers
             .iter()
             .map(|(k, v)| (*k, v.as_str()))
@@ -1577,14 +1885,14 @@ impl S3HttpClient {
             |_| {
                 let headers = self.sign_request_with_payload_hash(
                     "PUT",
-                    &dst_path,
+                    dst_path,
                     "",
                     &header_refs,
                     &empty_hash,
                     None,
                 );
                 client
-                    .put(&url)
+                    .put(url)
                     .headers(headers)
                     .timeout(self.control_plane_timeout)
                     .send()

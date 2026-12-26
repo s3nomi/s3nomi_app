@@ -642,13 +642,21 @@ pub(crate) fn session_fetch_pending_datamaps_checked(
             );
         }
         if is_committed_datamap(&upd.data_map) && !upd.key.ends_with('/') {
-            let disp = super::vault_epoch::verify_committed_datamap_spot_check(
+            let mk_opt = {
+                session
+                    .read_inner()
+                    .vault_auth
+                    .cached_derived_key()
+                    .map(zeroize::Zeroizing::new)
+            };
+            let disp = super::vault_epoch::verify_committed_datamap_spot_check_with_key(
                 &endpoint,
                 &custom_seeds,
                 &upd.data_map,
                 upd.batch_offset,
                 upd.file_length,
                 Some(cancel_flag.as_ref()),
+                mk_opt.as_deref(),
             )?;
             super::vault_epoch::record_session_commit_verification_disposition(
                 session,

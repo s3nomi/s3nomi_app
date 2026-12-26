@@ -342,7 +342,8 @@ impl S3nomiSession {
     }
 
     /// Resolves whether a Web Vault download should stream via `web/pkg-oob/` WebRTC Direct
-    /// (`CommittedOob`) or fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`) (`34.4`).
+    /// (`CommittedOob`), via object-blind `GET /_s3nomi/chunks/{xorname}` (`BlindGatewayChunks`),
+    /// or fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`) (`34.4`).
     pub fn resolve_web_object_read_plan(
         &self,
         key: String,
@@ -350,6 +351,24 @@ impl S3nomiSession {
         raw_ciphertext: bool,
     ) -> Result<WebObjectReadPlan, S3nomiError> {
         resolve_web_object_read_plan_for_session(self, &key, bucket, raw_ciphertext)
+    }
+
+    /// Fetches a single content-addressed encrypted Autonomi chunk via SigV4-authenticated
+    /// `GET /_s3nomi/chunks/{xorname_hex}`, verifying size (`1..=4 MiB`) and BLAKE3 XorName hash.
+    pub fn fetch_encrypted_autonomi_chunk(
+        &self,
+        xorname_hex: String,
+    ) -> Result<Vec<u8>, S3nomiError> {
+        let http_client = {
+            let inner = self.read_inner();
+            if inner.oob_state.is_recovery_only() {
+                return Err(S3nomiError::out_of_band_udp_blocked(
+                    "Blind gateway chunk fetches are unavailable in gateway-offline recovery mode",
+                ));
+            }
+            inner.vault_auth.clone_http_client()
+        };
+        http_client.fetch_encrypted_autonomi_chunk(&xorname_hex)
     }
 
     /// Opens an opaque [`WebOobStreamProcessor`] keeping `master_key` in `Zeroizing` Rust memory

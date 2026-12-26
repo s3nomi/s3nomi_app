@@ -558,9 +558,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get randomPayloadPlaceholder => '[4096 字节伪随机 CSPRNG 二进制流]';
 
   @override
-  String generatedRandomPayloadAnnouncement(String entropy) {
-    return '已生成 4096 字节伪随机 CSPRNG 二进制流。香农熵为 $entropy 比特每字节，载荷符合 s3nomi 策略。';
-  }
+  String get generatedRandomPayloadAnnouncement =>
+      '已生成 4096 字节伪随机 CSPRNG 二进制流并封装为 S3N v3 信封，可随时上传。';
 
   @override
   String failedGenerateRandomBytesError(String error) {
@@ -593,9 +592,8 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String payloadEncryptedAnnouncement(String entropy) {
-    return '载荷已使用全新 CSPRNG 随机数通过 ChaCha20-Poly1305 加密。香农熵已更新为 $entropy 比特每字节，满足零知识要求。';
-  }
+  String get payloadEncryptedAnnouncement =>
+      '载荷已使用全新 CSPRNG 随机数通过 ChaCha20-Poly1305 S3N v3 信封加密，可随时上传。';
 
   @override
   String encryptionErrorSnackbar(String error) {
@@ -611,9 +609,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String chunkSlicingError(String error) {
     return '分片切分出错：$error';
   }
-
-  @override
-  String get cannotUploadLowEntropySnackbar => '无法上传：s3nomi 策略要求香农熵 >= 7.9！';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -692,36 +687,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get entropyCompliantSemanticSuffix => '载荷符合 s3nomi 零知识安全策略';
-
-  @override
-  String get entropyWarningSemanticSuffix =>
-      '警告：香农熵低于 7.9，s3nomi 将以 HTTP 403 AccessDenied 拒绝该载荷';
-
-  @override
-  String entropyInspectionSemantic(String entropy, String statusSuffix) {
-    return '香农熵检测：每字节 $entropy / 8.0 比特。$statusSuffix';
-  }
-
-  @override
-  String get shannonEntropyInspectionLabel => '香农熵实时检测：';
-
-  @override
-  String entropyBitsPerByteValue(String entropy) {
-    return '$entropy / 8.0000 比特/字节';
-  }
-
-  @override
-  String get entropyProgressMeterSemantic => '香农熵进度指示器';
-
-  @override
-  String get entropyBelowThresholdWarning =>
-      '香农熵低于 7.9！s3nomi 将以 HTTP 403 AccessDenied 拒绝此载荷。';
-
-  @override
-  String get entropyCompliantSuccess => '符合规范！香农熵 >= 7.9 比特/字节，已满足零知识加密要求。';
-
-  @override
   String get encryptInRustSemantic => '在 Rust 中使用 ChaCha20-Poly1305 加密载荷';
 
   @override
@@ -757,9 +722,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get commitUploadSemantic => '提交上传至 s3nomi 网关';
-
-  @override
-  String get cannotUploadEntropyBelowThresholdSemantic => '无法上传：香农熵低于 7.9';
 
   @override
   String get commitUploadButton => '提交上传至 s3nomi';
@@ -1017,7 +979,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get payloadStudioOptionTitle => '加密载荷工作台';
 
   @override
-  String get payloadStudioOptionSubtitle => '实时香农熵检测仪、ChaCha20 加密与分片工具';
+  String get payloadStudioOptionSubtitle =>
+      'S3N v3 ChaCha20-Poly1305 加密、BLAKE3 哈希与分片工具';
 
   @override
   String downloadedObjectSnackbar(String key, String savedPath) {
@@ -1787,7 +1750,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String forceRawCiphertextDialogBody(String targetName) {
-    return '“$targetName”不包含 S3N\\x03 Vault v3 AEAD 加密信封（例如由外部 .age、.gpg、rclone、restic 或 SDK 预加密）。是否直接从 Autonomi 下载原始加密字节并在外部解密？';
+    return '“$targetName”不包含 S3N v3 Vault AEAD 加密信封（例如由外部 .age、.gpg、rclone、restic 或 SDK 预加密）。是否直接从 Autonomi 下载原始加密字节并在外部解密？';
   }
 
   @override
@@ -1884,7 +1847,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
-      '适用于使用外部工具（.age、.gpg、rclone、restic）预加密且无 S3N\\x03 口令的 S3 存储桶。';
+      '适用于使用外部工具（.age、.gpg、rclone、restic）预加密且无 S3N v3 口令的 S3 存储桶。';
 
   @override
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
@@ -2021,7 +1984,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String rawCiphertextShareDialogBody(String targetName) {
-    return '“$targetName”不含 S3N\\x03 Vault 加密信封（外部预加密）。创建原始密文分享链接将允许接收方直接从 Autonomi 下载原始密文字节并在外部解密。是否继续？';
+    return '“$targetName”不含 S3N v3 Vault 加密信封（外部预加密）。创建原始密文分享链接将允许接收方直接从 Autonomi 下载原始密文字节并在外部解密。是否继续？';
   }
 
   @override
@@ -2088,7 +2051,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get openShareSaveAsButton => '另存为…';
 
   @override
-  String get openShareVerifiedV3ModeBadge => '已解密 (S3N\\x03 子密钥)';
+  String get openShareVerifiedV3ModeBadge => '已解密 (S3N v3 子密钥)';
 
   @override
   String get openShareRawModeWarningBadge => '原始密文（外部预加密）';
@@ -2469,8 +2432,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get coldGuardianSharesInputLabel => '守护者分片 URI 或套件 JSON';
 
   @override
-  String get coldGuardianSharesInputHint =>
-      '粘贴 2 行或更多 S3NOMI://GUARDIAN/V1/...';
+  String get coldGuardianSharesInputHint => '粘贴 2 个或更多 A-Z2-7 QR 码（兼容旧版安全卡）';
 
   @override
   String get unlockWithGuardianSharesButton => '使用守护者分片解锁';
@@ -2631,6 +2593,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get guardianManualShareUriLabel => '或粘贴安全卡 URI';
 
   @override
+  String get guardianManualShareUriHint => 'ABCD2345...（兼容旧版 URI）';
+
+  @override
   String get guardianStageShareButton => '添加安全卡';
 
   @override
@@ -2757,6 +2722,16 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get guardianExportPrintableFridgeSvgButton => '保存可打印冰箱安全卡 (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleTitle => '墙面装饰 / 纯矩阵 (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleSubtitle =>
+      '导出无品牌标识的黑白纯 QR 矩阵打印页，不含任何标题、文字标签或应用标识（仍可在应用内正常扫描）。';
+
+  @override
+  String get guardianExportPlainMatrixSvgButton => '保存纯矩阵 QR 打印页 (.svg)';
 
   @override
   String guardianExportHelperShareFileButton(int index) {
@@ -3075,4 +3050,63 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get activeManifestRecoverySessionSubtitle =>
       '离线清单恢复已激活。您可以密封本地配置文件以便下次更快解锁，或退出恢复。';
+
+  @override
+  String get scheduledMaintenanceBannerTitle => '计划维护';
+
+  @override
+  String scheduledMaintenanceWindowRange(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return '计划时间窗口（UTC/Zulu）：$startsAtZulu – $endsAtZulu';
+  }
+
+  @override
+  String get scheduledMaintenanceBackupReminder =>
+      '请将您的存储桶坐标清单（.s3nomi-manifest.v3 / .ndjson）安全备份到离线位置，以便在网关离线期间仍可通过 Autonomi P2P 恢复文件。';
+
+  @override
+  String get scheduledMaintenancePersistentNote => '在服务器确认全部恢复正常之前，此通知将持续显示。';
+
+  @override
+  String get scheduledMaintenanceBackupManifestButton => '备份清单';
+
+  @override
+  String scheduledMaintenanceBannerSemanticLabel(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return '计划维护提醒，UTC/Zulu 时间 $startsAtZulu 至 $endsAtZulu。请安全离线备份存储桶清单。在服务器确认恢复前持续显示。';
+  }
+
+  @override
+  String get datamapEncryptionSectionTitle => '存储桶 DataMap 加密';
+
+  @override
+  String get datamapEncryptionTenantSealedTitle => '客户端混合后量子密封（s3dm1:）';
+
+  @override
+  String get datamapEncryptionTenantSealedSubtitle =>
+      '对象 DataMap 在本地使用您的 X25519 + ML-KEM-768 租户密钥密封。网关在静态存储和代理读取期间均无法读取已提交的 DataMap。';
+
+  @override
+  String datamapEncryptionFingerprintLabel(String fingerprint) {
+    return 'DataMap 密钥指纹：$fingerprint';
+  }
+
+  @override
+  String get datamapEncryptionGatewayInteropTitle => '网关兼容模式（未密封）';
+
+  @override
+  String get datamapEncryptionGatewayInteropSubtitle =>
+      'DataMap 在网关上保持未密封状态，以便外部 S3 客户端（rclone、restic、kopia）通过 GetObject 读取已提交对象。文件载荷仍保持客户端加密。';
+
+  @override
+  String get datamapEncryptionUnconfiguredSubtitle =>
+      '存储桶 DataMap 策略尚未同步。已解锁的保险库上传将自动注册混合后量子客户端密封（s3dm1:）。';
+
+  @override
+  String get datamapEncryptionUnkeyedSubtitle =>
+      '请解锁您的保险库口令或恢复套件以启用混合后量子客户端密封 DataMap（s3dm1:）。';
 }

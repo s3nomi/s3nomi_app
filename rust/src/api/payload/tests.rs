@@ -2,7 +2,6 @@ use super::*;
 use crate::crypto_v3::*;
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::aead::Payload;
-use s3nomi_inspection::detect_unencrypted_format_slice;
 
 /// Cached genuine 64 MiB Argon2id-derived master key for non-KDF AEAD/inspection tests (`30.13`).
 /// Dedicated KDF parameter, salt-isolation, and passphrase tests still invoke real Argon2id directly.
@@ -14,47 +13,24 @@ static SAMPLE_PAYLOAD_TEST_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyL
 const WRONG_PAYLOAD_TEST_KEY: [u8; 32] = [0xA7u8; 32];
 
 #[test]
-fn test_plaintext_entropy_rejection() {
-    // Uniform plaintext has 0.0 entropy - s3nomi will reject this
-    let low_entropy = vec![b'A'; 2048];
-    let payload = S3nomiPayload::new(low_entropy);
-    assert_eq!(payload.compute_entropy(), 0.0);
-    assert!(!payload.is_entropy_valid());
-}
-
-#[test]
-fn test_random_bytes_high_entropy() {
+fn random_bytes_buffer_is_non_empty_with_requested_length() {
     let payload = S3nomiPayload::random_bytes(4096).expect("random bytes");
     assert_eq!(payload.len(), 4096);
     assert!(!payload.is_empty());
-    assert!(payload.compute_entropy() >= 7.9);
-    assert!(payload.is_entropy_valid());
 }
 
 #[test]
-fn test_encryption_roundtrip_and_entropy_transformation() {
-    let plaintext =
-        b"Plaintext repeated sentence that would fail entropy check if unencrypted!".repeat(50);
+fn chacha20_in_place_encryption_roundtrip_transforms_and_restores_bytes() {
+    let plaintext = b"Plaintext repeated sentence encrypted in place before upload!".repeat(50);
     let mut payload = S3nomiPayload::new(plaintext.clone());
-
-    // Initially low entropy
-    assert!(payload.compute_entropy() < 7.9);
-    assert!(!payload.is_entropy_valid());
 
     let key = [0x42u8; 32];
     let nonce = [0x19u8; 12];
 
-    // Encrypt in-place
     payload.encrypt_chacha20(key, nonce).expect("encrypt");
+    assert_eq!(payload.len(), plaintext.len() + ENVELOPE_TAG_LEN);
+    assert_ne!(&payload.get_data()[..plaintext.len()], plaintext.as_slice());
 
-    // Encrypted ciphertext must now pass s3nomi's Shannon entropy check
-    assert!(
-        payload.is_entropy_valid(),
-        "Entropy was {}",
-        payload.compute_entropy()
-    );
-
-    // Decrypt in-place
     payload.decrypt_chacha20(key, nonce).expect("decrypt");
     assert_eq!(payload.into_bytes(), plaintext);
 }
@@ -92,22 +68,10 @@ fn test_empty_payload_edge_cases() {
     let payload = S3nomiPayload::new(vec![]);
     assert_eq!(payload.len(), 0);
     assert!(payload.is_empty());
-    assert_eq!(payload.compute_entropy(), 0.0);
-    assert!(!payload.is_entropy_valid());
 
     let zero_random = S3nomiPayload::random_bytes(0).expect("zero len random");
     assert_eq!(zero_random.len(), 0);
     assert!(zero_random.is_empty());
-    assert_eq!(zero_random.compute_entropy(), 0.0);
-}
-
-#[test]
-fn test_small_payload_entropy_branch() {
-    // Less than 1024 bytes exercises the &self.data[..] branch
-    let small = vec![0x12u8; 100];
-    let payload = S3nomiPayload::new(small);
-    assert_eq!(payload.len(), 100);
-    assert_eq!(payload.compute_entropy(), 0.0);
 }
 
 #[test]
@@ -236,11 +200,6 @@ fn test_envelope_encryption_roundtrip() {
     payload
         .encrypt_envelope_with_key(master_key)
         .expect("envelope encryption");
-    assert!(
-        payload.is_entropy_valid(),
-        "Envelope-encrypted small payload must satisfy entropy requirement: {}",
-        payload.compute_entropy()
-    );
     let encrypted = payload.into_bytes();
     // v3 single-chunk layout: [32-byte header || ciphertext || 16-byte Poly1305 tag] = plaintext + 48 bytes
     assert_eq!(
@@ -297,7 +256,6 @@ fn test_envelope_encryption_roundtrip() {
         .encrypt_envelope_with_key(master_key)
         .expect("empty envelope encryption");
     assert_eq!(empty_payload.len(), 48);
-    assert!(empty_payload.is_entropy_valid());
     empty_payload
         .decrypt_envelope_with_key(master_key)
         .expect("empty envelope decryption");
@@ -309,7 +267,6 @@ fn test_envelope_encryption_roundtrip() {
         .encrypt_envelope_with_key(master_key)
         .expect("large envelope encryption");
     assert_eq!(large_payload.len(), 4096 + 48);
-    assert!(large_payload.is_entropy_valid());
     large_payload
         .decrypt_envelope_with_key(master_key)
         .expect("large envelope decryption");
@@ -500,21 +457,13 @@ fn test_from_file_bounded_multichunk_read_and_fallible_envelope_copy() {
 }
 
 #[test]
-fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
+fn small_plaintexts_roundtrip_with_exact_v3_envelope_overhead() {
     let master_key = *SAMPLE_PAYLOAD_TEST_KEY;
 
-    // 1. 1..=35 byte plaintexts encrypted via encrypt_envelope_with_key / encrypt_envelope
-    //    (49..=83 bytes with 32-byte v3 header + 16-byte tag) must compute
-    //    real Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF inflation)
-    //    and pass is_entropy_valid().
     for pt_len in 1..=35usize {
         let plaintext: Vec<u8> = (0..pt_len).map(|i| b'a' + (i % 26) as u8).collect();
         let mut payload = S3nomiPayload::new(plaintext.clone());
         assert!(!payload.is_encrypted());
-        assert!(
-            !payload.is_entropy_valid(),
-            "Unencrypted {pt_len}B plaintext must be rejected"
-        );
 
         payload
             .encrypt_envelope_with_key(master_key)
@@ -523,164 +472,11 @@ fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
         assert!(payload.is_envelope_encrypted());
         assert_eq!(payload.len(), pt_len + ENVELOPE_OVERHEAD_LEN);
         assert!((49..=83).contains(&payload.len()));
-        let entropy = payload.compute_entropy();
-        let threshold = S3nomiPayload::effective_entropy_threshold(payload.len());
-        assert!(
-            entropy >= threshold && entropy < 7.9,
-            "Encrypted {pt_len}B envelope (len {}) entropy {entropy} must be in [{threshold}, 7.9)",
-            payload.len()
-        );
-        assert!(
-            payload.is_entropy_valid(),
-            "Encrypted {pt_len}B envelope (len {}) must pass is_entropy_valid()",
-            payload.len()
-        );
-    }
 
-    // 2. 70..=500 byte (and up to 4095 byte) unencrypted ASCII plaintexts with 19+ distinct
-    //    characters (slice entropy >= 4.2) must NOT be inflated by BLAKE3 XOF and must be rejected.
-    let sample_sentence =
-        b"The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA.\n";
-    for target_len in [70usize, 85, 128, 255, 256, 384, 500, 1024, 2048, 4000] {
-        let ascii_plaintext: Vec<u8> = sample_sentence
-            .iter()
-            .copied()
-            .cycle()
-            .take(target_len)
-            .collect();
-        let payload = S3nomiPayload::new(ascii_plaintext);
-        let entropy = payload.compute_entropy();
-        assert!(
-            (4.2..6.0).contains(&entropy),
-            "Unencrypted {target_len}B ASCII text must report real entropy (got {entropy})"
-        );
-        assert!(
-            !payload.is_entropy_valid(),
-            "Unencrypted {target_len}B ASCII text must fail is_entropy_valid()"
-        );
-    }
-
-    // 3. Printable-ASCII-only buffer < 256 bytes using all 95 printable ASCII characters
-    //    (raw entropy log2(95) ~= 6.57 > log2(95)*0.82 ~= 5.39) must still be rejected as plaintext.
-    let all_printable_ascii: Vec<u8> = (0x20u8..=0x7Eu8).collect();
-    let ascii_95 = S3nomiPayload::new(all_printable_ascii);
-    assert!(ascii_95.compute_entropy() > 6.5);
-    assert!(!ascii_95.is_entropy_valid());
-}
-
-#[test]
-fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
-    // 1. Verify effective_entropy_threshold across all s3nomi size tiers
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(0), 7.9);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(9), 7.9);
-    assert!((S3nomiPayload::effective_entropy_threshold(64) - 6.0 * 0.82).abs() < 1e-9);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(256), 6.6);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(511), 6.6);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(512), 7.1);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(1023), 7.1);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(1024), 7.5);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(2047), 7.5);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(2048), 7.75);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(4095), 7.75);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(4096), 7.85);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(8191), 7.85);
-    assert_eq!(S3nomiPayload::effective_entropy_threshold(8192), 7.9);
-
-    // 2. Verify 512-byte skip boundary at 768 bytes and server-aligned 1c smuggling guard
-    //    (`s3nomi::gateway::inspection::check_payload_security_status` lines 3268-3280):
-    //    - `compute_entropy()` skips the first 512 bytes once len >= 768 (returning 8.0),
-    //    - `is_entropy_valid()` rejects < 2048-byte buffers whose 512-byte non-container prefix
-    //      has entropy < 5.0 (`vec![0u8; 512]` at 768B), while accepting >= 768B buffers whose
-    //      512-byte binary header has entropy >= 5.0 and >= 2048B buffers with binary headers.
-    let mut zero_hdr_768 = vec![0u8; 512];
-    zero_hdr_768.extend(0u8..=255u8);
-    assert_eq!(zero_hdr_768.len(), 768);
-    let zero_hdr_payload = S3nomiPayload::new(zero_hdr_768);
-    assert!((zero_hdr_payload.compute_entropy() - 8.0).abs() < 1e-9);
-    assert!(!zero_hdr_payload.is_entropy_valid());
-
-    let mut binary_hdr_768: Vec<u8> = (0..512usize).map(|i| 0x80u8 | ((i & 0x1F) as u8)).collect();
-    binary_hdr_768.extend(0u8..=255u8);
-    assert_eq!(binary_hdr_768.len(), 768);
-    let boundary_payload = S3nomiPayload::new(binary_hdr_768);
-    assert!((boundary_payload.compute_entropy() - 8.0).abs() < 1e-9);
-    // The 32-value repeating 512-byte prefix is caught by TailEntropyScanner even though the
-    // skipped-prefix slice entropy is 8.0 (matches server-side EOF inspection).
-    assert!(!boundary_payload.is_entropy_valid());
-
-    let mut uniform_hdr_768: Vec<u8> = (0..512usize)
-        .map(|i| ((i.wrapping_mul(197).wrapping_add(53)) & 0xFF) as u8)
-        .collect();
-    uniform_hdr_768.extend(0u8..=255u8);
-    assert_eq!(uniform_hdr_768.len(), 768);
-    let uniform_boundary_payload = S3nomiPayload::new(uniform_hdr_768);
-    assert!((uniform_boundary_payload.compute_entropy() - 8.0).abs() < 1e-9);
-    assert!(uniform_boundary_payload.is_entropy_valid());
-
-    let mut zero_hdr_2048 = vec![0u8; 512];
-    for _ in 0..6 {
-        zero_hdr_2048.extend(0u8..=255u8);
-    }
-    assert_eq!(zero_hdr_2048.len(), 2048);
-    let large_hdr_payload = S3nomiPayload::new(zero_hdr_2048);
-    assert!((large_hdr_payload.compute_entropy() - 8.0).abs() < 1e-9);
-    // Slice inspection accepts >= 2048B with a 512B header skipped, while TailEntropyScanner
-    // rejects the 512B all-zero non-container prefix (matching server-side EOF inspection).
-    assert!(large_hdr_payload.is_entropy_valid_for_entropy(8.0));
-    assert!(!large_hdr_payload.is_entropy_valid());
-
-    // At 767 bytes (< 768), the 512 zero bytes are NOT skipped, so entropy is low.
-    let mut below_boundary = vec![0u8; 512];
-    below_boundary.extend(0u8..255u8);
-    assert_eq!(below_boundary.len(), 767);
-    let below_payload = S3nomiPayload::new(below_boundary);
-    assert!(below_payload.compute_entropy() < 4.0);
-    assert!(!below_payload.is_entropy_valid());
-
-    // 3. Unencrypted magic headers followed by high-entropy bytes must be rejected until encrypted
-    let high_entropy_tail: Vec<u8> = (0..1024usize).map(|i| (i & 0xFF) as u8).collect();
-    let magic_key = *SAMPLE_PAYLOAD_TEST_KEY;
-    let magic_prefixes: &[&[u8]] = &[
-        b"%PDF-1.7\n",
-        b"\xEF\xBB\xBF\n%PDF-1.7\n",
-        &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00],
-        &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'],
-        b"GIF87a\x01\x00\x01\x00",
-        b"GIF89a\x01\x00\x01\x00",
-        b"RIFF\x24\x00\x00\x00WAVEfmt ",
-        b"ID3\x04\x00\x00\x00\x00\x00\x00",
-        // Valid RFC 1952 gzip wrapping DEFLATE("hello world\n") + CRC32 + ISIZE
-        &[
-            0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xCB, 0x48, 0xCD, 0xC9,
-            0xC9, 0x57, 0x28, 0xCF, 0x2F, 0xCA, 0x49, 0xE1, 0x02, 0x00, 0x2D, 0x3B, 0x08, 0xAF,
-            0x0C, 0x00, 0x00, 0x00,
-        ],
-        b"BZh91AY&SY",
-        // Valid RFC 8878 Zstd frame header wrapping the 1024-byte `high_entropy_tail` raw last block
-        // (`fhd=0x60` single_segment + 2-byte FCS where FCS = 256 + 768 = 1024; `bh = (1024 << 3) | 1`).
-        &[0x28, 0xB5, 0x2F, 0xFD, 0x60, 0x00, 0x03, 0x01, 0x20, 0x00],
-        &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x00],
-        &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04, 0x00, 0x00],
-        &[0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00],
-        b"\x00\x00\x00\x18ftypmp42",
-    ];
-
-    for prefix in magic_prefixes {
-        let mut buf = prefix.to_vec();
-        buf.extend_from_slice(&high_entropy_tail);
-        let mut magic_payload = S3nomiPayload::new(buf);
-        assert!(
-            !magic_payload.is_entropy_valid(),
-            "Unencrypted magic header {:?} must be rejected by is_entropy_valid()",
-            &prefix[..prefix.len().min(8)]
-        );
-        magic_payload
-            .encrypt_envelope_with_key(magic_key)
-            .expect("encrypt magic payload");
-        assert!(
-            magic_payload.is_entropy_valid(),
-            "Encrypted magic payload must be accepted by is_entropy_valid()"
-        );
+        payload
+            .decrypt_envelope_with_key(master_key)
+            .expect("decrypt_envelope_with_key");
+        assert_eq!(payload.into_bytes(), plaintext);
     }
 }
 
@@ -834,7 +630,7 @@ fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
 }
 
 #[test]
-fn test_derive_payload_key_and_entropy_reuse() {
+fn payload_subkey_derivation_is_domain_separated_across_master_and_salt() {
     let master1 =
         S3nomiPayload::derive_key_from_passphrase("MasterPass-Alpha!2026", "tenant-prf").unwrap();
     let master2 =
@@ -855,23 +651,6 @@ fn test_derive_payload_key_and_entropy_reuse() {
         derive_key_with_salt("MasterPass-Alpha!2026", "tenant-prf", salt1).unwrap(),
         sub1
     );
-
-    // Verify is_entropy_valid_for_entropy matches is_entropy_valid without recomputing entropy
-    let rand_payload = S3nomiPayload::random_bytes(4096).unwrap();
-    let ent = rand_payload.compute_entropy();
-    assert_eq!(
-        rand_payload.is_entropy_valid_for_entropy(ent),
-        rand_payload.is_entropy_valid()
-    );
-    assert!(rand_payload.is_entropy_valid_for_entropy(ent));
-
-    let ascii_payload = S3nomiPayload::new(b"plaintext ascii content".to_vec());
-    let ascii_ent = ascii_payload.compute_entropy();
-    assert!(!ascii_payload.is_entropy_valid_for_entropy(ascii_ent));
-    assert_eq!(
-        ascii_payload.is_entropy_valid_for_entropy(ascii_ent),
-        ascii_payload.is_entropy_valid()
-    );
 }
 
 #[test]
@@ -880,284 +659,6 @@ fn test_from_file_rejects_wasm_write_rpc_uris() {
     assert!(
         res.is_err(),
         "from_file must reject wasm-write:// test RPC URIs"
-    );
-}
-
-#[test]
-fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
-    let high_entropy_block: Vec<u8> = (0..4096usize)
-        .map(|i| ((i.wrapping_mul(197).wrapping_add(53)) & 0xFF) as u8)
-        .collect();
-
-    // 1. Full-stream TailEntropyScanner (43.1):
-    //    High entropy in first 256 KiB + low-entropy tail AND low entropy in first 256 KiB are both rejected.
-    let mut high_head_low_tail = Vec::with_capacity(MAX_INSPECTION_BYTES + 65_536);
-    while high_head_low_tail.len() < MAX_INSPECTION_BYTES {
-        let mut blk = high_entropy_block.clone();
-        let seed = (high_head_low_tail.len() / 4096) as u8;
-        for b in &mut blk {
-            *b ^= seed;
-        }
-        high_head_low_tail.extend_from_slice(&blk);
-    }
-    high_head_low_tail.extend(std::iter::repeat_n(0u8, 65_536));
-    let p_high_head = S3nomiPayload::new(high_head_low_tail);
-    assert!(!p_high_head.is_entropy_valid());
-
-    let mut low_head_high_tail = vec![0u8; MAX_INSPECTION_BYTES];
-    low_head_high_tail.extend_from_slice(&high_entropy_block);
-    let p_low_head = S3nomiPayload::new(low_head_high_tail);
-    assert!(!p_low_head.is_entropy_valid());
-
-    // 2. Encrypted vs unencrypted containers (ZIP, 7z, age)
-    // Complete encrypted ZIP (general purpose bit 0 = 0x0001, method = 99 WinZip AES + 0x9901 extra + CD + EOCD)
-    let aes_extra: [u8; 11] = [
-        0x01, 0x99, // header id 0x9901 (WinZip AES)
-        0x07, 0x00, // data size = 7
-        0x02, 0x00, // vendor version = AE-2
-        b'A', b'E', // vendor id = "AE"
-        0x03, // strength = 256-bit AES
-        0x00, 0x00, // actual compression method = store
-    ];
-    let file_name = b"a.bin";
-    let comp_len = (high_entropy_block.len() as u32).to_le_bytes();
-    let mut enc_zip = vec![
-        0x50, 0x4B, 0x03, 0x04, // Local file header signature
-        0x33, 0x00, // Version needed
-        0x01, 0x00, // Flags: bit 0 (encrypted)
-        0x63, 0x00, // Compression method: 99 (WinZip AES)
-        0x00, 0x00, 0x00, 0x00, // Mod time/date
-        0x00, 0x00, 0x00, 0x00, // CRC32
-    ];
-    enc_zip.extend_from_slice(&comp_len);
-    enc_zip.extend_from_slice(&comp_len);
-    enc_zip.extend_from_slice(&(file_name.len() as u16).to_le_bytes());
-    enc_zip.extend_from_slice(&(aes_extra.len() as u16).to_le_bytes());
-    enc_zip.extend_from_slice(file_name);
-    enc_zip.extend_from_slice(&aes_extra);
-    enc_zip.extend_from_slice(&high_entropy_block);
-    let cd_offset = enc_zip.len() as u32;
-    enc_zip.extend_from_slice(&[
-        0x50, 0x4B, 0x01, 0x02, // Central directory file header signature
-        0x33, 0x00, // Version made by
-        0x33, 0x00, // Version needed
-        0x01, 0x00, // Flags: bit 0 (encrypted)
-        0x63, 0x00, // Compression method: 99 (WinZip AES)
-        0x00, 0x00, 0x00, 0x00, // Mod time/date
-        0x00, 0x00, 0x00, 0x00, // CRC32
-    ]);
-    enc_zip.extend_from_slice(&comp_len);
-    enc_zip.extend_from_slice(&comp_len);
-    enc_zip.extend_from_slice(&(file_name.len() as u16).to_le_bytes());
-    enc_zip.extend_from_slice(&(aes_extra.len() as u16).to_le_bytes());
-    enc_zip.extend_from_slice(&[
-        0x00, 0x00, // comment len
-        0x00, 0x00, // disk number start
-        0x00, 0x00, // internal file attrs
-        0x00, 0x00, 0x00, 0x00, // external file attrs
-        0x00, 0x00, 0x00, 0x00, // local header offset
-    ]);
-    enc_zip.extend_from_slice(file_name);
-    enc_zip.extend_from_slice(&aes_extra);
-    let cd_size = (enc_zip.len() as u32) - cd_offset;
-    enc_zip.extend_from_slice(&[
-        0x50, 0x4B, 0x05, 0x06, // EOCD signature
-        0x00, 0x00, // disk number
-        0x00, 0x00, // cd start disk
-        0x01, 0x00, // entries on this disk
-        0x01, 0x00, // total entries
-    ]);
-    enc_zip.extend_from_slice(&cd_size.to_le_bytes());
-    enc_zip.extend_from_slice(&cd_offset.to_le_bytes());
-    enc_zip.extend_from_slice(&[0x00, 0x00]); // comment len
-    let p_enc_zip = S3nomiPayload::new(enc_zip);
-    assert!(
-        p_enc_zip.is_entropy_valid(),
-        "Encrypted ZIP must pass inspection"
-    );
-
-    //Encrypted age container
-    let mut age_buf = b"age-encryption.org/v1\n-> X25519 abc\ndef\n--- mac123\n".to_vec();
-    age_buf.extend_from_slice(&high_entropy_block);
-    let p_age = S3nomiPayload::new(age_buf);
-    assert!(
-        p_age.is_entropy_valid(),
-        "age encrypted container must pass inspection"
-    );
-
-    // 3. Additional unencrypted magic headers (ELF, WASM, SQLite, Ogg, FLAC, WebM, JXL) must be rejected
-    let extra_magics: &[&[u8]] = &[
-        // Valid 64-byte ELF64 ET_EXEC x86-64 header (e_ident, e_type=2, e_machine=0x3E, e_version=1, e_ehsize=64)
-        &[
-            0x7F, b'E', b'L', b'F', 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x02, 0x00, 0x3E, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x38, 0x00,
-            0x01, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ],
-        b"\0asm\x01\x00\x00\x00\x00\x00",
-        b"SQLite format 3\0",
-        // Valid 28-byte OggS BOS page header (version=0, flags=0x02, page_seq=0, 1 segment)
-        &[
-            b'O', b'g', b'g', b'S', 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x01, 0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x1E,
-        ],
-        b"fLaC\x00\x00\x00\x22\x10\x00",
-        b"\x1A\x45\xDF\xA3\x93\x42\x82\x88matroska",
-        b"\x1A\x45\xDF\xA3\x93\x42\x82\x84webm",
-        b"\x00\x00\x00\x0cJXL\x20\x0d\x0a\x87\x0a",
-    ];
-    for magic in extra_magics {
-        let mut buf = magic.to_vec();
-        buf.extend_from_slice(&high_entropy_block);
-        let p = S3nomiPayload::new(buf);
-        assert!(
-            !p.is_entropy_valid(),
-            "Unencrypted magic {:?} must be rejected",
-            &magic[..magic.len().min(8)]
-        );
-    }
-}
-
-#[test]
-fn test_shared_s3nomi_inspection_container_bypass_and_detector_parity() {
-    let high_entropy_block: Vec<u8> = (0..4096usize)
-        .map(|i| ((i.wrapping_mul(197).wrapping_add(53)) & 0xFF) as u8)
-        .collect();
-
-    // 1. RAR4 0-byte encrypted file entry followed by unencrypted high-entropy file entry must be rejected,
-    //    while RAR4 with an encrypted file entry of high-entropy ciphertext is accepted.
-    let build_rar4_file_block = |encrypted: bool, pack_data: &[u8]| -> Vec<u8> {
-        let flags: u16 = 0x8000 | if encrypted { 0x0004 } else { 0x0000 };
-        let head_size: u16 = 32 + 5; // 7 base + 25 file header fields + 5-byte filename
-        let mut blk = Vec::new();
-        blk.extend_from_slice(&[0x00, 0x00]); // HEAD_CRC
-        blk.push(0x74); // HEAD_TYPE = FILE_HEAD
-        blk.extend_from_slice(&flags.to_le_bytes());
-        blk.extend_from_slice(&head_size.to_le_bytes());
-        blk.extend_from_slice(&(pack_data.len() as u32).to_le_bytes()); // PACK_SIZE
-        blk.extend_from_slice(&(pack_data.len() as u32).to_le_bytes()); // UNP_SIZE
-        blk.push(0); // HOST_OS
-        blk.extend_from_slice(&[0u8; 4]); // FILE_CRC
-        blk.extend_from_slice(&[0u8; 4]); // FTIME
-        blk.push(29); // UNP_VER
-        blk.push(0x30); // METHOD
-        blk.extend_from_slice(&5u16.to_le_bytes()); // NAME_SIZE = 5
-        blk.extend_from_slice(&[0u8; 4]); // ATTR
-        blk.extend_from_slice(b"a.bin");
-        blk.extend_from_slice(pack_data);
-        blk
-    };
-
-    let rar4_header_prefix: &[u8] = &[
-        0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, // RAR4 magic (7 bytes)
-        0xCF, 0x90, 0x73, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, // Archive header (13 bytes)
-    ];
-
-    let mut rar4_mixed_bypass = rar4_header_prefix.to_vec();
-    rar4_mixed_bypass.extend_from_slice(&build_rar4_file_block(true, &[])); // 0-byte encrypted decoy
-    rar4_mixed_bypass.extend_from_slice(&build_rar4_file_block(false, &high_entropy_block)); // unencrypted payload
-    let p_rar4_bypass = S3nomiPayload::new(rar4_mixed_bypass);
-    assert!(
-        !p_rar4_bypass.is_entropy_valid(),
-        "RAR4 starting with 0-byte encrypted decoy + unencrypted file entry must be rejected"
-    );
-
-    let mut rar4_valid_enc = rar4_header_prefix.to_vec();
-    rar4_valid_enc.extend_from_slice(&build_rar4_file_block(true, &[]));
-    rar4_valid_enc.extend_from_slice(&build_rar4_file_block(true, &high_entropy_block));
-    let p_rar4_enc = S3nomiPayload::new(rar4_valid_enc);
-    assert!(
-        p_rar4_enc.is_entropy_valid(),
-        "RAR4 with all file entries encrypted must pass inspection"
-    );
-
-    // 2. Unencrypted OLE2 Compound Document with spoofed "EncryptionInfo" in body content must be rejected.
-    let mut spoofed_ole2 = vec![0u8; 2048];
-    spoofed_ole2[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
-    spoofed_ole2[512..512 + 14].copy_from_slice(b"EncryptionInfo");
-    spoofed_ole2.extend_from_slice(&high_entropy_block);
-    let p_spoofed_ole2 = S3nomiPayload::new(spoofed_ole2);
-    assert!(
-        !p_spoofed_ole2.is_entropy_valid(),
-        "Unencrypted OLE2 document with spoofed EncryptionInfo substring must be rejected"
-    );
-
-    // 3. Unencrypted ODF ZIP archive with spoofed "EncryptedData" in body must be rejected.
-    let mut spoofed_odf = vec![
-        0x50, 0x4B, 0x03, 0x04, // Local file header signature
-        0x14, 0x00, // Version
-        0x00, 0x00, // Flags = 0 (unencrypted)
-        0x00, 0x00, // Method = 0 (stored)
-        0x00, 0x00, 0x00, 0x00, // Mod time/date
-        0x00, 0x00, 0x00, 0x00, // CRC32
-        0x27, 0x00, 0x00, 0x00, // Comp size = 39
-        0x27, 0x00, 0x00, 0x00, // Uncomp size = 39
-        0x08, 0x00, 0x00, 0x00, // Name len = 8 ("mimetype"), extra = 0
-    ];
-    spoofed_odf.extend_from_slice(b"mimetypeapplication/vnd.oasis.opendocument.text");
-    spoofed_odf.extend_from_slice(b"EncryptedData");
-    spoofed_odf.extend_from_slice(&high_entropy_block);
-    let p_spoofed_odf = S3nomiPayload::new(spoofed_odf);
-    assert!(
-        !p_spoofed_odf.is_entropy_valid(),
-        "Unencrypted ODF container with spoofed EncryptedData marker must be rejected"
-    );
-
-    // 4. Unencrypted DER PKCS#7 signedData containing spoofed CMS envelopedData OID in body must be rejected,
-    //    whereas a genuine DER CMS envelopedData container is accepted.
-    let mut spoofed_cms = vec![
-        0x30, 0x82, 0x10, 0x20, // SEQUENCE
-        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07,
-        0x02, // signedData OID (.2)
-        0xA0, 0x82, 0x10, 0x11, // [0] EXPLICIT
-    ];
-    // Spoof envelopedData OID (.3) inside body
-    spoofed_cms.extend_from_slice(&[
-        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x03,
-    ]);
-    spoofed_cms.extend_from_slice(&high_entropy_block);
-    let p_spoofed_cms = S3nomiPayload::new(spoofed_cms);
-    assert!(
-        !p_spoofed_cms.is_entropy_valid(),
-        "Unencrypted PKCS#7 signedData with spoofed envelopedData OID must be rejected"
-    );
-
-    // Genuine DER CMS envelopedData with encryptedContent [0] IMPLICIT OCTET STRING
-    let ct_len = high_entropy_block.len() as u16;
-    let mut valid_cms = vec![
-        0x30, 0x82, 0x10, 0x20, // ContentInfo SEQUENCE
-        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07,
-        0x03, // envelopedData OID (.3)
-        0xA0, 0x82, 0x10, 0x11, // [0] EXPLICIT
-        0x30, 0x82, 0x10, 0x0D, // EnvelopedData SEQUENCE
-        0x02, 0x01, 0x00, // version = 0
-        0x31, 0x02, 0x30, 0x00, // recipientInfos SET
-        0x30, 0x82, 0x10, 0x02, // encryptedContentInfo SEQUENCE
-        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01, // data OID
-        0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2A, // AlgId
-        0x80, 0x82, // [0] IMPLICIT encryptedContent (2-byte length)
-    ];
-    valid_cms.extend_from_slice(&ct_len.to_be_bytes());
-    valid_cms.extend_from_slice(&high_entropy_block);
-    let p_valid_cms = S3nomiPayload::new(valid_cms);
-    assert!(
-        p_valid_cms.is_entropy_valid(),
-        "Valid DER CMS envelopedData container must pass inspection"
-    );
-
-    // 5. Unencrypted DjVu document (> 16 bytes with high-entropy body) must be detected and rejected.
-    let mut djvu = b"AT&TFORM\x00\x00\x10\x04DJVU".to_vec();
-    djvu.extend_from_slice(&high_entropy_block);
-    assert_eq!(
-        detect_unencrypted_format_slice(&djvu, 8.0, 7.9),
-        Some("image/vnd.djvu")
-    );
-    let p_djvu = S3nomiPayload::new(djvu);
-    assert!(
-        !p_djvu.is_entropy_valid(),
-        "Unencrypted DjVu document with high-entropy body must be rejected"
     );
 }
 
@@ -1518,142 +1019,6 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     );
 }
 
-fn resolve_s3nomi_root_from_rust_manifest(
-    override_val: Option<&str>,
-    rust_manifest_dir: &std::path::Path,
-) -> std::path::PathBuf {
-    override_val
-        .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| rust_manifest_dir.join("../../s3nomi"))
-}
-
-#[test]
-fn test_resolve_s3nomi_root_from_rust_manifest_honors_override() {
-    let manifest_dir = std::path::Path::new("/workspace/rust");
-    assert_eq!(
-        resolve_s3nomi_root_from_rust_manifest(None, manifest_dir),
-        manifest_dir.join("../../s3nomi")
-    );
-    assert_eq!(
-        resolve_s3nomi_root_from_rust_manifest(Some(""), manifest_dir),
-        manifest_dir.join("../../s3nomi")
-    );
-    assert_eq!(
-        resolve_s3nomi_root_from_rust_manifest(Some("  \n"), manifest_dir),
-        manifest_dir.join("../../s3nomi")
-    );
-    assert_eq!(
-        resolve_s3nomi_root_from_rust_manifest(Some("/nonexistent/s3nomi"), manifest_dir),
-        std::path::PathBuf::from("/nonexistent/s3nomi")
-    );
-}
-
-#[test]
-fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
-    use std::collections::BTreeMap;
-    use std::path::Path;
-
-    fn collect_rs_tree(dir: &Path, base: &Path, out: &mut BTreeMap<String, String>) {
-        for entry in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_rs_tree(&path, base, out);
-            } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                let rel = path
-                    .strip_prefix(base)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.insert(rel, std::fs::read_to_string(&path).unwrap());
-            }
-        }
-    }
-
-    let rust_manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let fallback_root = rust_manifest_dir.join("s3nomi_inspection/fallback");
-
-    assert!(
-        !fallback_root.join("inspection.rs").exists(),
-        "legacy single-file s3nomi_inspection/fallback/inspection.rs must not coexist with fallback/inspection/"
-    );
-    assert!(
-        fallback_root.join("inspection/mod.rs").is_file(),
-        "committed s3nomi_inspection/fallback/inspection/mod.rs must exist for standalone builds"
-    );
-    assert!(
-        fallback_root.join("mimetype/mime.rs").is_file(),
-        "committed s3nomi_inspection/fallback/mimetype/mime.rs must exist for standalone builds"
-    );
-
-    // Cross-repo drift assertions run only when explicitly opted in (e.g. via
-    // `S3NOMI_VERIFY_UPSTREAM_SYNC=1` or `./tool/sync_inspection_fallback.sh --check`)
-    // so bare `cargo test` remains 100% hermetic even when `../s3nomi` exists on disk (`42.4`).
-    let verify_upstream = std::env::var("S3NOMI_VERIFY_UPSTREAM_SYNC")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"));
-    if !verify_upstream {
-        return;
-    }
-
-    let s3nomi_root = resolve_s3nomi_root_from_rust_manifest(
-        std::env::var("S3NOMI_DIR").ok().as_deref(),
-        rust_manifest_dir,
-    );
-
-    let live_inspection = s3nomi_root.join("src/gateway/inspection");
-    let fallback_inspection = fallback_root.join("inspection");
-    if live_inspection.is_dir() {
-        let mut live_files = BTreeMap::new();
-        let mut fallback_files = BTreeMap::new();
-        collect_rs_tree(&live_inspection, &live_inspection, &mut live_files);
-        collect_rs_tree(
-            &fallback_inspection,
-            &fallback_inspection,
-            &mut fallback_files,
-        );
-        assert_eq!(
-            live_files.keys().collect::<Vec<_>>(),
-            fallback_files.keys().collect::<Vec<_>>(),
-            "s3nomi_inspection/fallback/inspection file list drifted from {}/src/gateway/inspection \
-             (run ./tool/sync_inspection_fallback.sh)",
-            s3nomi_root.display()
-        );
-        for (rel, live_src) in &live_files {
-            assert_eq!(
-                live_src, &fallback_files[rel],
-                "s3nomi_inspection/fallback/inspection/{rel} drifted from {}/src/gateway/inspection/{rel} \
-                 (run ./tool/sync_inspection_fallback.sh)",
-                s3nomi_root.display()
-            );
-        }
-    }
-
-    let live_mimetype = s3nomi_root.join("patches/mimetype/src");
-    let fallback_mimetype = fallback_root.join("mimetype");
-    if live_mimetype.is_dir() {
-        let mut live_files = BTreeMap::new();
-        let mut fallback_files = BTreeMap::new();
-        collect_rs_tree(&live_mimetype, &live_mimetype, &mut live_files);
-        collect_rs_tree(&fallback_mimetype, &fallback_mimetype, &mut fallback_files);
-        assert_eq!(
-            live_files.keys().collect::<Vec<_>>(),
-            fallback_files.keys().collect::<Vec<_>>(),
-            "s3nomi_inspection/fallback/mimetype file list drifted from {}/patches/mimetype/src \
-             (run ./tool/sync_inspection_fallback.sh)",
-            s3nomi_root.display()
-        );
-        for (rel, live_src) in &live_files {
-            assert_eq!(
-                live_src, &fallback_files[rel],
-                "s3nomi_inspection/fallback/mimetype/{rel} drifted from {}/patches/mimetype/src/{rel} \
-                 (run ./tool/sync_inspection_fallback.sh)",
-                s3nomi_root.display()
-            );
-        }
-    }
-}
-
 /// `32.13`: `encrypt_chacha20` must grow the tag space via zeroizing relocation instead of a
 /// direct `try_reserve` on the non-empty plaintext `Zeroizing<Vec<u8>>`. A payload built with
 /// EXACT capacity (no spare) forces the relocation path; the roundtrip must stay byte-correct
@@ -1682,55 +1047,4 @@ fn test_encrypt_chacha20_zeroizing_relocation_roundtrip() {
 
     payload.decrypt_chacha20(key, nonce).expect("decrypt");
     assert_eq!(payload.into_bytes(), plaintext);
-}
-
-#[test]
-fn test_full_stream_tail_entropy_scanner_rejects_two_mib_hollow_ciphertext_sandwich() {
-    // 43.1: High-entropy leading 512 KiB passes the old 256 KiB-only preflight, but an
-    // unencrypted low-entropy interior block (and trailing plaintext) must be rejected locally
-    // by `S3nomiPayload::is_entropy_valid` before any network upload.
-    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next_random = |n: usize| -> Vec<u8> {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            out.push((state >> 24) as u8);
-        }
-        out
-    };
-
-    let pure_cipher = next_random(2 * 1024 * 1024);
-    assert!(
-        S3nomiPayload::new(pure_cipher.clone()).is_entropy_valid(),
-        "2 MiB high-entropy ciphertext must pass full-stream preflight"
-    );
-
-    let mut hollow = pure_cipher;
-    let hole_start = 1024 * 1024;
-    hollow[hole_start..hole_start + 128 * 1024].fill(b'A');
-    assert!(
-        !S3nomiPayload::new(hollow).is_entropy_valid(),
-        "2 MiB hollow ciphertext sandwich must be rejected locally by TailEntropyScanner"
-    );
-}
-
-#[test]
-fn test_tail_entropy_scanner_rejects_low_entropy_trailer_inside_first_256_kib() {
-    let mut state: u64 = 0x1234_5678_9ABC_DEF0;
-    let mut buf = Vec::with_capacity(256 * 1024);
-    for _ in 0..(256 * 1024) {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        buf.push((state >> 24) as u8);
-    }
-    assert!(S3nomiPayload::new(buf.clone()).is_entropy_valid());
-    // Replace the final 64 KiB block with plaintext while keeping aggregate 256 KiB entropy high.
-    buf[192 * 1024..].fill(b'A');
-    assert!(
-        !S3nomiPayload::new(buf).is_entropy_valid(),
-        "<= 256 KiB payload with a plaintext trailing 64 KiB block must be rejected locally"
-    );
 }

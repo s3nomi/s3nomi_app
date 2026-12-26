@@ -1134,6 +1134,29 @@ pub fn verify_committed_datamap_spot_check(
     file_length: u64,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<VaultCommitDisposition, S3nomiError> {
+    verify_committed_datamap_spot_check_with_key(
+        endpoint,
+        custom_seeds,
+        datamap,
+        batch_offset,
+        file_length,
+        cancel_flag,
+        None,
+    )
+}
+
+/// Variant of [`verify_committed_datamap_spot_check`] that unseals tenant-sealed `s3dm1:` /
+/// `autonomi-sealed://s3dm1:` DataMaps strictly in client RAM using `master_key` before running
+/// the Out-of-Band 1-chunk Autonomi spot-check.
+pub fn verify_committed_datamap_spot_check_with_key(
+    endpoint: &str,
+    custom_seeds: &[String],
+    datamap: &str,
+    batch_offset: u64,
+    file_length: u64,
+    cancel_flag: Option<&AtomicBool>,
+    master_key: Option<&[u8; 32]>,
+) -> Result<VaultCommitDisposition, S3nomiError> {
     if cancel_flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return Err(S3nomiError::cancelled());
     }
@@ -1151,6 +1174,7 @@ pub fn verify_committed_datamap_spot_check(
             return Ok(VaultCommitDisposition::CommittedUnverifiedNoUdp);
         }
 
+        let unsealed_dm = crate::s3_utils::unseal_datamap_uri_if_sealed(trimmed_dm, master_key)?;
         let fetcher =
             match super::oob_router::connect_native_oob_fetcher(Some(endpoint), custom_seeds) {
                 Ok(f) => f,
@@ -1163,7 +1187,7 @@ pub fn verify_committed_datamap_spot_check(
         let policy = crate::oob_read::OobRangeRetryPolicy::default();
         match crate::oob_read::client_pool::run_on_oob_runtime(
             crate::oob_read::verify_committed_datamap_spot_check_async(
-                trimmed_dm,
+                &unsealed_dm,
                 batch_offset,
                 file_length,
                 fetcher.as_ref(),
@@ -1185,7 +1209,8 @@ pub fn verify_committed_datamap_spot_check(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (endpoint, custom_seeds);
-        validate_autonomi_datamap_uri_pure(trimmed_dm, batch_offset, file_length)?;
+        let unsealed_dm = crate::s3_utils::unseal_datamap_uri_if_sealed(trimmed_dm, master_key)?;
+        validate_autonomi_datamap_uri_pure(&unsealed_dm, batch_offset, file_length)?;
         Ok(VaultCommitDisposition::CommittedUnverifiedNoUdp)
     }
 }

@@ -589,9 +589,8 @@ class AppLocalizationsEn extends AppLocalizations {
       '[4096 bytes pseudo-random CSPRNG binary stream]';
 
   @override
-  String generatedRandomPayloadAnnouncement(String entropy) {
-    return 'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is $entropy bits per byte. Payload is compliant with s3nomi policy.';
-  }
+  String get generatedRandomPayloadAnnouncement =>
+      'Generated 4096 bytes pseudo-random CSPRNG binary stream and sealed in S3N v3 envelope. Ready for upload.';
 
   @override
   String failedGenerateRandomBytesError(String error) {
@@ -624,9 +623,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String payloadEncryptedAnnouncement(String entropy) {
-    return 'Payload encrypted with ChaCha20-Poly1305 using fresh CSPRNG nonce. Shannon entropy updated to $entropy bits per byte. Zero-knowledge requirements satisfied.';
-  }
+  String get payloadEncryptedAnnouncement =>
+      'Payload encrypted with ChaCha20-Poly1305 S3N v3 envelope using fresh CSPRNG nonce. Ready for upload.';
 
   @override
   String encryptionErrorSnackbar(String error) {
@@ -642,10 +640,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String chunkSlicingError(String error) {
     return 'Chunk slicing error: $error';
   }
-
-  @override
-  String get cannotUploadLowEntropySnackbar =>
-      'Cannot upload: s3nomi policy mandates Shannon entropy >= 7.9!';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -728,38 +722,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get entropyCompliantSemanticSuffix =>
-      'Payload is compliant with s3nomi zero-knowledge policy';
-
-  @override
-  String get entropyWarningSemanticSuffix =>
-      'Warning: Entropy is below 7.9. s3nomi will reject this payload with HTTP 403 AccessDenied';
-
-  @override
-  String entropyInspectionSemantic(String entropy, String statusSuffix) {
-    return 'Shannon entropy inspection: $entropy out of 8.0 bits per byte. $statusSuffix';
-  }
-
-  @override
-  String get shannonEntropyInspectionLabel => 'Shannon Entropy Inspection:';
-
-  @override
-  String entropyBitsPerByteValue(String entropy) {
-    return '$entropy / 8.0000 bits/byte';
-  }
-
-  @override
-  String get entropyProgressMeterSemantic => 'Shannon entropy progress meter';
-
-  @override
-  String get entropyBelowThresholdWarning =>
-      'Entropy is below 7.9! s3nomi will reject this payload with HTTP 403 AccessDenied.';
-
-  @override
-  String get entropyCompliantSuccess =>
-      'Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.';
-
-  @override
   String get encryptInRustSemantic =>
       'Encrypt payload in Rust using ChaCha20-Poly1305';
 
@@ -798,10 +760,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get commitUploadSemantic => 'Commit upload to s3nomi gateway';
-
-  @override
-  String get cannotUploadEntropyBelowThresholdSemantic =>
-      'Cannot upload: Shannon entropy below 7.9';
 
   @override
   String get commitUploadButton => 'Commit Upload to s3nomi';
@@ -1067,7 +1025,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get payloadStudioOptionSubtitle =>
-      'Live Shannon entropy gauge, ChaCha20 encryption & slicing';
+      'S3N v3 ChaCha20-Poly1305 sealing, BLAKE3 hashing & chunk slicing';
 
   @override
   String downloadedObjectSnackbar(String key, String savedPath) {
@@ -1888,7 +1846,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String forceRawCiphertextDialogBody(String targetName) {
-    return '\"$targetName\" does not carry an S3N\\x03 Vault v3 AEAD envelope (for example, external .age, .gpg, rclone, restic, or SDK pre-encryption). Download the raw encrypted bytes directly from Autonomi to decrypt externally?';
+    return '\"$targetName\" does not carry an S3N v3 Vault AEAD envelope (for example, external .age, .gpg, rclone, restic, or SDK pre-encryption). Download the raw encrypted bytes directly from Autonomi to decrypt externally?';
   }
 
   @override
@@ -1991,7 +1949,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
-      'For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N\\x03 vault passphrase.';
+      'For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N v3 vault passphrase.';
 
   @override
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
@@ -2138,7 +2096,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String rawCiphertextShareDialogBody(String targetName) {
-    return '\"$targetName\" lacks an S3N\\x03 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?';
+    return '\"$targetName\" lacks an S3N v3 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?';
   }
 
   @override
@@ -2208,7 +2166,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get openShareSaveAsButton => 'Save As…';
 
   @override
-  String get openShareVerifiedV3ModeBadge => 'Decrypted (S3N\\x03 Subkey)';
+  String get openShareVerifiedV3ModeBadge => 'Decrypted (S3N v3 Subkey)';
 
   @override
   String get openShareRawModeWarningBadge =>
@@ -2618,7 +2576,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get coldGuardianSharesInputHint =>
-      'Paste 2+ S3NOMI://GUARDIAN/V1/... lines';
+      'Paste 2+ A-Z2-7 QR codes (legacy sheets accepted)';
 
   @override
   String get unlockWithGuardianSharesButton => 'Unlock with Guardian Shares';
@@ -2789,6 +2747,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get guardianManualShareUriLabel => 'Or Paste Safety Card URI';
 
   @override
+  String get guardianManualShareUriHint => 'ABCD2345... (legacy URIs accepted)';
+
+  @override
   String get guardianStageShareButton => 'Add Safety Card';
 
   @override
@@ -2925,6 +2886,17 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get guardianExportPrintableFridgeSvgButton =>
       'Save Printable Fridge Safety Sheet (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleTitle => 'Wall Art / Plain Matrix (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleSubtitle =>
+      'Exports an unbranded black-on-white QR matrix sheet with no titles, labels, or app identifiers (still scans cleanly inside the app).';
+
+  @override
+  String get guardianExportPlainMatrixSvgButton =>
+      'Save Plain Matrix QR Sheet (.svg)';
 
   @override
   String guardianExportHelperShareFileButton(int index) {
@@ -3253,4 +3225,66 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get activeManifestRecoverySessionSubtitle =>
       'Offline manifest recovery is active. You can seal a local profile for faster future unlocks or exit recovery.';
+
+  @override
+  String get scheduledMaintenanceBannerTitle => 'Scheduled Maintenance';
+
+  @override
+  String scheduledMaintenanceWindowRange(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return 'Scheduled window (UTC/Zulu): $startsAtZulu – $endsAtZulu';
+  }
+
+  @override
+  String get scheduledMaintenanceBackupReminder =>
+      'Back up your bucket coordinate manifests (.s3nomi-manifest.v3 / .ndjson) in a safe offline place so your files remain recoverable from Autonomi P2P while the gateway is offline.';
+
+  @override
+  String get scheduledMaintenancePersistentNote =>
+      'This notice remains visible until the server confirms all clear.';
+
+  @override
+  String get scheduledMaintenanceBackupManifestButton => 'Back Up Manifest';
+
+  @override
+  String scheduledMaintenanceBannerSemanticLabel(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return 'Scheduled maintenance alert, $startsAtZulu to $endsAtZulu UTC/Zulu. Back up your bucket manifests safely offline. Active until the server confirms all clear.';
+  }
+
+  @override
+  String get datamapEncryptionSectionTitle => 'Bucket DataMap Encryption';
+
+  @override
+  String get datamapEncryptionTenantSealedTitle =>
+      'Hybrid-PQ Client-Sealed (s3dm1:)';
+
+  @override
+  String get datamapEncryptionTenantSealedSubtitle =>
+      'Object DataMaps are sealed locally to your X25519 + ML-KEM-768 tenant key. The gateway cannot read committed DataMaps at rest or during proxy reads.';
+
+  @override
+  String datamapEncryptionFingerprintLabel(String fingerprint) {
+    return 'DataMap key fingerprint: $fingerprint';
+  }
+
+  @override
+  String get datamapEncryptionGatewayInteropTitle =>
+      'Gateway Interop Mode (Unsealed)';
+
+  @override
+  String get datamapEncryptionGatewayInteropSubtitle =>
+      'DataMaps remain unsealed on the gateway so external S3 clients (rclone, restic, kopia) can read committed objects via GetObject. Payload bytes stay client-side encrypted.';
+
+  @override
+  String get datamapEncryptionUnconfiguredSubtitle =>
+      'Bucket DataMap policy has not been synced yet. Keyed vault uploads auto-register Hybrid-PQ client sealing (s3dm1:).';
+
+  @override
+  String get datamapEncryptionUnkeyedSubtitle =>
+      'Unlock your vault passphrase or recovery kit to activate Hybrid-PQ client-sealed DataMaps (s3dm1:).';
 }

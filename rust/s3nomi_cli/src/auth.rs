@@ -672,6 +672,7 @@ fn load_credentials_file(path: &Path) -> Result<LoadedCredentialsFile, S3nomiErr
             .as_bytes()
             .get(..18)
             .is_some_and(|p| p.eq_ignore_ascii_case(b"s3nomi://claim/v1#"))
+        || rust_lib_s3nomi_app::local_profile::is_opaque_qr_base32_token_shape(trimmed.trim_end())
     {
         let kit = ParsedRecoveryKitV1::parse_str(trimmed)?;
         return loaded_from_parsed_kit(kit);

@@ -644,7 +644,7 @@ void main() {
       addTearDown(studioInFlight.dispose);
       final loaded = studioInFlight.loadLocalFileFromPath(highEntropyFile.path);
       expect(loaded, isA<PayloadStudioFileLoaded>());
-      expect(studioInFlight.isEntropyValid, isTrue);
+      expect(studioInFlight.hasPayload, isTrue);
       expect(studioInFlight.isEncrypted, isFalse);
 
       final studioPreEncrypted = PayloadStudioController(

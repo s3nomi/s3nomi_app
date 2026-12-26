@@ -1612,7 +1612,17 @@ fn test_pairing_relay_handle_qr_svg_visual_fingerprint_and_site_rotation() {
         svg.contains("<svg")
             && svg.contains("fill=\"#000000\"")
             && svg.contains("fill=\"#ffffff\"")
+            && svg.contains("aria-label=\"QR Code\"")
     );
+    let svg_without_ns = svg
+        .replace(r#"xmlns="http://www.w3.org/2000/svg""#, "")
+        .to_ascii_lowercase();
+    for forbidden in ["s3nomi", "guardian", "claim", "vault", "safe", "://"] {
+        assert!(
+            !svg_without_ns.contains(forbidden),
+            "render_active_claim_qr_svg leaked {forbidden:?}"
+        );
+    }
     let qr_sess = S3nomiSession::new(ConnectionConfig::default_config());
     let qr_sum = qr_sess
         .import_claim_qr_payload(svg, VaultUnlockPosture::ColdKitOrGuardian)
@@ -2057,6 +2067,7 @@ fn test_derive_scoped_worker_session_mixed_siv_and_external_cleartext_downloads(
         &ext_b_hdr,
     );
     srv.with_store(|st| {
+        st.blind_chunks_disabled = true;
         let mut obj = StoredMockObject::new("sec/ext_b.txt", ext_b_wire, "spooled");
         obj.s3n_bind = Some(ext_b_bind);
         st.objects.insert(
@@ -2774,6 +2785,16 @@ fn test_mint_family_guardian_set_two_of_three_and_three_of_five_fridge_svg_confi
         .expect("render inline QR SVG for share #2");
     assert!(qr_svg_2.contains("<path "));
     assert!(qr_svg_2.contains("fill=\"#000000\""));
+    assert!(qr_svg_2.contains("aria-label=\"QR Code\""));
+    let qr_svg_2_without_ns = qr_svg_2
+        .replace(r#"xmlns="http://www.w3.org/2000/svg""#, "")
+        .to_ascii_lowercase();
+    for forbidden in ["s3nomi", "guardian", "claim", "vault", "safe", "://"] {
+        assert!(
+            !qr_svg_2_without_ns.contains(forbidden),
+            "render_share_qr_svg leaked {forbidden:?}"
+        );
+    }
 
     // Without manifest snapshot, even include_manifest_if_available=true yields raw S3G\x01 wire.
     let share2_wire = handle_2of3

@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart' as crypto_pkg;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
@@ -330,7 +331,11 @@ void main() {
     expect(putJson['bucket'], equals(bucket));
     expect(putJson['key'], equals('cli-doc.bin'));
     expect(putJson['is_standalone'], isTrue);
-    expect('${putJson['data_map']}', startsWith('autonomi://'));
+    expect(
+      s3IsCommittedDatamap('${putJson['data_map']}'),
+      isTrue,
+      reason: '${putJson['data_map']}',
+    );
     expect(putJson['file_length'], equals(cliSecretBytes.length + 48));
     expect(putJson['size_bytes'], equals(cliSecretBytes.length + 48));
 
@@ -387,7 +392,11 @@ void main() {
     );
     expect(cliObjMeta, isNotNull);
     expect(cliObjMeta!.isStandalone, isTrue);
-    expect(cliObjMeta.dataMap, startsWith('autonomi://'));
+    expect(
+      s3IsCommittedDatamap(cliObjMeta.dataMap),
+      isTrue,
+      reason: cliObjMeta.dataMap,
+    );
 
     // 4. CLI cp recomputes 38.1 x-amz-meta-s3n-bind without full download; GUI downloads copy cleanly
     mockServer.clearRecordedRequests();

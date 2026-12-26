@@ -441,6 +441,10 @@ fn test_verify_and_connect_auth_lazy_bucket_and_restricted_metrics() {
                 "NoSuchBucket",
                 "The specified bucket does not exist",
             ))
+        } else if req.path.starts_with("/_s3nomi/datamap-key/") {
+            HookAction::Respond(MockHttpResponse::status(404).with_json(
+                r#"{"code":"NoSuchBucket","error":"The specified bucket does not exist"}"#,
+            ))
         } else if req.method == "GET" && req.path.ends_with("/.s3nomi-vault-epoch.v3") {
             HookAction::Respond(MockHttpResponse::s3_error(
                 404,
@@ -1376,38 +1380,18 @@ fn test_s3nomi_server_alignment_full_lifecycle_and_validation_suite() {
     }
     assert!(validate_object_key("folder/report_v2.txt").is_ok());
 
-    // 2. Entropy alignment on 1..=35 byte Argon2id encrypted v3 envelopes (len 49..=83) vs 70..=500 byte ASCII plaintexts
+    // 2. Argon2id encrypted v3 envelopes on 1..=35 byte plaintexts have exact 48-byte overhead
     let align_key = *SAMPLE_TEST_VAULT_KEY;
     for pt_len in [1usize, 8, 17, 29, 35] {
         let pt: Vec<u8> = (0..pt_len).map(|i| b'a' + (i % 26) as u8).collect();
-        let mut p = crate::api::payload::S3nomiPayload::new(pt);
-        assert!(!p.is_entropy_valid());
+        let mut p = crate::api::payload::S3nomiPayload::new(pt.clone());
+        assert!(!p.is_envelope_encrypted());
         p.encrypt_envelope_with_key(align_key).unwrap();
         assert_eq!(p.len(), pt_len + 48);
         assert!((49..=83).contains(&p.len()));
-        let ent = p.compute_entropy();
-        assert!(
-            ent > 0.0 && ent < 7.9,
-            "unexpected short envelope entropy: {ent}"
-        );
-        assert!(p.is_entropy_valid());
-    }
-    let sample_ascii =
-        b"The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA.\n";
-    for ascii_len in [70usize, 140, 260, 500] {
-        let buf: Vec<u8> = sample_ascii
-            .iter()
-            .copied()
-            .cycle()
-            .take(ascii_len)
-            .collect();
-        let p = crate::api::payload::S3nomiPayload::new(buf);
-        let ent = p.compute_entropy();
-        assert!(
-            ent < 6.0,
-            "ASCII plaintext entropy must be < 6.0, got {ent}"
-        );
-        assert!(!p.is_entropy_valid());
+        assert!(p.is_envelope_encrypted());
+        p.decrypt_envelope_with_key(align_key).unwrap();
+        assert_eq!(p.into_bytes(), pt);
     }
 
     // 3. Stateful s3nomi-aligned mock gateway exercising lazy bucket materialization,
@@ -2223,20 +2207,24 @@ fn test_vault_lock_forget_credentials_hex_key_import_export_and_active_flag() {
 }
 
 #[test]
-fn test_vault_canary_v3_codec_cross_bucket_binding_and_entropy() {
-    use crate::api::payload::S3nomiPayload;
-    use crate::crypto_v3::{build_vault_canary_v3, verify_vault_canary_v3};
+fn test_vault_canary_v3_codec_cross_bucket_binding_and_header_sanity() {
+    use crate::crypto_v3::{
+        build_vault_canary_v3, verify_vault_canary_v3, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3,
+        ENVELOPE_OVERHEAD_LEN, ENVELOPE_TAG_LEN, VAULT_CANARY_TRAILER_LEN,
+    };
 
     let key_a = [0x42u8; 32];
     let key_b = [0x99u8; 32];
 
-    // 1. Canary wire bytes must satisfy s3nomi zero-knowledge entropy inspection
+    // 1. Canary wire bytes carry valid v3 magic, overhead, trailer, and non-zero tag
     let canary = build_vault_canary_v3(key_a, "vault-alpha", "tenant-1").unwrap();
-    let inspect_payload = S3nomiPayload::new(canary.to_vec());
-    assert!(
-        inspect_payload.is_entropy_valid(),
-        "vault canary v3 ciphertext must pass s3nomi inspection"
-    );
+    assert_eq!(&canary[..4], &ENVELOPE_MAGIC_V3);
+    assert!(canary.len() > ENVELOPE_OVERHEAD_LEN + VAULT_CANARY_TRAILER_LEN);
+    let body_end = canary.len() - VAULT_CANARY_TRAILER_LEN;
+    let tag = &canary[body_end - ENVELOPE_TAG_LEN..body_end];
+    assert!(!tag.iter().all(|&b| b == 0));
+    let ct_and_tag = &canary[ENVELOPE_HEADER_LEN..body_end];
+    assert!(!ct_and_tag.iter().all(|&b| b == ct_and_tag[0]));
 
     // 2. Valid key + matching bucket + matching tenant succeeds
     verify_vault_canary_v3(&canary, key_a, "vault-alpha", "tenant-1")
@@ -2430,7 +2418,7 @@ fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_an
 fn test_gateway_tenant_verification_canary_salted_tags_and_download_diagnostics() {
     use crate::api::payload::S3nomiPayload;
     use crate::crypto_v3::{
-        build_vault_canary_v3, verify_vault_canary_v3, VAULT_CANARY_TRAILER_LEN,
+        build_vault_canary_v3, verify_vault_canary_v3, ENVELOPE_MAGIC_V3, VAULT_CANARY_TRAILER_LEN,
     };
     use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
     use std::collections::BTreeMap;
@@ -2464,7 +2452,7 @@ fn test_gateway_tenant_verification_canary_salted_tags_and_download_diagnostics(
 
     // 2. Salted outer tenant_tag & key_tag in v3 vault canary distinguish wrong-tenant (including
     //    case mismatch `MyTenant` vs `mytenant` under real Argon2id key derivation!) from wrong-passphrase,
-    //    produce uncorrelated tags across buckets, pass entropy inspection on 1..=63B bucket names,
+    //    produce uncorrelated tags across buckets, preserve valid S3N\x03 canary wire format on 1..=63B bucket names,
     //    and detect trailer tampering (29.6, 29.37).
     let key_lower =
         S3nomiPayload::derive_key_from_passphrase("SharedVaultPass!2026", "mytenant").unwrap();
@@ -2476,8 +2464,8 @@ fn test_gateway_tenant_verification_canary_salted_tags_and_download_diagnostics(
 
     let canary_b1 = build_vault_canary_v3(key_lower, "a", "mytenant").unwrap();
     let canary_b2 = build_vault_canary_v3(key_lower, &"b".repeat(63), "mytenant").unwrap();
-    assert!(S3nomiPayload::new(canary_b1.to_vec()).is_entropy_valid());
-    assert!(S3nomiPayload::new(canary_b2.to_vec()).is_entropy_valid());
+    assert_eq!(&canary_b1[..4], &ENVELOPE_MAGIC_V3);
+    assert_eq!(&canary_b2[..4], &ENVELOPE_MAGIC_V3);
     assert_ne!(
         &canary_b1[canary_b1.len() - VAULT_CANARY_TRAILER_LEN..],
         &canary_b2[canary_b2.len() - VAULT_CANARY_TRAILER_LEN..],
@@ -4053,5 +4041,28 @@ fn commit_uploaded_object_metadata_evicts_stale_hydrated_etag_on_overwrite() {
             .oob_state
             .lookup_hydrated_etag("bkt", "doc.bin"),
         None
+    );
+}
+
+#[test]
+fn probe_maintenance_window_makes_zero_http_requests_in_oob_recovery_only_mode() {
+    let (srv, cfg) = sample_connected_server_and_config();
+    let session = sample_keyed_session(cfg);
+    session.write_inner().oob_state.enter_recovery_mode(
+        false,
+        "ndjson".to_string(),
+        "offline-recovery",
+        std::collections::HashMap::new(),
+        None,
+    );
+    assert!(session.is_oob_recovery_only());
+
+    let before = srv.recorded_requests().len();
+    let probed = session.probe_maintenance_window(Some(srv.endpoint()));
+    assert!(probed.is_none());
+    assert_eq!(
+        srv.recorded_requests().len(),
+        before,
+        "maintenance probe must issue zero HTTP requests during offline OOB recovery"
     );
 }

@@ -8,12 +8,14 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 /// Resolved Web read plan telling `web_oob_stream_pump.dart` whether to stream via `web/pkg-oob/`
-/// (`CommittedOob`) or fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`).
+/// (`CommittedOob`), via object-blind `GET /_s3nomi/chunks/{xorname}` (`BlindGatewayChunks`), or
+/// fall back to HTTP `Range` (`GatewaySpooled` / `GatewayUdpBlocked`).
 class WebObjectReadPlan {
   final WebObjectReadRouteKind route;
   final String targetBucket;
   final String cleanKey;
   final String datamap;
+  final bool datamapSealed;
   final BigInt batchOffset;
   final BigInt fileLength;
   final String? etag;
@@ -24,6 +26,7 @@ class WebObjectReadPlan {
     required this.targetBucket,
     required this.cleanKey,
     required this.datamap,
+    required this.datamapSealed,
     required this.batchOffset,
     required this.fileLength,
     this.etag,
@@ -36,6 +39,7 @@ class WebObjectReadPlan {
       targetBucket.hashCode ^
       cleanKey.hashCode ^
       datamap.hashCode ^
+      datamapSealed.hashCode ^
       batchOffset.hashCode ^
       fileLength.hashCode ^
       etag.hashCode ^
@@ -50,6 +54,7 @@ class WebObjectReadPlan {
           targetBucket == other.targetBucket &&
           cleanKey == other.cleanKey &&
           datamap == other.datamap &&
+          datamapSealed == other.datamapSealed &&
           batchOffset == other.batchOffset &&
           fileLength == other.fileLength &&
           etag == other.etag &&
@@ -57,7 +62,12 @@ class WebObjectReadPlan {
 }
 
 /// Route classification returned to Dart Web (`web_stream_downloads.dart` / `web_oob_stream_pump.dart`).
-enum WebObjectReadRouteKind { committedOob, gatewaySpooled, gatewayUdpBlocked }
+enum WebObjectReadRouteKind {
+  committedOob,
+  gatewaySpooled,
+  gatewayUdpBlocked,
+  blindGatewayChunks,
+}
 
 /// Exact next `[rel_offset .. rel_offset + length)` wire slice requested by [`WebOobStreamProcessorCore`].
 class WebWireByteRange {

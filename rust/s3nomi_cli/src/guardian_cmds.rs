@@ -13,9 +13,10 @@ use rust_lib_s3nomi_app::guardian_recovery::{
     build_recovered_live_session_from_claim, combine_guardian_shares, decode_guardian_share_input,
     decode_guardian_share_or_kit_or_svg_input, mint_guardian_share_set,
     mount_guardian_offline_manifest_session, render_guardian_fridge_sheet_svg,
-    seal_manifest_for_guardian_set, DecodedGuardianShareWithManifest, GuardianClaimPayloadV1,
-    GuardianKitFileV1, GuardianPathMode, GuardianShareCardV1, GUARDIAN_FRAGMENT_URI_PREFIX,
-    GUARDIAN_QR_URI_PREFIX, MAX_GUARDIAN_KIT_JSON_BYTES, MAX_GUARDIAN_MANIFEST_BYTES,
+    render_guardian_plain_matrix_svg, seal_manifest_for_guardian_set,
+    DecodedGuardianShareWithManifest, GuardianClaimPayloadV1, GuardianKitFileV1, GuardianPathMode,
+    GuardianShareCardV1, GUARDIAN_FRAGMENT_URI_PREFIX, GUARDIAN_QR_URI_PREFIX,
+    MAX_GUARDIAN_KIT_JSON_BYTES, MAX_GUARDIAN_MANIFEST_BYTES,
 };
 use rust_lib_s3nomi_app::local_profile::ProfilePathMode;
 use rust_lib_s3nomi_app::s3_utils::{
@@ -240,20 +241,17 @@ fn load_single_share_or_kit(arg: &str) -> Result<DecodedGuardianShareWithManifes
     if trimmed_bytes
         .get(..GUARDIAN_QR_URI_PREFIX.len())
         .is_some_and(|p| p.eq_ignore_ascii_case(GUARDIAN_QR_URI_PREFIX.as_bytes()))
-    {
-        let card = decode_guardian_share_input(trimmed_bytes)?;
-        return Ok((card, None));
-    }
-    if trimmed_bytes
-        .get(..GUARDIAN_FRAGMENT_URI_PREFIX.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(GUARDIAN_FRAGMENT_URI_PREFIX.as_bytes()))
+        || trimmed_bytes
+            .get(..GUARDIAN_FRAGMENT_URI_PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(GUARDIAN_FRAGMENT_URI_PREFIX.as_bytes()))
+        || rust_lib_s3nomi_app::local_profile::is_opaque_qr_base32_token_shape(trimmed)
     {
         let card = decode_guardian_share_input(trimmed_bytes)?;
         return Ok((card, None));
     }
     if trimmed.contains("://") {
         return Err(S3nomiError::guardian_share_corrupt(
-            "Unrecognized guardian share URI scheme or prefix (expected S3NOMI://GUARDIAN/V1/... or s3nomi://guardian/v1#...)",
+            "Unrecognized guardian share URI scheme or prefix (expected scheme-free Base32 token, S3NOMI://GUARDIAN/V1/..., or s3nomi://guardian/v1#...)",
         ));
     }
 
@@ -321,6 +319,7 @@ pub fn cmd_guardian(
             total,
             manifest,
             out_dir,
+            plain_matrix,
             overwrite,
         } => {
             let mut cfg = ResolvedCliConfig::resolve_with_state(args, Some(state), true, false)?;
@@ -442,8 +441,20 @@ pub fn cmd_guardian(
                 .shares
                 .first()
                 .ok_or_else(|| S3nomiError::internal("Minted Guardian set unexpectedly empty"))?;
-            let svg_text = render_guardian_fridge_sheet_svg(first_share)?;
-            let svg_path = verified_out_dir.join("share-1-fridge-sheet.svg");
+            let (svg_text, svg_filename, svg_label) = if *plain_matrix {
+                (
+                    render_guardian_plain_matrix_svg(first_share)?,
+                    "share-1-plain-matrix.svg",
+                    "Plain Matrix (SVG 0600)",
+                )
+            } else {
+                (
+                    render_guardian_fridge_sheet_svg(first_share)?,
+                    "share-1-fridge-sheet.svg",
+                    "Fridge Safety Card (SVG 0600)",
+                )
+            };
+            let svg_path = verified_out_dir.join(svg_filename);
             write_atomic_private_file_with_overwrite(
                 &verified_out_dir,
                 &svg_path,
@@ -472,7 +483,7 @@ pub fn cmd_guardian(
                     "MINTED Guardian Set {} ({}-of-{}, mode={}, manifest_kits={})",
                     out.set_badge, out.threshold, out.total, out.path_mode, out.has_sealed_manifest
                 );
-                println!("Fridge Safety Card (SVG 0600): {}", out.fridge_sheet_svg);
+                println!("{svg_label}: {}", out.fridge_sheet_svg);
                 for f in &out.share_files {
                     println!("Share (0600): {f}");
                 }

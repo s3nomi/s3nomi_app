@@ -354,6 +354,7 @@ pub async fn stream_oob_object_verified_to_writer_async<W: Write>(
         cancel_flag,
         expected_datamap_root_blake3,
         None,
+        None,
         writer,
     )
     .await
@@ -368,13 +369,21 @@ pub async fn stream_oob_object_verified_with_header_check_async<W: Write>(
     cancel_flag: Option<&AtomicBool>,
     expected_datamap_root_blake3: Option<[u8; 32]>,
     header_bind_verifier: Option<OobHeaderBindVerifier>,
+    unseal_master_key: Option<&[u8; 32]>,
     writer: &mut W,
 ) -> Result<OobReadOutcome, S3nomiError> {
     if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
         return Err(S3nomiError::cancelled());
     }
 
-    let initial_dm = parse_autonomi_datamap_uri(&coords.datamap)?;
+    let master_key_opt = match &mode {
+        OobReadMode::StrictV3 { master_key } => Some(&**master_key),
+        _ => unseal_master_key,
+    };
+    let unsealed_uri =
+        crate::s3_utils::unseal_datamap_uri_if_sealed(&coords.datamap, master_key_opt)?;
+    let initial_dm = parse_autonomi_datamap_uri(&unsealed_uri)?;
+    drop(unsealed_uri);
     let child_digest_verified = match expected_datamap_root_blake3 {
         Some(expected_digest) if initial_dm.is_child() => {
             if coords.batch_offset != 0 {
@@ -562,10 +571,12 @@ pub fn stream_oob_object_to_writer<W: Write + Send>(
         policy,
         cancel_flag,
         None,
+        None,
         writer,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn stream_oob_object_with_header_verify_to_writer<W: Write + Send>(
     coords: &OobObjectCoordinates,
     mode: OobReadMode,
@@ -573,6 +584,7 @@ pub fn stream_oob_object_with_header_verify_to_writer<W: Write + Send>(
     policy: &OobRangeRetryPolicy,
     cancel_flag: Option<&AtomicBool>,
     header_bind_verifier: Option<OobHeaderBindVerifier>,
+    unseal_master_key: Option<&[u8; 32]>,
     writer: &mut W,
 ) -> Result<OobReadOutcome, S3nomiError> {
     run_on_oob_runtime(stream_oob_object_verified_with_header_check_async(
@@ -583,6 +595,7 @@ pub fn stream_oob_object_with_header_verify_to_writer<W: Write + Send>(
         cancel_flag,
         None,
         header_bind_verifier,
+        unseal_master_key,
         writer,
     ))
 }
@@ -624,6 +637,7 @@ pub fn stream_oob_object_to_atomic_path(
         policy,
         cancel_flag,
         None,
+        None,
         original_file_path,
         overwrite,
     )
@@ -637,6 +651,7 @@ pub fn stream_oob_object_with_header_verify_to_atomic_path(
     policy: &OobRangeRetryPolicy,
     cancel_flag: Option<&AtomicBool>,
     header_bind_verifier: Option<OobHeaderBindVerifier>,
+    unseal_master_key: Option<&[u8; 32]>,
     original_file_path: &Path,
     overwrite: bool,
 ) -> Result<OobReadOutcome, S3nomiError> {
@@ -649,6 +664,7 @@ pub fn stream_oob_object_with_header_verify_to_atomic_path(
         None,
         None,
         header_bind_verifier,
+        unseal_master_key,
         original_file_path,
         overwrite,
     )
@@ -675,6 +691,7 @@ pub fn stream_oob_object_verified_to_atomic_path(
         expected_datamap_root_blake3,
         expected_output_size,
         None,
+        None,
         original_file_path,
         overwrite,
     )
@@ -690,6 +707,7 @@ fn stream_oob_object_verified_with_header_check_to_atomic_path(
     expected_datamap_root_blake3: Option<[u8; 32]>,
     expected_output_size: Option<u64>,
     header_bind_verifier: Option<OobHeaderBindVerifier>,
+    unseal_master_key: Option<&[u8; 32]>,
     original_file_path: &Path,
     overwrite: bool,
 ) -> Result<OobReadOutcome, S3nomiError> {
@@ -711,6 +729,7 @@ fn stream_oob_object_verified_with_header_check_to_atomic_path(
         cancel_flag,
         expected_datamap_root_blake3,
         header_bind_verifier,
+        unseal_master_key,
         part_file.file_mut()?,
     ))?;
     // Verify sealed capsule plaintext_size BEFORE committing AtomicPartFile so a
@@ -746,6 +765,7 @@ pub fn stream_oob_object_to_downloads_dir(
         None,
         None,
         None,
+        None,
         dl_dir,
     )
 }
@@ -759,6 +779,7 @@ pub fn stream_oob_object_with_header_verify_to_downloads_dir(
     policy: &OobRangeRetryPolicy,
     cancel_flag: Option<&AtomicBool>,
     header_bind_verifier: Option<OobHeaderBindVerifier>,
+    unseal_master_key: Option<&[u8; 32]>,
     dl_dir: &str,
 ) -> Result<OobReadOutcome, S3nomiError> {
     stream_oob_object_verified_with_header_check_to_downloads_dir(
@@ -771,6 +792,7 @@ pub fn stream_oob_object_with_header_verify_to_downloads_dir(
         None,
         None,
         header_bind_verifier,
+        unseal_master_key,
         dl_dir,
     )
 }
@@ -797,6 +819,7 @@ pub fn stream_oob_object_verified_to_downloads_dir(
         expected_datamap_root_blake3,
         expected_output_size,
         None,
+        None,
         dl_dir,
     )
 }
@@ -812,6 +835,7 @@ fn stream_oob_object_verified_with_header_check_to_downloads_dir(
     expected_datamap_root_blake3: Option<[u8; 32]>,
     expected_output_size: Option<u64>,
     header_bind_verifier: Option<OobHeaderBindVerifier>,
+    unseal_master_key: Option<&[u8; 32]>,
     dl_dir: &str,
 ) -> Result<OobReadOutcome, S3nomiError> {
     let validated_key = validate_single_file_download_key(clean_key)?;
@@ -846,6 +870,7 @@ fn stream_oob_object_verified_with_header_check_to_downloads_dir(
         cancel_flag,
         expected_datamap_root_blake3,
         header_bind_verifier,
+        unseal_master_key,
         part_file.file_mut()?,
     ))?;
     // Verify sealed capsule plaintext_size BEFORE sync/commit so mismatch leaves zero files.
@@ -913,7 +938,10 @@ pub fn read_oob_first_v3_chunk_preview_with_header_verify(
         if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
             return Err(S3nomiError::cancelled());
         }
-        let initial_dm = parse_autonomi_datamap_uri(&coords.datamap)?;
+        let unsealed_uri =
+            crate::s3_utils::unseal_datamap_uri_if_sealed(&coords.datamap, Some(master_key))?;
+        let initial_dm = parse_autonomi_datamap_uri(&unsealed_uri)?;
+        drop(unsealed_uri);
         let root = resolve_root_datamap(initial_dm, fetcher, policy, cancel_flag).await?;
         let index = DataMapIndex::new(&root).map_err(|e| {
             S3nomiError::out_of_band_coordinate_invalid(format!("Invalid root DataMap index: {e}"))

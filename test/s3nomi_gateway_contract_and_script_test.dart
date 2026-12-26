@@ -25,13 +25,10 @@ void main() {
   });
 
   group('s3nomi Gateway Contracts, Session Downloads Isolation & Standalone Launcher Script', () {
-    test('high entropy payload meets s3nomi zero-knowledge requirement', () {
+    test('random payload generates requested length, slices chunks, and hashes with BLAKE3', () {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(65536));
       addTearDown(payload.dispose);
       expect(payload.len(), BigInt.from(65536));
-
-      expect(payload.isEntropyValid(), isTrue);
-      expect(payload.computeEntropy(), greaterThan(7.9));
 
       final part1 = payload.sliceChunk(
         offset: BigInt.from(0),
@@ -39,7 +36,6 @@ void main() {
       );
       addTearDown(part1.dispose);
       expect(part1.len(), BigInt.from(16384));
-      expect(part1.isEntropyValid(), isTrue);
 
       final hash = payload.blake3Digest();
       expect(hash.length, equals(64));
@@ -114,28 +110,20 @@ void main() {
       );
       expect(() => validateObjectKey(key: 'docs/.gitignore'), returnsNormally);
 
-      // 4. Unencrypted ASCII fails entropy check while tiny v3 encrypted envelope passes
-      final unencryptedAscii = S3NomiPayload(
-        data: utf8.encode(
-          'The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA-99.\n',
-        ),
-      );
-      addTearDown(unencryptedAscii.dispose);
-      expect(unencryptedAscii.computeEntropy(), lessThan(6.0));
-      expect(unencryptedAscii.isEntropyValid(), isFalse);
-
+      // 4. Short plaintext seals into exact +48B v3 envelope and roundtrips cleanly
       final shortPlaintext = utf8.encode('TinyVaultKey#1');
       final shortPayload = S3NomiPayload(data: shortPlaintext);
       addTearDown(shortPayload.dispose);
-      expect(shortPayload.isEntropyValid(), isFalse);
       await shortPayload.encryptEnvelope(
         passphrase: 'MasterVaultPassphrase!2026',
         tenantId: 'test-tenant',
       );
       expect(shortPayload.len(), equals(BigInt.from(14 + 48)));
-      expect(shortPayload.computeEntropy(), greaterThan(0.0));
-      expect(shortPayload.computeEntropy(), lessThan(7.9));
-      expect(shortPayload.isEntropyValid(), isTrue);
+      await shortPayload.decryptEnvelope(
+        passphrase: 'MasterVaultPassphrase!2026',
+        tenantId: 'test-tenant',
+      );
+      expect(shortPayload.intoBytes(), equals(shortPlaintext));
 
       // 5. Per-session downloads_dir_override isolates sessions without touching host ~/Downloads
       final tempDir = Directory.systemTemp.createTempSync(

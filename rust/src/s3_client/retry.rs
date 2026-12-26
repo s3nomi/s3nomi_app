@@ -755,12 +755,17 @@ impl S3HttpClient {
         op_label: &str,
         status: http::StatusCode,
         headers: &HeaderMap,
-    ) {
+    ) -> bool {
+        let had_maintenance_hdr = if !(300..400).contains(&status.as_u16()) {
+            super::maintenance::record_maintenance_header_for_endpoint(&self.endpoint, headers)
+        } else {
+            false
+        };
         if let Some(is_devnet) = parse_devnet_gateway_header(headers) {
             record_devnet_gateway_flag_for_endpoint(&self.endpoint, is_devnet);
         }
         let Some(key) = advisory_store_key(&self.endpoint, &self.access_key) else {
-            return;
+            return had_maintenance_hdr;
         };
         let adv = parse_gateway_advisory_headers(headers);
         let clear_pending_notices = status.is_success()
@@ -780,7 +785,7 @@ impl S3HttpClient {
             && !clear_deactivation
             && !clear_shares_eligible
         {
-            return;
+            return had_maintenance_hdr;
         }
         let mut guard = gateway_advisory_store()
             .write()
@@ -790,7 +795,7 @@ impl S3HttpClient {
             && adv.deactivation_reason.is_none()
             && adv.shares_eligible.is_none()
         {
-            return;
+            return had_maintenance_hdr;
         }
         if !guard.contains_key(&key) && guard.len() >= MAX_GATEWAY_ADVISORY_STORE_ENTRIES {
             if let Some(evict_key) = guard.keys().next().cloned() {
@@ -818,6 +823,7 @@ impl S3HttpClient {
                 entry.shares_eligible = Some(false);
             }
         }
+        had_maintenance_hdr
     }
 
     pub(crate) fn classify_s3_http_error_with_headers(
@@ -1063,14 +1069,24 @@ impl S3HttpClient {
 
             match send_attempt(attempt) {
                 Ok(resp) => {
-                    self.record_advisory_headers_from_response(
+                    let status_u16 = resp.status().as_u16();
+                    let had_maintenance_hdr = self.record_advisory_headers_from_response(
                         op_label,
                         resp.status(),
                         resp.headers(),
                     );
+                    let gateway_error_without_maintenance_hdr =
+                        (status_u16 == 502 || status_u16 == 503) && !had_maintenance_hdr;
                     match handle_response(attempt, max_attempts, resp) {
                         RetryDecision::Done(val) => return Ok(val),
-                        RetryDecision::Fail(err) => return Err(err),
+                        RetryDecision::Fail(err) => {
+                            if gateway_error_without_maintenance_hdr
+                                && op_label != "S3 GET /_s3nomi/maintenance"
+                            {
+                                self.maybe_probe_maintenance_on_gateway_error();
+                            }
+                            return Err(err);
+                        }
                         RetryDecision::Retry => {
                             if attempt < max_attempts {
                                 let base_ms = 100u64 * (1 << (attempt - 1));
@@ -1082,6 +1098,11 @@ impl S3HttpClient {
                                     return Err(S3nomiError::cancelled());
                                 }
                                 continue;
+                            }
+                            if gateway_error_without_maintenance_hdr
+                                && op_label != "S3 GET /_s3nomi/maintenance"
+                            {
+                                self.maybe_probe_maintenance_on_gateway_error();
                             }
                             return Err(S3nomiError::internal(format!(
                                 "{} exceeded maximum retry attempts",

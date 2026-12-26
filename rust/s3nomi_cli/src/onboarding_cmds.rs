@@ -179,7 +179,9 @@ fn read_claim_input_bytes(raw_arg: &str) -> Result<Zeroizing<Vec<u8>>, S3nomiErr
         || trimmed
             .get(..21)
             .is_some_and(|p| p.eq_ignore_ascii_case("s3nomi://guardian/v1#"));
-    if lower_prefix_token || lower_prefix_uri || lower_prefix_guardian {
+    let is_opaque_b32 =
+        rust_lib_s3nomi_app::local_profile::is_opaque_qr_base32_token_shape(trimmed);
+    if lower_prefix_token || lower_prefix_uri || lower_prefix_guardian || is_opaque_b32 {
         eprintln!(
             "WARNING [OpSec]: Passing recovery kit tokens/URIs directly on the command line can expose secrets in process listings; prefer --input <file> (0600) or --input -"
         );
@@ -201,6 +203,9 @@ fn looks_like_qr_uri_or_svg(bytes: &[u8]) -> bool {
         return false;
     };
     let t = text.trim();
+    if rust_lib_s3nomi_app::local_profile::is_opaque_qr_base32_token_shape(t) {
+        return true;
+    }
     let lower = t.to_ascii_lowercase();
     lower.contains("s3nomi://claim/v1#")
         || lower.contains("s3nomi://guardian/v1/")

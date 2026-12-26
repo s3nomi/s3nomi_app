@@ -134,6 +134,9 @@ pub fn manifest_entry_from_object_metadata(obj: &ObjectMetadata) -> Option<Manif
     if !is_committed_datamap(&normalized_dm) {
         return None;
     }
+    let archive_dm = crate::s3_utils::strip_tenant_sealed_datamap_for_archive(&normalized_dm)
+        .map(ToString::to_string)
+        .unwrap_or(normalized_dm);
     let file_length = if obj.file_length > 0 {
         obj.file_length
     } else {
@@ -153,7 +156,7 @@ pub fn manifest_entry_from_object_metadata(obj: &ObjectMetadata) -> Option<Manif
         key: clean_key.to_string(),
         size,
         etag: String::new(),
-        datamap: normalized_dm,
+        datamap: archive_dm,
         batch_offset: obj.batch_offset,
         file_length,
         created_at,
@@ -191,6 +194,9 @@ fn canonicalize_entry_ref_for_export(
         *skipped_uncommitted = skipped_uncommitted.saturating_add(1);
         return Ok(None);
     }
+    let archive_dm = crate::s3_utils::strip_tenant_sealed_datamap_for_archive(&normalized_dm)
+        .map(ToString::to_string)
+        .unwrap_or(normalized_dm);
     let file_length = if entry.file_length > 0 {
         entry.file_length
     } else {
@@ -211,7 +217,7 @@ fn canonicalize_entry_ref_for_export(
         key: clean_key.to_string(),
         size,
         etag: normalize_etag(&entry.etag),
-        datamap: normalized_dm,
+        datamap: archive_dm,
         batch_offset: entry.batch_offset,
         file_length,
         created_at: entry.created_at.clone(),

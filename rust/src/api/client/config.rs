@@ -104,6 +104,21 @@ pub enum BucketVaultStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataMapEncryptionPostureMode {
+    TenantSealed,
+    GatewayInterop,
+    Unconfigured,
+    Unkeyed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveBucketDataMapPosture {
+    pub bucket: String,
+    pub mode: DataMapEncryptionPostureMode,
+    pub key_fingerprint_short: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PassphraseRating {
     Weak,
     Fair,
@@ -289,6 +304,42 @@ pub struct AccountNoticeItem {
     pub restore_eligible_after_ms: Option<u64>,
     #[serde(default)]
     pub acknowledged: bool,
+}
+
+/// Persistent lifecycle state of the server-wide scheduled Zulu maintenance banner.
+///
+/// Never auto-expires on wall-clock overrun; transitions strictly on explicit `all_clear`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceWindowState {
+    #[default]
+    Active,
+    AllClear,
+}
+
+/// Validated zero-PII scheduled Zulu maintenance status observed via `x-s3nomi-maintenance`,
+/// `GET /_s3nomi/maintenance`, or `GET /_s3nomi/notices`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MaintenanceWindowStatus {
+    pub state: MaintenanceWindowState,
+    pub notice_id: String,
+    pub revision: u64,
+    pub starts_at_zulu: String,
+    pub ends_at_zulu: String,
+    #[serde(default)]
+    pub announced_at_zulu: String,
+    #[serde(default)]
+    pub cleared_at_zulu: Option<String>,
+    #[serde(default)]
+    pub reason_code: String,
+    #[serde(default)]
+    pub operator_note: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub backup_manifests_reminder: bool,
+    #[serde(default)]
+    pub manifest_backup_guidance: String,
 }
 
 /// Out-of-band 1-chunk Autonomi `Verify-on-Commit` disposition (`38.1`).

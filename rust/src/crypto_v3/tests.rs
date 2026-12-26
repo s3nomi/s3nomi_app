@@ -344,6 +344,47 @@ fn test_vault_canary_v3_direct_mismatch_transplant_and_tamper_matrix() {
     }
 }
 
+#[test]
+fn sealed_vault_canary_wire_sanity_checks_magic_length_tag_and_non_constant_ciphertext() {
+    let key = [0x51u8; 32];
+    let canary = build_vault_canary_v3(key, "vault-sanity", "tenant-sanity").expect("canary");
+    assert_eq!(&canary[..4], &ENVELOPE_MAGIC_V3);
+    assert!(canary.len() > ENVELOPE_OVERHEAD_LEN + VAULT_CANARY_TRAILER_LEN);
+    let body_end = canary.len() - VAULT_CANARY_TRAILER_LEN;
+    let ct_and_tag = &canary[ENVELOPE_HEADER_LEN..body_end];
+    assert!(ct_and_tag.len() > ENVELOPE_TAG_LEN);
+    let tag = &ct_and_tag[ct_and_tag.len() - ENVELOPE_TAG_LEN..];
+    assert!(!tag.iter().all(|&b| b == 0));
+    assert!(!ct_and_tag.iter().all(|&b| b == ct_and_tag[0]));
+
+    // Ensure non-matching length, bad magic, zero tag, and constant ciphertext+tag are rejected
+    let mut bad_magic = canary.to_vec();
+    bad_magic[0] ^= 0xFF;
+    assert!(!canary::is_sealed_canary_wire_sane(
+        &bad_magic,
+        bad_magic.len()
+    ));
+    assert!(!canary::is_sealed_canary_wire_sane(
+        &canary,
+        canary.len() + 1
+    ));
+
+    let mut zero_tag = canary.to_vec();
+    let tag_start = body_end - ENVELOPE_TAG_LEN;
+    zero_tag[tag_start..body_end].fill(0);
+    assert!(!canary::is_sealed_canary_wire_sane(
+        &zero_tag,
+        zero_tag.len()
+    ));
+
+    let mut constant_body = canary.to_vec();
+    constant_body[ENVELOPE_HEADER_LEN..body_end].fill(0xAA);
+    assert!(!canary::is_sealed_canary_wire_sane(
+        &constant_body,
+        constant_body.len()
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // `32.1` atomic in-place seal (`ensure_seal_capacity`) regression tests.
 //

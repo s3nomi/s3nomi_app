@@ -662,7 +662,6 @@ fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
     //    envelope encryption on upload so download decryption succeeds.
     let high_entropy_raw =
         crate::api::payload::S3nomiPayload::new((0..4096usize).map(|i| (i & 0xFF) as u8).collect());
-    assert!(high_entropy_raw.is_entropy_valid());
     assert!(!high_entropy_raw.is_envelope_encrypted());
     let expected_bytes = high_entropy_raw.get_data().to_vec();
 
@@ -2094,7 +2093,12 @@ fn test_concurrent_download_to_downloads_folder_and_cancel_active_transfers() {
     // All 4 threads must have written distinct files and issued exactly 4 HTTP GET requests (no re-downloads on collision).
     let unique_paths: std::collections::HashSet<String> = saved_paths.iter().cloned().collect();
     assert_eq!(unique_paths.len(), 4);
-    assert_eq!(srv.request_count(), 4);
+    let get_count = srv
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.method == "GET")
+        .count();
+    assert_eq!(get_count, 4);
 
     // Verify cancel_active_transfers cancels worker sessions sharing the endpoint and resets the main session.
     let derived_key = session.derive_vault_key().unwrap();

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 
 import 's3_mock_engine.dart';
 
@@ -1934,11 +1935,11 @@ void runSharedS3nomiWireContractSuite(
         standalone: true,
         bucket: workBucket,
       );
-      if (!boundMeta.dataMap.startsWith('autonomi://')) {
+      if (!s3IsCommittedDatamap(boundMeta.dataMap)) {
         await target.triggerImmediateBatchFlush?.call();
         for (
           var i = 0;
-          i < 40 && !boundMeta.dataMap.startsWith('autonomi://');
+          i < 40 && !s3IsCommittedDatamap(boundMeta.dataMap);
           i++
         ) {
           await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -1958,7 +1959,11 @@ void runSharedS3nomiWireContractSuite(
           }
         }
       }
-      expect(boundMeta.dataMap, startsWith('autonomi://'));
+      expect(
+        s3IsCommittedDatamap(boundMeta.dataMap),
+        isTrue,
+        reason: boundMeta.dataMap,
+      );
 
       final createdReal = await ownerSession.createObjectShareLink(
         key: 'shared/aad_rebind_check.bin',
@@ -2032,11 +2037,11 @@ void runSharedS3nomiWireContractSuite(
         standalone: true,
         bucket: workBucket,
       );
-      if (!overwrittenMeta.dataMap.startsWith('autonomi://')) {
+      if (!s3IsCommittedDatamap(overwrittenMeta.dataMap)) {
         await target.triggerImmediateBatchFlush?.call();
         for (
           var i = 0;
-          i < 40 && !overwrittenMeta.dataMap.startsWith('autonomi://');
+          i < 40 && !s3IsCommittedDatamap(overwrittenMeta.dataMap);
           i++
         ) {
           await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -2056,7 +2061,11 @@ void runSharedS3nomiWireContractSuite(
           }
         }
       }
-      expect(overwrittenMeta.dataMap, startsWith('autonomi://'));
+      expect(
+        s3IsCommittedDatamap(overwrittenMeta.dataMap),
+        isTrue,
+        reason: overwrittenMeta.dataMap,
+      );
 
       final getAfterOverwrite = await wire.send(
         method: 'GET',
@@ -4335,6 +4344,470 @@ void runSharedS3nomiWireContractSuite(
           );
         } finally {
           suspWire.close();
+        }
+      });
+    });
+
+    test('Scheduled maintenance admin endpoint enforces bearer auth and strict Zulu validation', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      // Public pre-unlock endpoint rejects unexpected query parameters fail-closed.
+      final badQuery = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/maintenance',
+        query: const <String, String>{'foo': 'bar'},
+        signSigV4: false,
+      );
+      expect(badQuery.status, equals(400), reason: badQuery.bodyText);
+
+      final secretQuery = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/maintenance',
+        query: const <String, String>{'secret_key': 'leaked'},
+        signSigV4: false,
+      );
+      expect(secretQuery.status, equals(403), reason: secretQuery.bodyText);
+
+      // Missing and invalid bearer tokens are rejected before body parsing.
+      final unauthGet = await wire.send(
+        method: 'GET',
+        path: '/_s3nomi/admin/maintenance',
+        signSigV4: false,
+      );
+      expect(unauthGet.status, anyOf(401, 403), reason: unauthGet.bodyText);
+
+      final unauthPost = await wire.send(
+        method: 'POST',
+        path: '/_s3nomi/admin/maintenance',
+        signSigV4: false,
+        headers: const <String, String>{'content-type': 'application/json'},
+        body: utf8.encode('{not-valid-json'),
+      );
+      expect(unauthPost.status, anyOf(401, 403), reason: unauthPost.bodyText);
+
+      final badTokenPost = await wire.send(
+        method: 'POST',
+        path: '/_s3nomi/admin/maintenance',
+        signSigV4: false,
+        headers: const <String, String>{
+          'authorization': 'Bearer wrong_maintenance_admin_token',
+          'content-type': 'application/json',
+        },
+        body: utf8.encode('{not-valid-json'),
+      );
+      expect(
+        badTokenPost.status,
+        anyOf(401, 403),
+        reason: badTokenPost.bodyText,
+      );
+
+      await _withContractAdminToken(target, wire, (adminToken) async {
+        final adminHeaders = <String, String>{
+          'authorization': 'Bearer $adminToken',
+          'content-type': 'application/json',
+        };
+        final beforeResp = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/admin/maintenance',
+          signSigV4: false,
+          headers: <String, String>{'authorization': 'Bearer $adminToken'},
+        );
+        expect(beforeResp.status, equals(200), reason: beforeResp.bodyText);
+        expect(beforeResp.headers['cache-control'], equals('no-store'));
+        expect(beforeResp.headers['x-content-type-options'], equals('nosniff'));
+        expect(beforeResp.headers.containsKey('x-s3nomi-maintenance'), isFalse);
+        final beforeBody = beforeResp.bodyText;
+
+        final oversizedPost = await wire.send(
+          method: 'POST',
+          path: '/_s3nomi/admin/maintenance',
+          signSigV4: false,
+          headers: adminHeaders,
+          body: Uint8List(65537),
+        );
+        expect(
+          oversizedPost.status,
+          equals(413),
+          reason: oversizedPost.bodyText,
+        );
+
+        final tooLongNote = 'n' * 281;
+        final invalidPayloads = <String>[
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+            'extra': 1,
+          }),
+          jsonEncode(<String, Object?>{'action': 'bogus'}),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00+00:00',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-02-29T02:00:00Z',
+            'ends_at_zulu': '2026-03-01T02:00:00Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T04:00:00Z',
+            'ends_at_zulu': '2026-12-27T02:00:00Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T02:00:00Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-20T00:00:00Z',
+            'ends_at_zulu': '2026-12-27T00:00:01Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+            'reason_code': 'arbitrary_reason',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+            'operator_note': tooLongNote,
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+            'operator_note': 'unsafe <script> tag',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+            'operator_note': 'line1\nline2',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+            'operator_note': 'injected;rev=999',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'all_clear',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'all_clear',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+          }),
+          jsonEncode(<String, Object?>{
+            'action': 'all_clear',
+            'reason_code': 'scheduled_maintenance',
+          }),
+        ];
+
+        for (final payload in invalidPayloads) {
+          final badResp = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/maintenance',
+            signSigV4: false,
+            headers: adminHeaders,
+            body: utf8.encode(payload),
+          );
+          expect(
+            badResp.status,
+            equals(400),
+            reason:
+                'Expected 400 for payload $payload; got ${badResp.status} ${badResp.bodyText}',
+          );
+          expect(badResp.headers.containsKey('x-s3nomi-maintenance'), isFalse);
+        }
+
+        final afterResp = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/admin/maintenance',
+          signSigV4: false,
+          headers: <String, String>{'authorization': 'Bearer $adminToken'},
+        );
+        expect(afterResp.status, equals(200), reason: afterResp.bodyText);
+        expect(afterResp.bodyText, equals(beforeBody));
+      });
+    });
+
+    test('Scheduled maintenance announce propagates to public, notices, and passive headers until all_clear', () async {
+      final target = await resolveTarget();
+      await target.beforeEachTest?.call();
+      final wire = _WireSigV4Client(target);
+      addTearDown(wire.close);
+
+      await _withContractAdminToken(target, wire, (adminToken) async {
+        final adminHeaders = <String, String>{
+          'authorization': 'Bearer $adminToken',
+          'content-type': 'application/json',
+        };
+        final initialAdmin = await wire.send(
+          method: 'GET',
+          path: '/_s3nomi/admin/maintenance',
+          signSigV4: false,
+          headers: <String, String>{'authorization': 'Bearer $adminToken'},
+        );
+        expect(initialAdmin.status, equals(200), reason: initialAdmin.bodyText);
+        final initialJson =
+            jsonDecode(initialAdmin.bodyText) as Map<String, dynamic>;
+        final baselineRevision =
+            ((initialJson['maintenance'] as Map<String, dynamic>?)?['revision']
+                as int?) ??
+            0;
+
+        try {
+          const startZulu = '2020-01-01T02:00:00Z';
+          const endZulu = '2020-01-01T04:00:00Z';
+          final announceResp = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/maintenance',
+            signSigV4: false,
+            headers: adminHeaders,
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{
+                'action': 'announce',
+                'starts_at_zulu': startZulu,
+                'ends_at_zulu': endZulu,
+                'reason_code': 'os_kernel_upgrade',
+                'operator_note': 'Kernel reboot window',
+              }),
+            ),
+          );
+          expect(
+            announceResp.status,
+            equals(200),
+            reason: announceResp.bodyText,
+          );
+          expect(
+            announceResp.headers.containsKey('x-s3nomi-maintenance'),
+            isFalse,
+          );
+          final annJson =
+              jsonDecode(announceResp.bodyText) as Map<String, dynamic>;
+          expect(annJson['status'], equals('ok'));
+          final annMaint = annJson['maintenance'] as Map<String, dynamic>;
+          final noticeId = annMaint['notice_id'] as String;
+          final announcedRev = annMaint['revision'] as int;
+          expect(annMaint['state'], equals('active'));
+          expect(announcedRev, equals(baselineRevision + 1));
+          expect(annMaint['starts_at_zulu'], equals(startZulu));
+          expect(annMaint['ends_at_zulu'], equals(endZulu));
+          expect(annMaint['cleared_at_zulu'], isNull);
+          expect(annMaint['reason_code'], equals('os_kernel_upgrade'));
+          expect(annMaint['operator_note'], equals('Kernel reboot window'));
+          expect(annMaint['backup_manifests_reminder'], isTrue);
+          final guidance = annMaint['manifest_backup_guidance'] as String;
+          expect(guidance, contains('.s3nomi-manifest.v3'));
+          expect(guidance, contains('.ndjson'));
+          final summary = annMaint['summary'] as String;
+          expect(summary, contains(startZulu));
+          expect(summary, contains(endZulu));
+          expect(summary, contains('Kernel reboot window'));
+
+          final expectedActiveHeader =
+              'active;id=$noticeId;rev=$announcedRev;start=$startZulu;end=$endZulu;backup_manifests=true';
+
+          // Unauthenticated pre-unlock endpoint surfaces active notice and passive header.
+          final pubResp = await wire.send(
+            method: 'GET',
+            path: '/_s3nomi/maintenance',
+            signSigV4: false,
+          );
+          expect(pubResp.status, equals(200), reason: pubResp.bodyText);
+          expect(pubResp.headers['cache-control'], equals('no-store'));
+          expect(pubResp.headers['x-content-type-options'], equals('nosniff'));
+          expect(pubResp.headers['referrer-policy'], equals('no-referrer'));
+          expect(
+            pubResp.headers['x-s3nomi-maintenance'],
+            equals(expectedActiveHeader),
+          );
+          final pubJson = jsonDecode(pubResp.bodyText) as Map<String, dynamic>;
+          expect(pubJson['maintenance'], equals(annMaint));
+
+          // Authenticated notices endpoint includes maintenance alongside tenant notices.
+          final noticesResp = await wire.send(
+            method: 'GET',
+            path: '/_s3nomi/notices',
+          );
+          expect(noticesResp.status, equals(200), reason: noticesResp.bodyText);
+          expect(
+            noticesResp.headers['x-s3nomi-maintenance'],
+            equals(expectedActiveHeader),
+          );
+          final noticesJson =
+              jsonDecode(noticesResp.bodyText) as Map<String, dynamic>;
+          expect(noticesJson['maintenance'], equals(annMaint));
+
+          // Standard S3 data/control-plane responses carry the passive maintenance header.
+          final listResp = await wire.send(method: 'GET', path: '/');
+          expect(listResp.status, equals(200), reason: listResp.bodyText);
+          expect(
+            listResp.headers['x-s3nomi-maintenance'],
+            equals(expectedActiveHeader),
+          );
+
+          // Tenant notice acknowledgement cannot dismiss the server-wide maintenance banner.
+          final ackResp = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/notices/$noticeId/ack',
+          );
+          expect(ackResp.status, equals(404), reason: ackResp.bodyText);
+          final afterAckPub = await wire.send(
+            method: 'GET',
+            path: '/_s3nomi/maintenance',
+            signSigV4: false,
+          );
+          expect(afterAckPub.status, equals(200));
+          expect(
+            afterAckPub.headers['x-s3nomi-maintenance'],
+            equals(expectedActiveHeader),
+          );
+          final afterAckJson =
+              jsonDecode(afterAckPub.bodyText) as Map<String, dynamic>;
+          expect(afterAckJson['maintenance'], equals(annMaint));
+
+          // Re-announcement bumps revision monotonically and defaults reason_code.
+          const startTwo = '2026-12-27T01:00:00Z';
+          const endTwo = '2026-12-27T03:00:00Z';
+          final reannounceResp = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/maintenance',
+            signSigV4: false,
+            headers: adminHeaders,
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{
+                'action': 'announce',
+                'starts_at_zulu': startTwo,
+                'ends_at_zulu': endTwo,
+              }),
+            ),
+          );
+          expect(
+            reannounceResp.status,
+            equals(200),
+            reason: reannounceResp.bodyText,
+          );
+          final reannJson =
+              jsonDecode(reannounceResp.bodyText) as Map<String, dynamic>;
+          final reannMaint = reannJson['maintenance'] as Map<String, dynamic>;
+          final reannId = reannMaint['notice_id'] as String;
+          final reannRev = reannMaint['revision'] as int;
+          expect(reannMaint['state'], equals('active'));
+          expect(reannRev, equals(announcedRev + 1));
+          expect(reannMaint['reason_code'], equals('scheduled_maintenance'));
+          expect(reannMaint.containsKey('operator_note'), isFalse);
+          expect(reannMaint['backup_manifests_reminder'], isTrue);
+          expect(
+            (await wire.send(
+              method: 'GET',
+              path: '/_s3nomi/maintenance',
+              signSigV4: false,
+            )).headers['x-s3nomi-maintenance'],
+            equals(
+              'active;id=$reannId;rev=$reannRev;start=$startTwo;end=$endTwo;backup_manifests=true',
+            ),
+          );
+
+          // Explicit all_clear transitions deterministically and updates passive header.
+          final clearResp = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/maintenance',
+            signSigV4: false,
+            headers: adminHeaders,
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{
+                'action': 'all_clear',
+                'note': 'Post-maintenance checks passed',
+              }),
+            ),
+          );
+          expect(clearResp.status, equals(200), reason: clearResp.bodyText);
+          final clearJson =
+              jsonDecode(clearResp.bodyText) as Map<String, dynamic>;
+          final clearMaint = clearJson['maintenance'] as Map<String, dynamic>;
+          final clearRev = clearMaint['revision'] as int;
+          final clearedAt = clearMaint['cleared_at_zulu'] as String;
+          expect(clearMaint['state'], equals('all_clear'));
+          expect(clearMaint['notice_id'], equals(reannId));
+          expect(clearRev, equals(reannRev + 1));
+          expect(clearMaint['backup_manifests_reminder'], isFalse);
+          expect(
+            clearMaint['operator_note'],
+            equals('Post-maintenance checks passed'),
+          );
+          expect(clearedAt.endsWith('Z'), isTrue);
+
+          final expectedClearHeader =
+              'all_clear;id=$reannId;rev=$clearRev;cleared=$clearedAt';
+          final pubClear = await wire.send(
+            method: 'GET',
+            path: '/_s3nomi/maintenance',
+            signSigV4: false,
+          );
+          expect(pubClear.status, equals(200));
+          expect(
+            pubClear.headers['x-s3nomi-maintenance'],
+            equals(expectedClearHeader),
+          );
+          final noticesClear = await wire.send(
+            method: 'GET',
+            path: '/_s3nomi/notices',
+          );
+          expect(noticesClear.status, equals(200));
+          expect(
+            noticesClear.headers['x-s3nomi-maintenance'],
+            equals(expectedClearHeader),
+          );
+          expect(
+            (jsonDecode(noticesClear.bodyText)
+                as Map<String, dynamic>)['maintenance'],
+            equals(clearMaint),
+          );
+
+          // Repeat all_clear is idempotent without incrementing revision.
+          final repeatClear = await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/maintenance',
+            signSigV4: false,
+            headers: adminHeaders,
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{'action': 'all_clear'}),
+            ),
+          );
+          expect(repeatClear.status, equals(200), reason: repeatClear.bodyText);
+          final repeatMaint =
+              (jsonDecode(repeatClear.bodyText)
+                      as Map<String, dynamic>)['maintenance']
+                  as Map<String, dynamic>;
+          expect(repeatMaint, equals(clearMaint));
+        } finally {
+          await wire.send(
+            method: 'POST',
+            path: '/_s3nomi/admin/maintenance',
+            signSigV4: false,
+            headers: adminHeaders,
+            body: utf8.encode(
+              jsonEncode(<String, Object?>{'action': 'all_clear'}),
+            ),
+          );
         }
       });
     });

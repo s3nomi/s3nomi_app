@@ -252,6 +252,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AccountNoticeItem dco_decode_account_notice_item(dynamic raw);
 
   @protected
+  ActiveBucketDataMapPosture dco_decode_active_bucket_data_map_posture(
+    dynamic raw,
+  );
+
+  @protected
   AppColorPreset dco_decode_app_color_preset(dynamic raw);
 
   @protected
@@ -288,6 +293,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LocalServerInfo dco_decode_box_autoadd_local_server_info(dynamic raw);
+
+  @protected
+  MaintenanceWindowStatus dco_decode_box_autoadd_maintenance_window_status(
+    dynamic raw,
+  );
 
   @protected
   ObjectMetadata dco_decode_box_autoadd_object_metadata(dynamic raw);
@@ -337,6 +347,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CreatedShareLink dco_decode_created_share_link(dynamic raw);
+
+  @protected
+  DataMapEncryptionPostureMode dco_decode_data_map_encryption_posture_mode(
+    dynamic raw,
+  );
 
   @protected
   DiagnosticLogEntry dco_decode_diagnostic_log_entry(dynamic raw);
@@ -409,6 +424,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LocalServerInfo dco_decode_local_server_info(dynamic raw);
 
   @protected
+  MaintenanceWindowState dco_decode_maintenance_window_state(dynamic raw);
+
+  @protected
+  MaintenanceWindowStatus dco_decode_maintenance_window_status(dynamic raw);
+
+  @protected
   MintedGuardianSetSummary dco_decode_minted_guardian_set_summary(dynamic raw);
 
   @protected
@@ -447,6 +468,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LocalServerInfo? dco_decode_opt_box_autoadd_local_server_info(dynamic raw);
+
+  @protected
+  MaintenanceWindowStatus? dco_decode_opt_box_autoadd_maintenance_window_status(
+    dynamic raw,
+  );
 
   @protected
   ObjectMetadata? dco_decode_opt_box_autoadd_object_metadata(dynamic raw);
@@ -778,6 +804,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ActiveBucketDataMapPosture sse_decode_active_bucket_data_map_posture(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   AppColorPreset sse_decode_app_color_preset(SseDeserializer deserializer);
 
   @protected
@@ -820,6 +851,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LocalServerInfo sse_decode_box_autoadd_local_server_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MaintenanceWindowStatus sse_decode_box_autoadd_maintenance_window_status(
     SseDeserializer deserializer,
   );
 
@@ -883,6 +919,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CreatedShareLink sse_decode_created_share_link(SseDeserializer deserializer);
+
+  @protected
+  DataMapEncryptionPostureMode sse_decode_data_map_encryption_posture_mode(
+    SseDeserializer deserializer,
+  );
 
   @protected
   DiagnosticLogEntry sse_decode_diagnostic_log_entry(
@@ -977,6 +1018,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LocalServerInfo sse_decode_local_server_info(SseDeserializer deserializer);
 
   @protected
+  MaintenanceWindowState sse_decode_maintenance_window_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MaintenanceWindowStatus sse_decode_maintenance_window_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MintedGuardianSetSummary sse_decode_minted_guardian_set_summary(
     SseDeserializer deserializer,
   );
@@ -1025,6 +1076,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LocalServerInfo? sse_decode_opt_box_autoadd_local_server_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MaintenanceWindowStatus? sse_decode_opt_box_autoadd_maintenance_window_status(
     SseDeserializer deserializer,
   );
 
@@ -1430,6 +1486,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_active_bucket_data_map_posture(
+    ActiveBucketDataMapPosture self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_app_color_preset(
     AppColorPreset self,
     SseSerializer serializer,
@@ -1483,6 +1545,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_local_server_info(
     LocalServerInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_maintenance_window_status(
+    MaintenanceWindowStatus self,
     SseSerializer serializer,
   );
 
@@ -1561,6 +1629,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_created_share_link(
     CreatedShareLink self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_data_map_encryption_posture_mode(
+    DataMapEncryptionPostureMode self,
     SseSerializer serializer,
   );
 
@@ -1682,6 +1756,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_maintenance_window_state(
+    MaintenanceWindowState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_maintenance_window_status(
+    MaintenanceWindowStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_minted_guardian_set_summary(
     MintedGuardianSetSummary self,
     SseSerializer serializer,
@@ -1741,6 +1827,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_local_server_info(
     LocalServerInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_maintenance_window_status(
+    MaintenanceWindowStatus? self,
     SseSerializer serializer,
   );
 

@@ -41,6 +41,70 @@ pub trait ChunkFetcher: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Option<Bytes>, S3nomiError>> + Send + 'a>>;
 }
 
+#[inline]
+fn is_chunk_not_found_error(err: &S3nomiError) -> bool {
+    err.code == S3nomiErrorCode::NotFound
+        && matches!(
+            crate::s3_client::parse_structured_http_error_prefix(&err.message),
+            Some((404, Some("ChunkNotFound")))
+        )
+}
+
+/// Returns `true` when an error returned by `GET /_s3nomi/chunks/{xorname}` indicates the gateway
+/// does not implement the blind chunk proxy endpoint (HTTP `405`/`501`, or a plain `404` /
+/// generic JSON `NotFound` without structured `ChunkNotFound` or `NoSuchBucket`).
+pub fn is_blind_chunks_endpoint_unsupported(err: &S3nomiError) -> bool {
+    let Some((status, code)) = crate::s3_client::parse_structured_http_error_prefix(&err.message)
+    else {
+        return false;
+    };
+    if status == 501 || status == 405 {
+        return true;
+    }
+    status == 404
+        && err.code == S3nomiErrorCode::NotFound
+        && matches!(code, None | Some("NotFound"))
+}
+
+/// Object-blind HTTPS chunk fetcher backed by SigV4-authenticated `GET /_s3nomi/chunks/{xorname_hex}`.
+///
+/// Routes automatically through `S3HttpClient`'s configured `HTTPS_PROXY` / `ALL_PROXY` / SOCKS5 /
+/// Tor transport while verifying `self_encryption::hash::content_hash(&bytes) == addr` on every
+/// returned chunk so a malicious or compromised gateway cannot inject corrupted bytes.
+pub struct HttpGatewayChunkFetcher {
+    client: crate::s3_client::S3HttpClient,
+}
+
+impl HttpGatewayChunkFetcher {
+    pub fn new(client: crate::s3_client::S3HttpClient) -> Self {
+        Self { client }
+    }
+}
+
+impl ChunkFetcher for HttpGatewayChunkFetcher {
+    fn fetch_chunk<'a>(
+        &'a self,
+        addr: XorName,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Bytes>, S3nomiError>> + Send + 'a>> {
+        let client = self.client.clone();
+        let xorname_hex = hex::encode(addr);
+        Box::pin(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                client.fetch_encrypted_autonomi_chunk(&xorname_hex)
+            })
+            .await
+            .map_err(|e| {
+                S3nomiError::internal(format!("Blind chunk fetch worker task failed: {e}"))
+            })?;
+            match res {
+                Ok(bytes) => Ok(Some(Bytes::from(bytes))),
+                Err(e) if is_chunk_not_found_error(&e) => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
+    }
+}
+
 /// Configurable retry, backoff, idle-timeout, and bounded prefetch window policy (`34.2`).
 #[derive(Debug, Clone, Copy)]
 pub struct OobRangeRetryPolicy {
@@ -163,6 +227,11 @@ pub fn parse_autonomi_datamap_uri(raw: &str) -> Result<DataMap, S3nomiError> {
     if trimmed.starts_with("enc:") || trimmed.starts_with("raw:") {
         return Err(S3nomiError::out_of_band_coordinate_invalid(
             "Server-sealed datamap token cannot be resolved client-side without decrypted DataMap coordinates",
+        ));
+    }
+    if crate::s3_utils::is_tenant_sealed_datamap(trimmed) {
+        return Err(S3nomiError::out_of_band_coordinate_invalid(
+            "Tenant-sealed s3dm1: DataMap must be unsealed client-side with master_key before parsing",
         ));
     }
     if trimmed == "autonomi://"

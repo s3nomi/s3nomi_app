@@ -1184,7 +1184,7 @@ class _GuardianRecoverySheetState extends State<GuardianRecoverySheet> {
             minLines: 1,
             maxLines: 3,
             labelText: l10n.guardianManualShareUriLabel,
-            hintText: 'S3NOMI://GUARDIAN/V1/...',
+            hintText: l10n.guardianManualShareUriHint,
             materialIcon: Icons.qr_code_2_outlined,
           ),
         ),

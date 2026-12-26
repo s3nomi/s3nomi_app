@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -17,13 +18,16 @@ import '../transfers/folder_upload_coordinator.dart';
 import '../transfers/single_file_transfer_service.dart';
 import '../transfers/worker_batch_runner.dart' show nextTransferGroupId;
 import '../utils/accessibility.dart';
+import '../utils/android_saf_bridge.dart';
 import '../utils/app_persistence.dart';
+import '../utils/apple_storage_bridge.dart';
 import '../utils/diagnostic_logger.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
 import '../widgets/adaptive/adaptive_action_menu.dart';
 import '../widgets/adaptive/adaptive_context.dart';
+import '../widgets/maintenance_window_banner.dart';
 import 'explorer/explorer_breadcrumbs.dart';
 import 'explorer/explorer_catalog_controller.dart';
 import 'explorer/explorer_dialogs.dart';
@@ -59,6 +63,15 @@ class StorageExplorerView extends StatefulWidget {
   final VoidCallback? onRequireUnlock;
   final bool isActive;
 
+  /// Optional test hook overriding the save-location picker when triggering
+  /// manifest backup from the scheduled maintenance banner.
+  @visibleForTesting
+  static Future<String?> Function({
+    required String dialogTitle,
+    required String fileName,
+  })?
+  debugSaveMaintenanceManifestPathPicker;
+
   const StorageExplorerView({
     super.key,
     required this.session,
@@ -78,6 +91,10 @@ class StorageExplorerView extends StatefulWidget {
 
 const int _maxUploadWorkers = 4;
 
+class _AbortedBySessionChangeException implements Exception {
+  const _AbortedBySessionChangeException();
+}
+
 class _StorageExplorerViewState extends State<StorageExplorerView> {
   final ExplorerFocusRegistry _focusRegistry = ExplorerFocusRegistry();
   final ValueNotifier<bool> _isDraggingNotifier = ValueNotifier<bool>(false);
@@ -89,6 +106,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   late final FolderDownloadCoordinator _folderDownloads;
   late final ExplorerDropHandler _dropHandler;
   bool _isRescuingLapsedSubscription = false;
+  bool _isBackingUpMaintenanceManifest = false;
+  MaintenanceWindowStatus? _maintenanceWindow;
+  int _maintenanceProbeGeneration = 0;
   int? _dismissedPendingNoticesAtCount;
 
   int get debugCachedFocusNodeCount => _focusRegistry.cachedNodeCount;
@@ -197,12 +217,298 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   bool _isSameBucketSession(String bucket, int generation) =>
       mounted && _catalog.isSameBucketGeneration(bucket, generation);
 
+  static MaintenanceWindowStatus? _safeCurrentMaintenanceWindow(
+    S3NomiSession session,
+  ) {
+    if (session.isDisposed) return null;
+    try {
+      return session.currentMaintenanceWindow();
+    } on NoSuchMethodError {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _syncMaintenanceWindowFromSession({bool notify = false}) {
+    final next = _safeCurrentMaintenanceWindow(widget.session);
+    if (_maintenanceWindow != next) {
+      if (notify && mounted) {
+        setState(() {
+          _maintenanceWindow = next;
+        });
+      } else {
+        _maintenanceWindow = next;
+      }
+    }
+  }
+
+  bool _safeHasPendingGuardianOfflineManifest() {
+    if (widget.session.isDisposed) return false;
+    try {
+      return widget.session.hasPendingGuardianOfflineManifest();
+    } on NoSuchMethodError {
+      return false;
+    }
+  }
+
+  Future<void> _probeMaintenanceWindowInBackground() async {
+    if (!mounted || widget.session.isDisposed) return;
+    if (_isReadOnlyOobRecovery || _safeHasPendingGuardianOfflineManifest()) {
+      return;
+    }
+    final capturedSession = widget.session;
+    final gen = ++_maintenanceProbeGeneration;
+    try {
+      final result = await capturedSession.probeMaintenanceWindow(
+        endpointOverride: null,
+      );
+      if (!mounted ||
+          gen != _maintenanceProbeGeneration ||
+          !identical(widget.session, capturedSession) ||
+          capturedSession.isDisposed) {
+        return;
+      }
+      final next = result ?? _safeCurrentMaintenanceWindow(capturedSession);
+      if (_maintenanceWindow != next) {
+        setState(() {
+          _maintenanceWindow = next;
+        });
+      }
+    } on NoSuchMethodError {
+      return;
+    } catch (_) {
+      if (!mounted ||
+          gen != _maintenanceProbeGeneration ||
+          !identical(widget.session, capturedSession) ||
+          capturedSession.isDisposed) {
+        return;
+      }
+      _syncMaintenanceWindowFromSession(notify: true);
+    }
+  }
+
+  static String _suggestedMaintenanceManifestFilename(
+    S3NomiSession session,
+    RecoveryManifestExportFormat format,
+  ) {
+    final rawBucket = session.isDisposed ? '' : session.currentBucket().trim();
+    final safeBucket = rawBucket.isEmpty
+        ? 'bucket'
+        : rawBucket.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final ext = format == RecoveryManifestExportFormat.sealedV3
+        ? '.s3nomi-manifest.v3'
+        : '.manifest.ndjson';
+    return 's3nomi-$safeBucket$ext';
+  }
+
+  static String _normalizeMaintenanceManifestTargetPath(
+    String rawPath,
+    RecoveryManifestExportFormat format,
+  ) {
+    final trimmed = rawPath.trim();
+    final lastSep = trimmed.lastIndexOf(RegExp(r'[/\\]'));
+    final leaf = lastSep >= 0 ? trimmed.substring(lastSep + 1) : trimmed;
+    if (leaf.isNotEmpty && !leaf.contains('.')) {
+      final ext = format == RecoveryManifestExportFormat.sealedV3
+          ? '.s3nomi-manifest.v3'
+          : '.manifest.ndjson';
+      return '$trimmed$ext';
+    }
+    return trimmed;
+  }
+
+  Future<void> _handleBackUpManifestForMaintenance() async {
+    if (_isBackingUpMaintenanceManifest ||
+        !mounted ||
+        widget.session.isDisposed) {
+      return;
+    }
+    const format = RecoveryManifestExportFormat.sealedV3;
+    final capturedSession = widget.session;
+    final initialBucket = _catalog.selectedBucket;
+    final initialBucketGen = _catalog.bucketSwitchGeneration;
+    bool isStillValidSession() =>
+        mounted &&
+        _isSameBucketSession(initialBucket, initialBucketGen) &&
+        identical(widget.session, capturedSession) &&
+        !capturedSession.isDisposed;
+    setState(() => _isBackingUpMaintenanceManifest = true);
+    try {
+      String? savedTarget;
+      var exportedCount = 0;
+      final debugPicker =
+          StorageExplorerView.debugSaveMaintenanceManifestPathPicker;
+      final suggested = _suggestedMaintenanceManifestFilename(
+        capturedSession,
+        format,
+      );
+
+      if (debugPicker == null && AppleStorageBridge.isIOSPlatform) {
+        final iosExport = await AppleStorageBridge.exportRecoveryManifestOnIOS(
+          session: capturedSession,
+          format: format,
+          suggestedFileName: suggested,
+          isStillValidSession: isStillValidSession,
+        );
+        savedTarget = iosExport.savedPath;
+        exportedCount = iosExport.exportedEntries;
+      } else if (debugPicker == null && kIsWeb) {
+        final saved = await saveProducedBytesInteractiveOnWeb<int>(
+          suggestedFileName: suggested,
+          produceBytes: () async {
+            if (!isStillValidSession()) {
+              throw const _AbortedBySessionChangeException();
+            }
+            final bundle = await capturedSession
+                .exportBucketRecoveryManifestToBytes(format: format);
+            if (!isStillValidSession()) {
+              bundle.archiveBytes.fillRange(0, bundle.archiveBytes.length, 0);
+              throw const _AbortedBySessionChangeException();
+            }
+            return (
+              bytes: bundle.archiveBytes,
+              meta: bundle.exportedEntries.toInt(),
+            );
+          },
+        );
+        if (saved == null) return;
+        savedTarget = saved.savedTarget;
+        exportedCount = saved.meta;
+      } else if (debugPicker == null && AndroidSafBridge.isAndroidPlatform) {
+        final saved =
+            await AndroidSafBridge.saveProducedBytesViaSafDocument<int>(
+              suggestedFileName: suggested,
+              produceBytes: () async {
+                if (!isStillValidSession()) {
+                  throw const _AbortedBySessionChangeException();
+                }
+                final bundle = await capturedSession
+                    .exportBucketRecoveryManifestToBytes(format: format);
+                if (!isStillValidSession()) {
+                  bundle.archiveBytes.fillRange(
+                    0,
+                    bundle.archiveBytes.length,
+                    0,
+                  );
+                  throw const _AbortedBySessionChangeException();
+                }
+                return (
+                  bytes: bundle.archiveBytes,
+                  meta: bundle.exportedEntries.toInt(),
+                );
+              },
+            );
+        if (saved == null) return;
+        savedTarget = saved.savedTarget;
+        exportedCount = saved.meta;
+      } else {
+        final dialogTitle =
+            context.l10n.scheduledMaintenanceBackupManifestButton;
+        final String? chosenPath;
+        if (debugPicker != null) {
+          chosenPath = await debugPicker(
+            dialogTitle: dialogTitle,
+            fileName: suggested,
+          );
+        } else {
+          final selectedDir = await FilePicker.getDirectoryPath(
+            dialogTitle: dialogTitle,
+          );
+          if (selectedDir == null || selectedDir.trim().isEmpty) {
+            chosenPath = null;
+          } else {
+            final cleanDir = selectedDir.trim().replaceFirst(
+              RegExp(r'[/\\]+$'),
+              '',
+            );
+            chosenPath = '$cleanDir/$suggested';
+          }
+        }
+        if (!isStillValidSession()) {
+          return;
+        }
+        if (chosenPath == null || chosenPath.trim().isEmpty) {
+          return;
+        }
+        final targetPath = _normalizeMaintenanceManifestTargetPath(
+          chosenPath,
+          format,
+        );
+        var allowOverwrite = false;
+        if (localFileExistsSync(targetPath)) {
+          if (!mounted || !isStillValidSession()) {
+            return;
+          }
+          final confirmed = await confirmOverwriteFilesDialog(
+            context: context,
+            isCupertino: _isCupertino,
+            isFluent: _isFluent,
+            conflictCount: 1,
+            targetBaseDirPath: targetPath,
+          );
+          if (!confirmed || !isStillValidSession()) {
+            return;
+          }
+          allowOverwrite = true;
+        }
+        final exported = await capturedSession
+            .exportBucketRecoveryManifestToPath(
+              targetPath: targetPath,
+              format: format,
+              overwrite: allowOverwrite,
+            );
+        savedTarget = exported.savedPath;
+        exportedCount = exported.exportedEntries.toInt();
+      }
+
+      if (!mounted ||
+          !isStillValidSession() ||
+          savedTarget == null ||
+          savedTarget.isEmpty) {
+        return;
+      }
+      final msg = context.l10n.recoveryManifestExportedSnackbar(
+        exportedCount,
+        savedTarget,
+      );
+      AppAccessibility.announce(context, msg);
+      ScaffoldMessenger.maybeOf(context)
+        ?..removeCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(msg)));
+    } on _AbortedBySessionChangeException {
+      return;
+    } catch (e, st) {
+      AppDiagnosticLogger.instance.recordOperationalError(
+        e,
+        source: 'maintenance_manifest_backup',
+        stackTrace: st,
+      );
+      if (!mounted || !isStillValidSession()) return;
+      final formatted = S3nomiErrorFormatter.format(e, context.l10n);
+      AppAccessibility.announce(context, formatted);
+      ScaffoldMessenger.maybeOf(context)
+        ?..removeCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(formatted),
+            backgroundColor: Colors.red.shade800,
+          ),
+        );
+    } finally {
+      if (mounted) {
+        setState(() => _isBackingUpMaintenanceManifest = false);
+      }
+    }
+  }
+
   void _handleControllerChanged() {
     if (!mounted) return;
     if (!widget.session.isDisposed &&
         widget.session.pendingAccountNoticesCount() == 0) {
       _dismissedPendingNoticesAtCount = null;
     }
+    _syncMaintenanceWindowFromSession();
     setState(() {});
   }
 
@@ -420,7 +726,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       syncGatewayAfterDrop: () => _loadStateFromRust(syncGateway: true),
     );
 
+    _syncMaintenanceWindowFromSession();
     unawaited(_loadStateFromRust(syncGateway: widget.isActive));
+    unawaited(_probeMaintenanceWindowInBackground());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _focusRegistry.restoreInitialExplorerFocus(
@@ -441,7 +749,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     final sessionChanged = !identical(oldWidget.session, widget.session);
     if (sessionChanged) {
+      _maintenanceProbeGeneration++;
       _dismissedPendingNoticesAtCount = null;
+      _syncMaintenanceWindowFromSession();
+      unawaited(_probeMaintenanceWindowInBackground());
     }
     final nextBucket =
         widget.selectedBucket ??
@@ -528,37 +839,45 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     bool syncGateway = true,
     bool showSyncErrorSnackBar = false,
   }) {
-    return _catalog.loadStateFromRust(
-      syncGateway: syncGateway,
-      showSyncErrorSnackBar: showSyncErrorSnackBar,
-      formatSyncError: (err) => mounted
-          ? S3nomiErrorFormatter.format(err, context.l10n, singleLine: true)
-          : S3nomiErrorFormatter.cleanMessage(err),
-      onSyncError: (cleanErr, {required changed, required showSnackBar}) {
-        if (!mounted) return;
-        if (changed || showSnackBar) {
-          AppAccessibility.announce(
-            context,
-            context.l10n.gatewaySyncFailedMessage(cleanErr),
-          );
-        }
-        if (showSnackBar) {
-          final messenger = ScaffoldMessenger.maybeOf(context);
-          messenger?.clearSnackBars();
-          messenger?.showSnackBar(
-            SnackBar(
-              key: AppKeys.snackbarGatewaySyncError,
-              content: Text(
+    return _catalog
+        .loadStateFromRust(
+          syncGateway: syncGateway,
+          showSyncErrorSnackBar: showSyncErrorSnackBar,
+          formatSyncError: (err) => mounted
+              ? S3nomiErrorFormatter.format(err, context.l10n, singleLine: true)
+              : S3nomiErrorFormatter.cleanMessage(err),
+          onSyncError: (cleanErr, {required changed, required showSnackBar}) {
+            if (!mounted) return;
+            _syncMaintenanceWindowFromSession(notify: true);
+            unawaited(_probeMaintenanceWindowInBackground());
+            if (changed || showSnackBar) {
+              AppAccessibility.announce(
+                context,
                 context.l10n.gatewaySyncFailedMessage(cleanErr),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              backgroundColor: Colors.red.shade800,
-            ),
-          );
-        }
-      },
-    );
+              );
+            }
+            if (showSnackBar) {
+              final messenger = ScaffoldMessenger.maybeOf(context);
+              messenger?.clearSnackBars();
+              messenger?.showSnackBar(
+                SnackBar(
+                  key: AppKeys.snackbarGatewaySyncError,
+                  content: Text(
+                    context.l10n.gatewaySyncFailedMessage(cleanErr),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  backgroundColor: Colors.red.shade800,
+                ),
+              );
+            }
+          },
+        )
+        .whenComplete(() {
+          if (mounted) {
+            _syncMaintenanceWindowFromSession(notify: true);
+          }
+        });
   }
 
   Future<void> _syncRemotePrefixIntoSession(
@@ -872,6 +1191,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     unawaited(
       _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true),
     );
+    unawaited(_probeMaintenanceWindowInBackground());
     if (mounted) {
       AppAccessibility.announce(
         context,
@@ -1307,6 +1627,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         pendingNoticesCount > 0 &&
         (_dismissedPendingNoticesAtCount == null ||
             pendingNoticesCount > _dismissedPendingNoticesAtCount!);
+    final maintenanceWindow = widget.session.isDisposed
+        ? null
+        : (_safeCurrentMaintenanceWindow(widget.session) ?? _maintenanceWindow);
     final isSubscriptionLapsed =
         !widget.session.isDisposed &&
         (widget.session.isSubscriptionLapsedNaturalExpiry() ||
@@ -1460,6 +1783,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       isFluent: isFluent,
                       onExitRecovery: _handleExitOfflineRecovery,
                     ),
+                  MaintenanceWindowBanner(
+                    status: maintenanceWindow,
+                    adaptiveStyle: adaptiveStyle,
+                    isBackingUpManifest: _isBackingUpMaintenanceManifest,
+                    onBackUpManifest: isReadOnlyOob
+                        ? null
+                        : () =>
+                              unawaited(_handleBackUpManifestForMaintenance()),
+                  ),
                   if (showPendingNoticesBanner)
                     ExplorerPendingNoticesBanner(
                       pendingCount: pendingNoticesCount,

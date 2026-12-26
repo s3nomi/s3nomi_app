@@ -207,6 +207,7 @@ class S3MockEngine {
   String? activeMetricsToken;
   String? adminBearerToken;
   Map<String, Object?>? publishedReleaseWitness;
+  S3MockMaintenanceNotice? systemMaintenanceNotice;
   String? metricsBodyOverride;
   String? gatewayTenantHeader;
   String? gatewayOwnerId;
@@ -298,6 +299,7 @@ class S3MockEngine {
     activeMetricsToken = null;
     adminBearerToken = _initialAdminBearerToken;
     publishedReleaseWitness = null;
+    systemMaintenanceNotice = null;
     metricsBodyOverride = null;
     gatewayTenantHeader = null;
     gatewayOwnerId = null;
@@ -1579,8 +1581,16 @@ class S3MockEngine {
         return;
       }
 
-      final path = req.uri.path;
-      final segments = req.uri.pathSegments.where((s) => s.isNotEmpty).toList();
+      Uri effectiveUri;
+      try {
+        effectiveUri = req.requestedUri;
+      } on HttpException {
+        effectiveUri = req.uri;
+      }
+      final path = effectiveUri.path;
+      final segments = effectiveUri.pathSegments
+          .where((s) => s.isNotEmpty)
+          .toList();
 
       final bodyBuilder = BytesBuilder(copy: false);
       await for (final chunk in req) {
@@ -1605,6 +1615,10 @@ class S3MockEngine {
         return;
       }
 
+      if (!_isMaintenanceExemptSegments(req.method.toUpperCase(), segments)) {
+        _maybeAttachMaintenanceHeader(req);
+      }
+
       _reqCounter++;
       final capturedHeaders = <String, String>{};
       req.headers.forEach((name, values) {
@@ -1614,8 +1628,8 @@ class S3MockEngine {
         S3MockRecordedRequest(
           method: req.method.toUpperCase(),
           path: path,
-          rawPath: req.requestedUri.path,
-          query: req.uri.query,
+          rawPath: effectiveUri.path,
+          query: effectiveUri.query,
           headers: capturedHeaders,
           bodyLength: bodyBytes.length,
         ),
@@ -1682,7 +1696,9 @@ class S3MockEngine {
         return;
       }
 
-      if (req.method == 'GET' && path == '/metrics') {
+      if (req.method.toUpperCase() == 'GET' &&
+          segments.length == 1 &&
+          segments[0] == 'metrics') {
         await _handleMetrics(req);
         return;
       }
@@ -1692,6 +1708,15 @@ class S3MockEngine {
           segments[0] == '_s3nomi' &&
           segments[1] == 'admin') {
         await _handleAdminRoute(req, segments, bodyBytes);
+        return;
+      }
+
+      // Public pre-unlock `GET`/`HEAD /_s3nomi/maintenance` status endpoint.
+      if (segments.length == 2 &&
+          segments[0] == '_s3nomi' &&
+          segments[1] == 'maintenance' &&
+          (req.method == 'GET' || req.method == 'HEAD')) {
+        await _handlePublicMaintenance(req, effectiveUri.query);
         return;
       }
 
@@ -3627,7 +3652,18 @@ class S3MockEngine {
   }) {
     final String dmJson;
     if (payloadBytes != null && payloadBytes.isNotEmpty) {
-      final res = S3MockDatamapCrypto.selfEncryptBytes(payloadBytes);
+      final Uint8List containerBytes;
+      if (batchOffset > 0) {
+        containerBytes = Uint8List(batchOffset + payloadBytes.length)
+          ..setRange(
+            batchOffset,
+            batchOffset + payloadBytes.length,
+            payloadBytes,
+          );
+      } else {
+        containerBytes = payloadBytes;
+      }
+      final res = S3MockDatamapCrypto.selfEncryptBytes(containerBytes);
       chunksByXornameHex.addAll(res.chunksByXornameHex);
       dmJson = res.dataMapJson;
     } else {
@@ -4070,6 +4106,32 @@ class S3MockEngine {
       return;
     }
 
+    // GET / HEAD / POST /_s3nomi/admin/maintenance
+    if (subPath == 'maintenance') {
+      if (req.method == 'GET' || req.method == 'HEAD') {
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json;
+        if (req.method == 'GET') {
+          req.response.write(
+            jsonEncode(<String, Object?>{
+              'status': 'ok',
+              'maintenance': systemMaintenanceNotice?.toJson(),
+            }),
+          );
+        }
+        await req.response.close();
+        return;
+      }
+      if (req.method == 'POST') {
+        await _handleAdminMaintenancePost(req, bodyBytes);
+        return;
+      }
+      req.response.headers.set('allow', 'GET,HEAD,POST');
+      await _sendJsonError(req, 405, 'Method not allowed');
+      return;
+    }
+
     // POST /_s3nomi/admin/release-witness/publish
     if (req.method == 'POST' && subPath == 'release-witness/publish') {
       if (bodyBytes.length > 8192) {
@@ -4106,6 +4168,508 @@ class S3MockEngine {
     }
 
     await _sendJsonError(req, 404, 'Unknown admin endpoint');
+  }
+
+  static bool _isMaintenanceExemptSegments(
+    String method,
+    List<String> segments,
+  ) {
+    return (method == 'GET' &&
+            segments.length == 1 &&
+            segments[0] == 'metrics') ||
+        (segments.length >= 2 &&
+            segments[0] == '_s3nomi' &&
+            segments[1] == 'admin');
+  }
+
+  void _maybeAttachMaintenanceHeader(HttpRequest req) {
+    final notice = systemMaintenanceNotice;
+    if (notice == null) return;
+    req.response.headers.set(kS3MockMaintenanceHeader, notice.headerValue);
+  }
+
+  static String formatZuluTimestampMs(int unixMs) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixMs, isUtc: true);
+    String pad(int n, int width) => n.toString().padLeft(width, '0');
+    return '${pad(dt.year, 4)}-${pad(dt.month, 2)}-${pad(dt.day, 2)}'
+        'T${pad(dt.hour, 2)}:${pad(dt.minute, 2)}:${pad(dt.second, 2)}Z';
+  }
+
+  static bool _isLeapYear(int year) =>
+      (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+
+  static int _daysInMonth(int year, int month) {
+    switch (month) {
+      case 1:
+      case 3:
+      case 5:
+      case 7:
+      case 8:
+      case 10:
+      case 12:
+        return 31;
+      case 4:
+      case 6:
+      case 9:
+      case 11:
+        return 30;
+      case 2:
+        return _isLeapYear(year) ? 29 : 28;
+      default:
+        return 0;
+    }
+  }
+
+  static int? parseStrictZuluTimestampMs(String raw) {
+    if (raw.length != 20) return null;
+    for (var i = 0; i < raw.length; i++) {
+      if (raw.codeUnitAt(i) > 0x7F) return null;
+    }
+    if (raw.codeUnitAt(4) != 0x2D || // '-'
+        raw.codeUnitAt(7) != 0x2D || // '-'
+        raw.codeUnitAt(10) != 0x54 || // 'T'
+        raw.codeUnitAt(13) != 0x3A || // ':'
+        raw.codeUnitAt(16) != 0x3A || // ':'
+        raw.codeUnitAt(19) != 0x5A) {
+      // 'Z'
+      return null;
+    }
+    int? parseDigits(int start, int end) {
+      var val = 0;
+      for (var i = start; i < end; i++) {
+        final cu = raw.codeUnitAt(i);
+        if (cu < 0x30 || cu > 0x39) return null;
+        val = val * 10 + (cu - 0x30);
+      }
+      return val;
+    }
+
+    final year = parseDigits(0, 4);
+    final month = parseDigits(5, 7);
+    final day = parseDigits(8, 10);
+    final hour = parseDigits(11, 13);
+    final minute = parseDigits(14, 16);
+    final second = parseDigits(17, 19);
+    if (year == null ||
+        month == null ||
+        day == null ||
+        hour == null ||
+        minute == null ||
+        second == null) {
+      return null;
+    }
+    if (year < 1970) return null;
+    if (month < 1 || month > 12) return null;
+    if (day < 1 || day > _daysInMonth(year, month)) return null;
+    if (hour > 23 || minute > 59 || second > 59) return null;
+    return DateTime.utc(
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+    ).millisecondsSinceEpoch;
+  }
+
+  static String? validateMaintenanceWindow(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    final startsMs = parseStrictZuluTimestampMs(startsAtZulu);
+    if (startsMs == null) {
+      return 'Timestamp must use exact canonical UTC Zulu format YYYY-MM-DDTHH:MM:SSZ';
+    }
+    final endsMs = parseStrictZuluTimestampMs(endsAtZulu);
+    if (endsMs == null) {
+      return 'Timestamp must use exact canonical UTC Zulu format YYYY-MM-DDTHH:MM:SSZ';
+    }
+    if (endsMs <= startsMs) {
+      return 'Maintenance ends_at_zulu must be strictly later than starts_at_zulu';
+    }
+    if (endsMs - startsMs > kS3MockMaintenanceMaxWindowMs) {
+      return 'Maintenance window duration must not exceed 7 days';
+    }
+    return null;
+  }
+
+  static ({String? value, String? error}) validateMaintenanceReasonCode(
+    String? raw,
+  ) {
+    if (raw == null) {
+      return (value: kS3MockDefaultMaintenanceReasonCode, error: null);
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return (value: kS3MockDefaultMaintenanceReasonCode, error: null);
+    }
+    if (kS3MockMaintenanceAllowedReasonCodes.contains(trimmed)) {
+      return (value: trimmed, error: null);
+    }
+    return (
+      value: null,
+      error:
+          "Unsupported maintenance reason_code '$trimmed'; allowed values: ${kS3MockMaintenanceAllowedReasonCodes.join(', ')}",
+    );
+  }
+
+  static ({String? value, String? error}) validateMaintenanceOperatorNote(
+    String? raw,
+  ) {
+    if (raw == null) return (value: null, error: null);
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return (value: null, error: null);
+    if (trimmed.runes.length > kS3MockMaintenanceMaxOperatorNoteChars) {
+      return (
+        value: null,
+        error:
+            'Maintenance operator_note must not exceed $kS3MockMaintenanceMaxOperatorNoteChars characters',
+      );
+    }
+    for (final rune in trimmed.runes) {
+      final isControl = rune <= 0x1F || (rune >= 0x7F && rune <= 0x9F);
+      if (isControl || rune == 0x3C || rune == 0x3E || rune == 0x3B) {
+        return (
+          value: null,
+          error: "Maintenance operator_note must be single-line plain text without control characters, '<', '>', or ';'",
+        );
+      }
+    }
+    return (value: trimmed, error: null);
+  }
+
+  static String _buildActiveMaintenanceSummary(
+    String startsAtZulu,
+    String endsAtZulu,
+    String? operatorNote,
+  ) {
+    final base =
+        'Scheduled maintenance window ($startsAtZulu to $endsAtZulu UTC): export and back up your bucket coordinate manifests (.s3nomi-manifest.v3 or /_s3nomi/manifest/{bucket} .ndjson) in a safe offline location before maintenance begins.';
+    if (operatorNote == null) return base;
+    return '$base Note: $operatorNote';
+  }
+
+  static String _buildAllClearMaintenanceSummary(
+    String startsAtZulu,
+    String endsAtZulu,
+    String clearedAtZulu,
+    String? operatorNote,
+  ) {
+    final base =
+        'All clear ($clearedAtZulu UTC): scheduled maintenance ($startsAtZulu to $endsAtZulu UTC) has completed and gateway services have resumed.';
+    if (operatorNote == null) return base;
+    return '$base Note: $operatorNote';
+  }
+
+  static ({int status, String message})? _validateEmptyPublicMaintenanceQuery(
+    String rawQuery,
+  ) {
+    if (rawQuery.isEmpty) return null;
+    for (final seg in rawQuery.split('&')) {
+      if (seg.isEmpty) continue;
+      final eqIdx = seg.indexOf('=');
+      final rawKey = eqIdx >= 0 ? seg.substring(0, eqIdx) : seg;
+      final decKey = rfc3986PercentDecode(rawKey);
+      if (decKey == null) {
+        return (status: 400, message: 'Invalid query parameter encoding');
+      }
+      if (decKey.toLowerCase() == 'secret_key') {
+        return (
+          status: 403,
+          message: 'Query secret_key authentication is not permitted on this endpoint',
+        );
+      }
+    }
+    return (
+      status: 400,
+      message: 'Unexpected query parameters on maintenance status endpoint',
+    );
+  }
+
+  Future<void> _handlePublicMaintenance(
+    HttpRequest req,
+    String rawQuery,
+  ) async {
+    _applySharesSecurityHeaders(req);
+    final queryErr = _validateEmptyPublicMaintenanceQuery(rawQuery);
+    if (queryErr != null) {
+      if (req.method == 'HEAD') {
+        req.response
+          ..statusCode = queryErr.status
+          ..headers.contentType = ContentType.json;
+        await req.response.close();
+      } else {
+        await _sendJsonError(req, queryErr.status, queryErr.message);
+      }
+      return;
+    }
+    req.response
+      ..statusCode = 200
+      ..headers.contentType = ContentType.json;
+    if (req.method == 'GET') {
+      req.response.write(
+        jsonEncode(<String, Object?>{
+          'maintenance': systemMaintenanceNotice?.toJson(),
+        }),
+      );
+    }
+    await req.response.close();
+  }
+
+  Future<void> _handleAdminMaintenancePost(
+    HttpRequest req,
+    Uint8List bodyBytes,
+  ) async {
+    if (bodyBytes.length > 65536) {
+      await _sendJsonError(
+        req,
+        413,
+        'Invalid request body on /_s3nomi/admin/maintenance: body length limit exceeded',
+      );
+      return;
+    }
+    if (bodyBytes.isEmpty) {
+      await _sendJsonError(
+        req,
+        400,
+        'Invalid JSON payload for /_s3nomi/admin/maintenance: empty body',
+      );
+      return;
+    }
+    Map<String, dynamic> body;
+    try {
+      final decoded = jsonDecode(utf8.decode(bodyBytes));
+      if (decoded is! Map) {
+        throw const FormatException('Expected JSON object');
+      }
+      body = decoded.map((k, v) => MapEntry('$k', v));
+    } catch (_) {
+      await _sendJsonError(
+        req,
+        400,
+        'Invalid JSON payload for /_s3nomi/admin/maintenance',
+      );
+      return;
+    }
+
+    const allowedKeys = <String>{
+      'action',
+      'starts_at_zulu',
+      'ends_at_zulu',
+      'reason_code',
+      'note',
+      'operator_note',
+    };
+    for (final key in body.keys) {
+      if (!allowedKeys.contains(key)) {
+        await _sendJsonError(
+          req,
+          400,
+          "Invalid JSON payload for /_s3nomi/admin/maintenance: unknown field '$key'",
+        );
+        return;
+      }
+    }
+    if (body.containsKey('note') && body.containsKey('operator_note')) {
+      await _sendJsonError(
+        req,
+        400,
+        "Invalid JSON payload for /_s3nomi/admin/maintenance: duplicate field 'note'",
+      );
+      return;
+    }
+
+    final rawAction = body['action'];
+    if (rawAction is! String) {
+      await _sendJsonError(
+        req,
+        400,
+        "Invalid JSON payload for /_s3nomi/admin/maintenance: missing or invalid field 'action'",
+      );
+      return;
+    }
+    String? readOptionalString(String field) {
+      final v = body[field];
+      if (v == null) return null;
+      if (v is String) return v;
+      throw FormatException("Field '$field' must be a string");
+    }
+
+    String? startsAtZulu;
+    String? endsAtZulu;
+    String? reasonCodeRaw;
+    String? noteRaw;
+    try {
+      startsAtZulu = readOptionalString('starts_at_zulu');
+      endsAtZulu = readOptionalString('ends_at_zulu');
+      reasonCodeRaw = readOptionalString('reason_code');
+      noteRaw = body.containsKey('note')
+          ? readOptionalString('note')
+          : readOptionalString('operator_note');
+    } on FormatException catch (e) {
+      await _sendJsonError(
+        req,
+        400,
+        'Invalid JSON payload for /_s3nomi/admin/maintenance: ${e.message}',
+      );
+      return;
+    }
+
+    switch (rawAction) {
+      case 'announce':
+        if (startsAtZulu == null) {
+          await _sendJsonError(
+            req,
+            400,
+            "Missing required field 'starts_at_zulu' for action 'announce'",
+          );
+          return;
+        }
+        if (endsAtZulu == null) {
+          await _sendJsonError(
+            req,
+            400,
+            "Missing required field 'ends_at_zulu' for action 'announce'",
+          );
+          return;
+        }
+        final windowErr = validateMaintenanceWindow(startsAtZulu, endsAtZulu);
+        if (windowErr != null) {
+          await _sendJsonError(req, 400, windowErr);
+          return;
+        }
+        final reasonRes = validateMaintenanceReasonCode(reasonCodeRaw);
+        if (reasonRes.error != null) {
+          await _sendJsonError(req, 400, reasonRes.error!);
+          return;
+        }
+        final noteRes = validateMaintenanceOperatorNote(noteRaw);
+        if (noteRes.error != null) {
+          await _sendJsonError(req, 400, noteRes.error!);
+          return;
+        }
+        final announcedMs = _nowMs();
+        final announcedAtZulu = formatZuluTimestampMs(announcedMs);
+        final nextRevision = (systemMaintenanceNotice?.revision ?? 0) + 1;
+        final notice = S3MockMaintenanceNotice(
+          state: S3MockMaintenanceBannerState.active,
+          noticeId: 'maint_${announcedMs}_$nextRevision',
+          revision: nextRevision,
+          startsAtZulu: startsAtZulu,
+          endsAtZulu: endsAtZulu,
+          announcedAtZulu: announcedAtZulu,
+          clearedAtZulu: null,
+          reasonCode: reasonRes.value!,
+          operatorNote: noteRes.value,
+          backupManifestsReminder: true,
+          summary: _buildActiveMaintenanceSummary(
+            startsAtZulu,
+            endsAtZulu,
+            noteRes.value,
+          ),
+          manifestBackupGuidance: kS3MockMaintenanceManifestBackupGuidance,
+        );
+        systemMaintenanceNotice = notice;
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'status': 'ok',
+              'maintenance': notice.toJson(),
+            }),
+          );
+        await req.response.close();
+        return;
+
+      case 'all_clear':
+      case 'clear':
+        if (startsAtZulu != null ||
+            endsAtZulu != null ||
+            reasonCodeRaw != null) {
+          await _sendJsonError(
+            req,
+            400,
+            "Unexpected window fields (starts_at_zulu, ends_at_zulu, reason_code) for action 'all_clear'",
+          );
+          return;
+        }
+        final noteRes = validateMaintenanceOperatorNote(noteRaw);
+        if (noteRes.error != null) {
+          await _sendJsonError(req, 400, noteRes.error!);
+          return;
+        }
+        final existing = systemMaintenanceNotice;
+        if (existing == null) {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'status': 'ok',
+                'maintenance': null,
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        if (existing.state == S3MockMaintenanceBannerState.allClear) {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode(<String, Object?>{
+                'status': 'ok',
+                'maintenance': existing.toJson(),
+              }),
+            );
+          await req.response.close();
+          return;
+        }
+        final clearedMs = _nowMs();
+        final clearedAtZulu = formatZuluTimestampMs(clearedMs);
+        final nextRevision = existing.revision + 1;
+        final finalNote = noteRes.value ?? existing.operatorNote;
+        final updated = S3MockMaintenanceNotice(
+          state: S3MockMaintenanceBannerState.allClear,
+          noticeId: existing.noticeId,
+          revision: nextRevision,
+          startsAtZulu: existing.startsAtZulu,
+          endsAtZulu: existing.endsAtZulu,
+          announcedAtZulu: existing.announcedAtZulu,
+          clearedAtZulu: clearedAtZulu,
+          reasonCode: existing.reasonCode,
+          operatorNote: finalNote,
+          backupManifestsReminder: false,
+          summary: _buildAllClearMaintenanceSummary(
+            existing.startsAtZulu,
+            existing.endsAtZulu,
+            clearedAtZulu,
+            finalNote,
+          ),
+          manifestBackupGuidance: kS3MockMaintenanceManifestBackupGuidance,
+        );
+        systemMaintenanceNotice = updated;
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode(<String, Object?>{
+              'status': 'ok',
+              'maintenance': updated.toJson(),
+            }),
+          );
+        await req.response.close();
+        return;
+
+      default:
+        await _sendJsonError(
+          req,
+          400,
+          "Unsupported maintenance action '$rawAction'; expected 'announce' or 'all_clear'",
+        );
+        return;
+    }
   }
 
   static const Set<String> _kInternalMetaHeaders = <String>{
@@ -4311,6 +4875,7 @@ class S3MockEngine {
             'notices': visibleNotices
                 .map(_serializeWireNotice)
                 .toList(growable: false),
+            'maintenance': systemMaintenanceNotice?.toJson(),
           }),
         );
       await req.response.close();
@@ -5196,9 +5761,11 @@ class S3MockEngine {
             dstPolicy.mode == S3MockBucketDataMapMode.tenantSealed &&
             srcPolicy.fingerprintHex != null &&
             srcPolicy.fingerprintHex == dstPolicy.fingerprintHex;
+        final rawEntries = _rawCustomMetaEntries(req);
         final preservesCse =
             directive != 'REPLACE' ||
-            _hasCseMetadataEntries(_rawCustomMetaEntries(req));
+            _hasCseMetadataEntries(rawEntries) ||
+            _preservesNativeV3EnvelopeCseMeta(srcObj, rawEntries);
         if (!sameKeyTenantSealed || !preservesCse) {
           await _sendS3ErrorXml(
             req,
@@ -6326,6 +6893,59 @@ class S3MockEngine {
   static bool _isValidCseTagLen(String raw) {
     final s = raw.trim();
     return s == '96' || s == '104' || s == '112' || s == '120' || s == '128';
+  }
+
+  static bool _preservesNativeV3EnvelopeCseMeta(
+    S3MockStoredObject srcObj,
+    Iterable<MapEntry<String, String>> rawEntries,
+  ) {
+    if (srcObj.bytes.length < 48 ||
+        srcObj.bytes[0] != 0x53 ||
+        srcObj.bytes[1] != 0x33 ||
+        srcObj.bytes[2] != 0x4E ||
+        srcObj.bytes[3] != 0x03) {
+      return false;
+    }
+    if (srcObj.customMeta['x-amz-meta-x-amz-key'] != 'chacha20-poly1305' ||
+        srcObj.customMeta['x-amz-meta-x-amz-key-v2'] != 'chacha20-poly1305') {
+      return false;
+    }
+    const disallowedCseFields = <String>{
+      'x-amz-key-v3',
+      'x-amz-3',
+      'x-amz-iv',
+      'x-amz-i',
+      'x-amz-d',
+      'x-amz-matdesc',
+      'x-amz-m',
+      'x-amz-t',
+      'x-amz-cek-alg',
+      'x-amz-c',
+      'x-amz-wrap-alg',
+      'x-amz-w',
+      'x-amz-tag-len',
+    };
+    for (final k in srcObj.customMeta.keys) {
+      if (disallowedCseFields.contains(_stripXAmzMetaPrefix(k).toLowerCase())) {
+        return false;
+      }
+    }
+    var sawKey = false;
+    var sawKeyV2 = false;
+    for (final entry in rawEntries) {
+      final short = _stripXAmzMetaPrefix(entry.key).toLowerCase();
+      final val = entry.value.trim();
+      if (short == 'x-amz-key') {
+        if (val != 'chacha20-poly1305') return false;
+        sawKey = true;
+      } else if (short == 'x-amz-key-v2') {
+        if (val != 'chacha20-poly1305') return false;
+        sawKeyV2 = true;
+      } else if (disallowedCseFields.contains(short)) {
+        return false;
+      }
+    }
+    return sawKey && sawKeyV2;
   }
 
   static bool _hasCseMetadataEntries(

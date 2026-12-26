@@ -589,9 +589,8 @@ class AppLocalizationsRu extends AppLocalizations {
       '[Псевдослучайный двоичный поток CSPRNG, 4096 байт]';
 
   @override
-  String generatedRandomPayloadAnnouncement(String entropy) {
-    return 'Сгенерирован псевдослучайный поток CSPRNG объёмом 4096 байт. Энтропия Шеннона: $entropy бит на байт. Данные соответствуют политике s3nomi.';
-  }
+  String get generatedRandomPayloadAnnouncement =>
+      'Сгенерирован псевдослучайный поток CSPRNG объёмом 4096 байт и запечатан в конверт S3N v3. Готово к загрузке.';
 
   @override
   String failedGenerateRandomBytesError(String error) {
@@ -624,9 +623,8 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String payloadEncryptedAnnouncement(String entropy) {
-    return 'Данные зашифрованы алгоритмом ChaCha20-Poly1305 со свежим CSPRNG-нонсом. Энтропия Шеннона обновлена до $entropy бит на байт. Требования нулевого разглашения выполнены.';
-  }
+  String get payloadEncryptedAnnouncement =>
+      'Данные зашифрованы в конверте ChaCha20-Poly1305 S3N v3 со свежим CSPRNG-нонсом. Готово к загрузке.';
 
   @override
   String encryptionErrorSnackbar(String error) {
@@ -642,10 +640,6 @@ class AppLocalizationsRu extends AppLocalizations {
   String chunkSlicingError(String error) {
     return 'Ошибка нарезки фрагмента: $error';
   }
-
-  @override
-  String get cannotUploadLowEntropySnackbar =>
-      'Загрузка невозможна: политика s3nomi требует энтропию Шеннона >= 7.9!';
 
   @override
   String invalidObjectKeySnackbar(String error) {
@@ -730,38 +724,6 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
-  String get entropyCompliantSemanticSuffix =>
-      'Данные соответствуют политике нулевого разглашения s3nomi';
-
-  @override
-  String get entropyWarningSemanticSuffix =>
-      'Внимание: энтропия ниже 7.9. s3nomi отклонит эти данные с ошибкой HTTP 403 AccessDenied';
-
-  @override
-  String entropyInspectionSemantic(String entropy, String statusSuffix) {
-    return 'Проверка энтропии Шеннона: $entropy из 8.0 бит на байт. $statusSuffix';
-  }
-
-  @override
-  String get shannonEntropyInspectionLabel => 'Контроль энтропии Шеннона:';
-
-  @override
-  String entropyBitsPerByteValue(String entropy) {
-    return '$entropy / 8.0000 бит/байт';
-  }
-
-  @override
-  String get entropyProgressMeterSemantic => 'Шкала энтропии Шеннона';
-
-  @override
-  String get entropyBelowThresholdWarning =>
-      'Энтропия ниже 7.9! s3nomi отклонит эти данные с кодом HTTP 403 AccessDenied.';
-
-  @override
-  String get entropyCompliantSuccess =>
-      'Соответствует! Энтропия Шеннона >= 7.9 бит/байт. Требования нулевого разглашения выполнены.';
-
-  @override
   String get encryptInRustSemantic =>
       'Зашифровать данные в Rust алгоритмом ChaCha20-Poly1305';
 
@@ -800,10 +762,6 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get commitUploadSemantic => 'Отправить объект на шлюз s3nomi';
-
-  @override
-  String get cannotUploadEntropyBelowThresholdSemantic =>
-      'Загрузка недоступна: энтропия Шеннона ниже 7.9';
 
   @override
   String get commitUploadButton => 'Отправить в s3nomi';
@@ -1069,7 +1027,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get payloadStudioOptionSubtitle =>
-      'Шкала энтропии Шеннона, шифрование ChaCha20 и нарезка фрагментов';
+      'Шифрование S3N v3 ChaCha20-Poly1305, хеш BLAKE3 и нарезка фрагментов';
 
   @override
   String downloadedObjectSnackbar(String key, String savedPath) {
@@ -1899,7 +1857,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String forceRawCiphertextDialogBody(String targetName) {
-    return '«$targetName» не содержит конверта S3N\\x03 Vault v3 AEAD (например, внешнее шифрование .age, .gpg, rclone, restic или SDK). Скачать исходные зашифрованные байты напрямую из Autonomi для внешней расшифровки?';
+    return '«$targetName» не содержит конверта S3N v3 Vault AEAD (например, внешнее шифрование .age, .gpg, rclone, restic или SDK). Скачать исходные зашифрованные байты напрямую из Autonomi для внешней расшифровки?';
   }
 
   @override
@@ -2006,7 +1964,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get offlineRecoveryRawOnlyToggleSubtitle =>
-      'Для внешних предварительно зашифрованных бакетов S3 (.age, .gpg, rclone, restic) без парольной фразы S3N\\x03.';
+      'Для внешних предварительно зашифрованных бакетов S3 (.age, .gpg, rclone, restic) без парольной фразы S3N v3.';
 
   @override
   String offlineRecoveryMountedAnnouncement(String bucket, int count) {
@@ -2154,7 +2112,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String rawCiphertextShareDialogBody(String targetName) {
-    return 'В «$targetName» отсутствует конверт S3N\\x03 Vault (внешнее предварительное шифрование). Создание ссылки на исходный шифротекст позволит получателям загрузить зашифрованные байты напрямую из Autonomi для внешней расшифровки. Продолжить?';
+    return 'В «$targetName» отсутствует конверт S3N v3 Vault (внешнее предварительное шифрование). Создание ссылки на исходный шифротекст позволит получателям загрузить зашифрованные байты напрямую из Autonomi для внешней расшифровки. Продолжить?';
   }
 
   @override
@@ -2226,7 +2184,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get openShareSaveAsButton => 'Сохранить как…';
 
   @override
-  String get openShareVerifiedV3ModeBadge => 'Расшифровано (подключ S3N\\x03)';
+  String get openShareVerifiedV3ModeBadge => 'Расшифровано (подключ S3N v3)';
 
   @override
   String get openShareRawModeWarningBadge =>
@@ -2640,7 +2598,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get coldGuardianSharesInputHint =>
-      'Вставьте 2 и более строк S3NOMI://GUARDIAN/V1/...';
+      'Вставьте 2+ QR-кода A-Z2-7 (старые листы поддерживаются)';
 
   @override
   String get unlockWithGuardianSharesButton =>
@@ -2814,6 +2772,10 @@ class AppLocalizationsRu extends AppLocalizations {
       'Или вставить URI карты безопасности';
 
   @override
+  String get guardianManualShareUriHint =>
+      'ABCD2345... (старые URI поддерживаются)';
+
+  @override
   String get guardianStageShareButton => 'Добавить карту безопасности';
 
   @override
@@ -2957,6 +2919,17 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get guardianExportPrintableFridgeSvgButton =>
       'Сохранить печатный лист для холодильника (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleTitle => 'Декор / Чистая матрица (.svg)';
+
+  @override
+  String get guardianPlainMatrixToggleSubtitle =>
+      'Экспортирует чёрно-белый лист с чистой матрицей QR без заголовков, подписей и названий приложения (сканируется в приложении как обычно).';
+
+  @override
+  String get guardianExportPlainMatrixSvgButton =>
+      'Сохранить чистую матрицу QR (.svg)';
 
   @override
   String guardianExportHelperShareFileButton(int index) {
@@ -3297,4 +3270,66 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get activeManifestRecoverySessionSubtitle =>
       'Активно автономное восстановление манифеста. Можно запечатать локальный профиль для быстрого входа в будущем или выйти из восстановления.';
+
+  @override
+  String get scheduledMaintenanceBannerTitle => 'Плановое обслуживание';
+
+  @override
+  String scheduledMaintenanceWindowRange(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return 'Плановое окно (UTC/Zulu): $startsAtZulu – $endsAtZulu';
+  }
+
+  @override
+  String get scheduledMaintenanceBackupReminder =>
+      'Сохраните резервную копию манифестов координат бакета (.s3nomi-manifest.v3 / .ndjson) в безопасном офлайн-месте, чтобы файлы оставались доступны для восстановления из Autonomi P2P во время недоступности шлюза.';
+
+  @override
+  String get scheduledMaintenancePersistentNote =>
+      'Это уведомление остаётся видимым до подтверждения завершения от сервера.';
+
+  @override
+  String get scheduledMaintenanceBackupManifestButton => 'Сохранить манифест';
+
+  @override
+  String scheduledMaintenanceBannerSemanticLabel(
+    String startsAtZulu,
+    String endsAtZulu,
+  ) {
+    return 'Оповещение о плановом обслуживании с $startsAtZulu до $endsAtZulu UTC/Zulu. Сохраните резервную копию манифестов бакета офлайн. Активно до подтверждения от сервера.';
+  }
+
+  @override
+  String get datamapEncryptionSectionTitle => 'Шифрование DataMap бакета';
+
+  @override
+  String get datamapEncryptionTenantSealedTitle =>
+      'Гибридно-постквантовое запечатывание на клиенте (s3dm1:)';
+
+  @override
+  String get datamapEncryptionTenantSealedSubtitle =>
+      'DataMap объектов запечатываются локально вашим ключом арендатора X25519 + ML-KEM-768. Шлюз не может читать подтверждённые DataMap при хранении или прокси-чтении.';
+
+  @override
+  String datamapEncryptionFingerprintLabel(String fingerprint) {
+    return 'Отпечаток ключа DataMap: $fingerprint';
+  }
+
+  @override
+  String get datamapEncryptionGatewayInteropTitle =>
+      'Режим совместимости со шлюзом (не запечатано)';
+
+  @override
+  String get datamapEncryptionGatewayInteropSubtitle =>
+      'DataMap остаются незапечатанными на шлюзе, чтобы внешние S3-клиенты (rclone, restic, kopia) могли читать подтверждённые объекты через GetObject. Содержимое файлов остаётся зашифрованным на клиенте.';
+
+  @override
+  String get datamapEncryptionUnconfiguredSubtitle =>
+      'Политика DataMap бакета ещё не синхронизирована. Загрузки из разблокированного хранилища автоматически регистрируют запечатывание на клиенте (s3dm1:).';
+
+  @override
+  String get datamapEncryptionUnkeyedSubtitle =>
+      'Разблокируйте парольную фразу хранилища или комплект восстановления, чтобы активировать запечатанные DataMap (s3dm1:).';
 }

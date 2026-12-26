@@ -3787,5 +3787,606 @@ void main() {
         await server.close();
       }
     });
+
+    test('Active scheduled maintenance banner persists past ends_at_zulu and across 503 faults until reset or all_clear', () async {
+      const adminToken = 'mock-maintenance-clock-token';
+      final engine = S3MockEngine(
+        initialPersistentBuckets: const <String>{'maint-clock-bkt'},
+        verifySigV4: false,
+        enforceZeroKnowledgeInspection: false,
+        adminBearerToken: adminToken,
+      );
+      engine.activeMetricsToken = 'mock-maint-metrics-token';
+      final server = await S3MockHttpServer.bind(engine: engine);
+      final client = HttpClient();
+      try {
+        // Initially null and omitted from passive headers.
+        final emptyReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/maintenance'),
+        );
+        final emptyResp = await emptyReq.close();
+        final emptyBody = await utf8.decodeStream(emptyResp);
+        expect(emptyResp.statusCode, equals(200));
+        expect(emptyResp.headers.value(kS3MockMaintenanceHeader), isNull);
+        expect(
+          (jsonDecode(emptyBody) as Map<String, dynamic>)['maintenance'],
+          isNull,
+        );
+
+        // Announce a window in the near future under a controlled clock.
+        engine.mockNowMsOverride = DateTime.utc(
+          2026,
+          12,
+          26,
+          8,
+          0,
+          0,
+        ).millisecondsSinceEpoch;
+        final annReq = await client.postUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+        );
+        annReq.headers.set('authorization', 'Bearer $adminToken');
+        annReq.headers.contentType = ContentType.json;
+        annReq.write(
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-26T09:00:00Z',
+            'ends_at_zulu': '2026-12-26T11:00:00Z',
+            'reason_code': 'gateway_release',
+          }),
+        );
+        final annResp = await annReq.close();
+        final annBody = await utf8.decodeStream(annResp);
+        expect(annResp.statusCode, equals(200), reason: annBody);
+        final annMaint =
+            (jsonDecode(annBody) as Map<String, dynamic>)['maintenance']
+                as Map<String, dynamic>;
+        final expectedHeader =
+            'active;id=${annMaint['notice_id']};rev=1;start=2026-12-26T09:00:00Z;end=2026-12-26T11:00:00Z;backup_manifests=true';
+
+        // Advance mock clock far past ends_at_zulu; active state must not expire.
+        engine.mockNowMsOverride = DateTime.utc(
+          2027,
+          6,
+          1,
+          0,
+          0,
+          0,
+        ).millisecondsSinceEpoch;
+        final afterOverrunReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/maintenance'),
+        );
+        final afterOverrunResp = await afterOverrunReq.close();
+        final afterOverrunBody = await utf8.decodeStream(afterOverrunResp);
+        expect(afterOverrunResp.statusCode, equals(200));
+        expect(
+          afterOverrunResp.headers.value(kS3MockMaintenanceHeader),
+          equals(expectedHeader),
+        );
+        expect(
+          ((jsonDecode(afterOverrunBody) as Map<String, dynamic>)['maintenance']
+              as Map<String, dynamic>)['state'],
+          equals('active'),
+        );
+
+        // HEAD /_s3nomi/maintenance returns empty 200 with passive header.
+        final headReq = await client.openUrl(
+          'HEAD',
+          Uri.parse('${server.endpoint}/_s3nomi/maintenance'),
+        );
+        final headResp = await headReq.close();
+        final headBytes = await headResp.fold<List<int>>(
+          <int>[],
+          (acc, chunk) => acc..addAll(chunk),
+        );
+        expect(headResp.statusCode, equals(200));
+        expect(headBytes, isEmpty);
+        expect(
+          headResp.headers.value(kS3MockMaintenanceHeader),
+          equals(expectedHeader),
+        );
+
+        // Transient 503 fault responses still carry the passive maintenance header.
+        engine.faultRules.add(
+          S3MockFaultRule(
+            exactPath: '/maint-clock-bkt/probe.bin',
+            statusCode: 503,
+            s3ErrorCode: 'SlowDown',
+          ),
+        );
+        final faultReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/maint-clock-bkt/probe.bin'),
+        );
+        final faultResp = await faultReq.close();
+        await faultResp.drain<void>();
+        expect(faultResp.statusCode, equals(503));
+        expect(
+          faultResp.headers.value(kS3MockMaintenanceHeader),
+          equals(expectedHeader),
+        );
+
+        // Metrics endpoint stays exempt from passive maintenance headers.
+        final metricsReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/metrics'),
+        );
+        metricsReq.headers.set(
+          'authorization',
+          'Bearer mock-maint-metrics-token',
+        );
+        final metricsResp = await metricsReq.close();
+        await metricsResp.drain<void>();
+        expect(metricsResp.statusCode, equals(200));
+        expect(metricsResp.headers.value(kS3MockMaintenanceHeader), isNull);
+
+        // reset() clears maintenance state and removes the passive header.
+        engine.reset();
+        final postResetReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/maintenance'),
+        );
+        final postResetResp = await postResetReq.close();
+        final postResetBody = await utf8.decodeStream(postResetResp);
+        expect(postResetResp.statusCode, equals(200));
+        expect(postResetResp.headers.value(kS3MockMaintenanceHeader), isNull);
+        expect(
+          (jsonDecode(postResetBody) as Map<String, dynamic>)['maintenance'],
+          isNull,
+        );
+      } finally {
+        client.close(force: true);
+        await server.close();
+      }
+    });
+
+    test('Scheduled maintenance admin endpoint rejects forwarded headers, duplicate notes, and invalid clear requests', () async {
+      const adminToken = 'mock-maintenance-guard-token';
+      final engine = S3MockEngine(
+        verifySigV4: false,
+        enforceZeroKnowledgeInspection: false,
+        adminBearerToken: adminToken,
+      );
+      final server = await S3MockHttpServer.bind(engine: engine);
+      final client = HttpClient();
+      try {
+        // Calling all_clear before any announcement is idempotent and returns null.
+        final initialClearReq = await client.postUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+        );
+        initialClearReq.headers.set('authorization', 'Bearer $adminToken');
+        initialClearReq.headers.contentType = ContentType.json;
+        initialClearReq.write(
+          jsonEncode(<String, Object?>{'action': 'all_clear'}),
+        );
+        final initialClearResp = await initialClearReq.close();
+        final initialClearBody = await utf8.decodeStream(initialClearResp);
+        expect(initialClearResp.statusCode, equals(200));
+        expect(
+          (jsonDecode(initialClearBody) as Map<String, dynamic>)['maintenance'],
+          isNull,
+        );
+
+        // Forwarded headers are forbidden on loopback admin maintenance endpoints.
+        for (final spoofHeader in const <String>[
+          'x-forwarded-for',
+          'x-real-ip',
+          'forwarded',
+        ]) {
+          final spoofReq = await client.getUrl(
+            Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+          );
+          spoofReq.headers.set('authorization', 'Bearer $adminToken');
+          spoofReq.headers.set(spoofHeader, '203.0.113.10');
+          final spoofResp = await spoofReq.close();
+          await spoofResp.drain<void>();
+          expect(spoofResp.statusCode, equals(403), reason: spoofHeader);
+        }
+
+        // Unsupported HTTP method on admin maintenance returns 405 with Allow header.
+        final putAdminReq = await client.openUrl(
+          'PUT',
+          Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+        );
+        putAdminReq.headers.set('authorization', 'Bearer $adminToken');
+        final putAdminResp = await putAdminReq.close();
+        await putAdminResp.drain<void>();
+        expect(putAdminResp.statusCode, equals(405));
+        expect(putAdminResp.headers.value('allow'), equals('GET,HEAD,POST'));
+
+        // Malformed query encoding on public maintenance endpoint returns 400.
+        final badEncReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/maintenance?bad=%ZZ'),
+        );
+        final badEncResp = await badEncReq.close();
+        await badEncResp.drain<void>();
+        expect(badEncResp.statusCode, equals(400));
+
+        // Providing both note and operator_note aliases returns 400.
+        final dupNoteReq = await client.postUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+        );
+        dupNoteReq.headers.set('authorization', 'Bearer $adminToken');
+        dupNoteReq.headers.contentType = ContentType.json;
+        dupNoteReq.write(
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+            'note': 'first',
+            'operator_note': 'second',
+          }),
+        );
+        final dupNoteResp = await dupNoteReq.close();
+        await dupNoteResp.drain<void>();
+        expect(dupNoteResp.statusCode, equals(400));
+
+        // Action alias "clear" transitions active -> all_clear; invalid note on repeat clear returns 400.
+        final annReq = await client.postUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+        );
+        annReq.headers.set('authorization', 'Bearer $adminToken');
+        annReq.headers.contentType = ContentType.json;
+        annReq.write(
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2024-02-29T12:00:00Z',
+            'ends_at_zulu': '2024-03-01T12:00:00Z',
+          }),
+        );
+        final annResp = await annReq.close();
+        await annResp.drain<void>();
+        expect(annResp.statusCode, equals(200));
+
+        final clearAliasReq = await client.postUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+        );
+        clearAliasReq.headers.set('authorization', 'Bearer $adminToken');
+        clearAliasReq.headers.contentType = ContentType.json;
+        clearAliasReq.write(jsonEncode(<String, Object?>{'action': 'clear'}));
+        final clearAliasResp = await clearAliasReq.close();
+        final clearAliasBody = await utf8.decodeStream(clearAliasResp);
+        expect(clearAliasResp.statusCode, equals(200));
+        final clearedJson =
+            (jsonDecode(clearAliasBody) as Map<String, dynamic>)['maintenance']
+                as Map<String, dynamic>;
+        expect(clearedJson['state'], equals('all_clear'));
+        expect(clearedJson['revision'], equals(2));
+
+        final badClearNoteReq = await client.postUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+        );
+        badClearNoteReq.headers.set('authorization', 'Bearer $adminToken');
+        badClearNoteReq.headers.contentType = ContentType.json;
+        badClearNoteReq.write(
+          jsonEncode(<String, Object?>{
+            'action': 'all_clear',
+            'note': 'bad<note',
+          }),
+        );
+        final badClearNoteResp = await badClearNoteReq.close();
+        await badClearNoteResp.drain<void>();
+        expect(badClearNoteResp.statusCode, equals(400));
+
+        // Strict Zulu parser checks leap years, leap seconds, and epoch floor.
+        expect(
+          S3MockEngine.parseStrictZuluTimestampMs('2024-02-29T12:00:00Z'),
+          isNotNull,
+        );
+        expect(
+          S3MockEngine.parseStrictZuluTimestampMs('2026-02-29T12:00:00Z'),
+          isNull,
+        );
+        expect(
+          S3MockEngine.parseStrictZuluTimestampMs('2026-12-27T23:59:60Z'),
+          isNull,
+        );
+        expect(
+          S3MockEngine.parseStrictZuluTimestampMs('1969-12-31T23:59:59Z'),
+          isNull,
+        );
+      } finally {
+        client.close(force: true);
+        await server.close();
+      }
+    });
+
+    test('CopyObject REPLACE preserves native S3N v3 envelope CSE metadata and duplicate-slash admin/metrics paths omit maintenance headers', () async {
+      const adminToken = 'mock-admin-native-v3-token';
+      final engine = S3MockEngine(
+        initialPersistentBuckets: const <String>{'native-v3-bkt'},
+        verifySigV4: false,
+        enforceZeroKnowledgeInspection: false,
+        adminBearerToken: adminToken,
+      );
+      final server = await S3MockHttpServer.bind(engine: engine);
+      final client = HttpClient();
+      try {
+        final masterKey = Uint8List.fromList(List<int>.filled(32, 0x33));
+        final kp = S3MockDatamapCrypto.deriveTenantDatamapKeypairV1(masterKey);
+        final v3Body = List<int>.filled(64, 0x42)
+          ..[0] = 0x53
+          ..[1] = 0x33
+          ..[2] = 0x4E
+          ..[3] = 0x03;
+
+        Future<void> putObj(
+          String key,
+          List<int> body, {
+          Map<String, String> meta = const <String, String>{},
+        }) async {
+          final req = await client.openUrl(
+            'PUT',
+            Uri.parse('${server.endpoint}/native-v3-bkt/$key'),
+          );
+          req.headers.set('x-s3nomi-datamap-pubkey', kp.pubkeyB64);
+          req.headers.set('x-s3nomi-sync', 'true');
+          req.headers.set('x-s3nomi-standalone', 'true');
+          meta.forEach(req.headers.set);
+          req.add(body);
+          final resp = await req.close();
+          await resp.drain<void>();
+          expect(resp.statusCode, equals(200), reason: key);
+        }
+
+        Future<({int status, String body})> copyReplace(
+          String srcKey,
+          String dstKey,
+          List<MapEntry<String, String>> headers,
+        ) async {
+          final req = await client.openUrl(
+            'PUT',
+            Uri.parse('${server.endpoint}/native-v3-bkt/$dstKey'),
+          );
+          req.headers.set('x-amz-copy-source', '/native-v3-bkt/$srcKey');
+          req.headers.set('x-amz-metadata-directive', 'REPLACE');
+          for (final h in headers) {
+            req.headers.add(h.key, h.value);
+          }
+          final resp = await req.close();
+          final body = await utf8.decodeStream(resp);
+          return (status: resp.statusCode, body: body);
+        }
+
+        const nativeMeta = <String, String>{
+          'x-amz-meta-x-amz-key': 'chacha20-poly1305',
+          'x-amz-meta-x-amz-key-v2': 'chacha20-poly1305',
+        };
+        await putObj('v3-ok.bin', v3Body, meta: nativeMeta);
+        await putObj('v3-47b.bin', v3Body.sublist(0, 47), meta: nativeMeta);
+        await putObj('v3-short.bin', v3Body.sublist(0, 32), meta: nativeMeta);
+        await putObj(
+          'non-v3.bin',
+          List<int>.filled(64, 0x77),
+          meta: nativeMeta,
+        );
+
+        // Positive: >= 48 B S3N\x03 source succeeds when both native headers are re-supplied.
+        final okRes = await copyReplace(
+          'v3-ok.bin',
+          'v3-copy.bin',
+          nativeMeta.entries.toList(),
+        );
+        expect(okRes.status, equals(200), reason: okRes.body);
+
+        // Negative: 47 B (< 48 B boundary) and 32 B S3N\x03 sources reject with 403 TenantSealedDataMap.
+        final b47Res = await copyReplace(
+          'v3-47b.bin',
+          'v3-47b-copy.bin',
+          nativeMeta.entries.toList(),
+        );
+        expect(b47Res.status, equals(403), reason: b47Res.body);
+        expect(b47Res.body, contains('<Code>TenantSealedDataMap</Code>'));
+
+        final shortRes = await copyReplace(
+          'v3-short.bin',
+          'v3-short-copy.bin',
+          nativeMeta.entries.toList(),
+        );
+        expect(shortRes.status, equals(403), reason: shortRes.body);
+        expect(shortRes.body, contains('<Code>TenantSealedDataMap</Code>'));
+
+        // Negative: non-S3N\x03 source rejects with 403 TenantSealedDataMap.
+        final nonV3Res = await copyReplace(
+          'non-v3.bin',
+          'non-v3-copy.bin',
+          nativeMeta.entries.toList(),
+        );
+        expect(nonV3Res.status, equals(403), reason: nonV3Res.body);
+        expect(nonV3Res.body, contains('<Code>TenantSealedDataMap</Code>'));
+
+        // Negative: missing x-amz-meta-x-amz-key or missing x-amz-meta-x-amz-key-v2 reject with 403.
+        final missingKeyRes = await copyReplace(
+          'v3-ok.bin',
+          'v3-missing-key.bin',
+          const <MapEntry<String, String>>[
+            MapEntry('x-amz-meta-x-amz-key-v2', 'chacha20-poly1305'),
+          ],
+        );
+        expect(missingKeyRes.status, equals(403), reason: missingKeyRes.body);
+        expect(
+          missingKeyRes.body,
+          contains('<Code>TenantSealedDataMap</Code>'),
+        );
+
+        final missingV2Res = await copyReplace(
+          'v3-ok.bin',
+          'v3-missing-v2.bin',
+          const <MapEntry<String, String>>[
+            MapEntry('x-amz-meta-x-amz-key', 'chacha20-poly1305'),
+          ],
+        );
+        expect(missingV2Res.status, equals(403), reason: missingV2Res.body);
+        expect(missingV2Res.body, contains('<Code>TenantSealedDataMap</Code>'));
+
+        // Negative: extra disallowed CSE field rejects with 403 TenantSealedDataMap.
+        final extraFieldRes = await copyReplace(
+          'v3-ok.bin',
+          'v3-extra-w.bin',
+          <MapEntry<String, String>>[
+            ...nativeMeta.entries,
+            const MapEntry('x-amz-meta-x-amz-w', '02'),
+          ],
+        );
+        expect(extraFieldRes.status, equals(403), reason: extraFieldRes.body);
+        expect(
+          extraFieldRes.body,
+          contains('<Code>TenantSealedDataMap</Code>'),
+        );
+
+        // Negative: conflicting duplicate x-amz-meta-x-amz-key rejects with 403 TenantSealedDataMap.
+        final conflictDupRes = await copyReplace(
+          'v3-ok.bin',
+          'v3-conflict-dup.bin',
+          <MapEntry<String, String>>[
+            ...nativeMeta.entries,
+            const MapEntry('x-amz-meta-x-amz-key', 'bogus-value'),
+          ],
+        );
+        expect(conflictDupRes.status, equals(403), reason: conflictDupRes.body);
+        expect(
+          conflictDupRes.body,
+          contains('<Code>TenantSealedDataMap</Code>'),
+        );
+
+        // Negative: >= 48 B S3N\x03 source uploaded WITH an extra disallowed CSE field rejects on REPLACE.
+        await putObj(
+          'v3-src-extra-w.bin',
+          v3Body,
+          meta: <String, String>{...nativeMeta, 'x-amz-meta-x-amz-w': '02'},
+        );
+        final srcExtraWRes = await copyReplace(
+          'v3-src-extra-w.bin',
+          'v3-src-extra-w-copy.bin',
+          nativeMeta.entries.toList(),
+        );
+        expect(srcExtraWRes.status, equals(403), reason: srcExtraWRes.body);
+        expect(srcExtraWRes.body, contains('<Code>TenantSealedDataMap</Code>'));
+
+        // Negative: >= 48 B S3N\x03 source uploaded WITHOUT native CSE headers rejects attempting to attach them.
+        await putObj('v3-src-bare.bin', v3Body);
+        final srcBareRes = await copyReplace(
+          'v3-src-bare.bin',
+          'v3-src-bare-copy.bin',
+          nativeMeta.entries.toList(),
+        );
+        expect(srcBareRes.status, equals(403), reason: srcBareRes.body);
+        expect(srcBareRes.body, contains('<Code>TenantSealedDataMap</Code>'));
+
+        // Negative: conflicting duplicate x-amz-meta-x-amz-key-v2 values reject with 403 TenantSealedDataMap.
+        final conflictDupV2Res = await copyReplace(
+          'v3-ok.bin',
+          'v3-conflict-dup-v2.bin',
+          <MapEntry<String, String>>[
+            ...nativeMeta.entries,
+            const MapEntry('x-amz-meta-x-amz-key-v2', 'aes-256-gcm'),
+          ],
+        );
+        expect(
+          conflictDupV2Res.status,
+          equals(403),
+          reason: conflictDupV2Res.body,
+        );
+        expect(
+          conflictDupV2Res.body,
+          contains('<Code>TenantSealedDataMap</Code>'),
+        );
+
+        // Non-standalone upload with batchOffset > 0 pads container so chunk src_size sums to batchOffset + payload length.
+        engine.defaultPutBatchOffset = 128;
+        final batchReq = await client.openUrl(
+          'PUT',
+          Uri.parse('${server.endpoint}/native-v3-bkt/batched.bin'),
+        );
+        batchReq.headers.set('x-s3nomi-datamap-pubkey', kp.pubkeyB64);
+        batchReq.headers.set('x-s3nomi-sync', 'true');
+        nativeMeta.forEach(batchReq.headers.set);
+        batchReq.add(v3Body);
+        final batchResp = await batchReq.close();
+        await batchResp.drain<void>();
+        expect(batchResp.statusCode, equals(200));
+        expect(
+          batchResp.headers.value('x-amz-meta-batch-offset'),
+          equals('128'),
+        );
+        final batchObj = engine.buckets['native-v3-bkt']!['batched.bin']!;
+        expect(batchObj.batchOffset, equals(128));
+        final unsealedBatchDm = S3MockDatamapCrypto.openTenantSealedDatamapV1(
+          masterKey,
+          batchObj.dataMap,
+        );
+        expect(unsealedBatchDm, isNotNull);
+        final decodedBatchDm =
+            jsonDecode(unsealedBatchDm!) as Map<String, dynamic>;
+        final batchChunks =
+            (decodedBatchDm['chunk_identifiers'] as List<dynamic>)
+                .cast<Map<String, dynamic>>();
+        final totalContainerBytes = batchChunks.fold<int>(
+          0,
+          (sum, c) => sum + (c['src_size'] as int),
+        );
+        expect(totalContainerBytes, equals(128 + v3Body.length));
+        for (final c in batchChunks) {
+          expect(
+            engine.chunksByXornameHex.containsKey(c['dst_hash'] as String),
+            isTrue,
+          );
+        }
+
+        // Duplicate-slash /_s3nomi//admin/maintenance and //metrics omit x-s3nomi-maintenance,
+        // while an S3 object path under a bucket named 'metrics' still emits the maintenance header.
+        final annReq = await client.postUrl(
+          Uri.parse('${server.endpoint}/_s3nomi/admin/maintenance'),
+        );
+        annReq.headers.set('authorization', 'Bearer $adminToken');
+        annReq.headers.contentType = ContentType.json;
+        annReq.write(
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T02:00:00Z',
+            'ends_at_zulu': '2026-12-27T04:00:00Z',
+          }),
+        );
+        final annResp = await annReq.close();
+        await annResp.drain<void>();
+        expect(annResp.statusCode, equals(200));
+
+        final dupMetricsReq = await client.getUrl(
+          Uri.parse('${server.endpoint}//metrics'),
+        );
+        final dupMetricsResp = await dupMetricsReq.close();
+        await dupMetricsResp.drain<void>();
+        expect(dupMetricsResp.statusCode, equals(200));
+        expect(dupMetricsResp.headers.value('x-s3nomi-maintenance'), isNull);
+
+        final metricsBucketObjReq = await client.getUrl(
+          Uri.parse('${server.endpoint}/metrics/object.bin'),
+        );
+        final metricsBucketObjResp = await metricsBucketObjReq.close();
+        await metricsBucketObjResp.drain<void>();
+        expect(metricsBucketObjResp.statusCode, equals(404));
+        expect(
+          metricsBucketObjResp.headers.value('x-s3nomi-maintenance'),
+          isNotNull,
+        );
+
+        final dupAdminReq = await client.postUrl(
+          Uri.parse('${server.endpoint}/_s3nomi//admin/maintenance'),
+        );
+        dupAdminReq.headers.set('authorization', 'Bearer $adminToken');
+        dupAdminReq.headers.contentType = ContentType.json;
+        dupAdminReq.write(
+          jsonEncode(<String, Object?>{
+            'action': 'announce',
+            'starts_at_zulu': '2026-12-27T05:00:00Z',
+            'ends_at_zulu': '2026-12-27T06:00:00Z',
+          }),
+        );
+        final dupAdminResp = await dupAdminReq.close();
+        await dupAdminResp.drain<void>();
+        expect(dupAdminResp.statusCode, equals(200));
+        expect(dupAdminResp.headers.value('x-s3nomi-maintenance'), isNull);
+      } finally {
+        client.close(force: true);
+        await server.close();
+      }
+    });
   });
 }

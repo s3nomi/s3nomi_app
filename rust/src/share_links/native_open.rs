@@ -670,10 +670,34 @@ pub(crate) fn mint_and_register_object_share_link_impl(
     let (resolved_root_size, resolved_root_digest, leading_wire_bytes, range_s3n_bind): HeaderProbeOutcome = {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let probe_via_blind_chunks_or_range = || -> Result<HeaderProbeOutcome, S3nomiError> {
+                if crate::s3_utils::is_tenant_sealed_datamap(&mint_coords.data_map) {
+                    let blind_fetcher =
+                        crate::oob_read::HttpGatewayChunkFetcher::new(http_client.clone());
+                    let (root_size, root_digest, leading) =
+                        super::mint::probe_share_header_oob_with_key_and_fetcher(
+                            &blind_fetcher,
+                            &mint_coords,
+                            master_key_ref,
+                            OobRangeRetryPolicy::default(),
+                            Some(http_client.cancel_flag.as_ref()),
+                        )?;
+                    Ok((root_size, Some(root_digest), leading, None))
+                } else {
+                    let (leading, range_bind) = probe_leading_header_via_gateway_range(
+                        &http_client,
+                        &target_bucket,
+                        &wire_key,
+                        &mint_coords,
+                    )?;
+                    Ok((mint_coords.file_length, None, leading, range_bind))
+                }
+            };
             if let Some(fetcher) = oob_fetcher_override {
-                match super::mint::probe_share_header_oob_with_fetcher(
+                match super::mint::probe_share_header_oob_with_key_and_fetcher(
                     fetcher,
                     &mint_coords,
+                    master_key_ref,
                     OobRangeRetryPolicy::default(),
                     Some(http_client.cancel_flag.as_ref()),
                 ) {
@@ -681,13 +705,7 @@ pub(crate) fn mint_and_register_object_share_link_impl(
                         (root_size, Some(root_digest), leading, None)
                     }
                     Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
-                        let (leading, range_bind) = probe_leading_header_via_gateway_range(
-                            &http_client,
-                            &target_bucket,
-                            &wire_key,
-                            &mint_coords,
-                        )?;
-                        (mint_coords.file_length, None, leading, range_bind)
+                        probe_via_blind_chunks_or_range()?
                     }
                     Err(e) => return Err(e),
                 }
@@ -696,9 +714,10 @@ pub(crate) fn mint_and_register_object_share_link_impl(
             {
                 match connect_native_oob_fetcher(Some(&http_client.endpoint), &custom_seeds) {
                     Ok(fetcher) => {
-                        match super::mint::probe_share_header_oob_with_fetcher(
+                        match super::mint::probe_share_header_oob_with_key_and_fetcher(
                             fetcher.as_ref(),
                             &mint_coords,
+                            master_key_ref,
                             OobRangeRetryPolicy::default(),
                             Some(http_client.cancel_flag.as_ref()),
                         ) {
@@ -706,36 +725,18 @@ pub(crate) fn mint_and_register_object_share_link_impl(
                                 (root_size, Some(root_digest), leading, None)
                             }
                             Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
-                                let (leading, range_bind) = probe_leading_header_via_gateway_range(
-                                    &http_client,
-                                    &target_bucket,
-                                    &wire_key,
-                                    &mint_coords,
-                                )?;
-                                (mint_coords.file_length, None, leading, range_bind)
+                                probe_via_blind_chunks_or_range()?
                             }
                             Err(e) => return Err(e),
                         }
                     }
                     Err(e) if e.code == S3nomiErrorCode::OutOfBandUdpBlocked => {
-                        let (leading, range_bind) = probe_leading_header_via_gateway_range(
-                            &http_client,
-                            &target_bucket,
-                            &wire_key,
-                            &mint_coords,
-                        )?;
-                        (mint_coords.file_length, None, leading, range_bind)
+                        probe_via_blind_chunks_or_range()?
                     }
                     Err(e) => return Err(e),
                 }
             } else {
-                let (leading, range_bind) = probe_leading_header_via_gateway_range(
-                    &http_client,
-                    &target_bucket,
-                    &wire_key,
-                    &mint_coords,
-                )?;
-                (mint_coords.file_length, None, leading, range_bind)
+                probe_via_blind_chunks_or_range()?
             }
         }
         #[cfg(target_arch = "wasm32")]

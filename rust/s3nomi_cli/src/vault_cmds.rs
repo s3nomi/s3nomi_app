@@ -2,14 +2,22 @@ use crate::auth::{
     ensure_safe_non_symlink_dir, format_versioning_mode, parse_s3_bucket_only,
     parse_s3_bucket_or_prefix, parse_s3_target, CliStateStore, ResolvedCliConfig,
 };
-use crate::cli::{GlobalArgs, ManifestCommands, PathModeArg, VersioningCommands};
-use crate::output::{emit_advisories_from_client, print_json, scrub, three_word_fingerprint};
+use crate::cli::{
+    DataMapModeArg, DatamapEncryptionCommands, GlobalArgs, ManifestCommands, PathModeArg,
+    VersioningCommands,
+};
+use crate::output::{
+    emit_advisories_from_client, emit_maintenance_advisory_if_active, print_json, scrub,
+    three_word_fingerprint,
+};
 use rust_lib_s3nomi_app::api::client::{
-    CommitVerificationDisposition, ObjectPathEncryptionMode, RecoveryManifestExportFormat,
-    S3nomiSession,
+    CommitVerificationDisposition, MaintenanceWindowStatus, ObjectPathEncryptionMode,
+    RecoveryManifestExportFormat, S3nomiSession,
 };
 use rust_lib_s3nomi_app::crypto_v3::{
-    decode_wire_key_siv_or_cleartext, encrypt_siv_listing_prefix, verify_object_path_bind_tag_ct,
+    ct_eq_bytes, decode_tenant_datamap_pubkey_b64, decode_wire_key_siv_or_cleartext,
+    derive_tenant_datamap_keypair_v1, encrypt_siv_listing_prefix,
+    tenant_datamap_pubkey_fingerprint_hex, verify_object_path_bind_tag_ct, TenantDataMapKeypairV1,
     ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_TAG_LEN, MAX_STREAM_UPLOAD_BYTES,
     STREAM_CHUNK_PLAIN_LEN,
 };
@@ -20,7 +28,8 @@ use rust_lib_s3nomi_app::fs_security::{
 };
 use rust_lib_s3nomi_app::local_profile::ProfilePathMode;
 use rust_lib_s3nomi_app::s3_client::{
-    delete_object_with_version, ManifestEntry, ManifestQueryOptions, S3HttpClient,
+    delete_object_with_version, parse_structured_http_error_prefix, BucketDataMapPolicy,
+    BucketDataMapPolicyMode, ManifestEntry, ManifestQueryOptions, S3HttpClient,
 };
 use rust_lib_s3nomi_app::s3_utils::{
     explicit_privacy_proxy_read_global, is_committed_datamap, is_reserved_vault_sentinel_key,
@@ -127,6 +136,18 @@ struct VersioningOutput {
 }
 
 #[derive(Serialize)]
+struct DataMapEncryptionOutput {
+    bucket: String,
+    mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fingerprint_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_key_match: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    legacy_unsupported: Option<bool>,
+}
+
+#[derive(Serialize)]
 struct ManifestExportOutput {
     bucket: String,
     saved_path: String,
@@ -193,6 +214,8 @@ struct StatusOutput {
 struct NoticesOutput {
     acknowledged_id: Option<String>,
     notices: Vec<rust_lib_s3nomi_app::api::client::AccountNoticeItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maintenance: Option<MaintenanceWindowStatus>,
 }
 
 fn commit_disposition_label(disp: Option<CommitVerificationDisposition>) -> &'static str {
@@ -259,6 +282,92 @@ pub struct PutOptions {
     pub sync: bool,
     pub verify_on_commit: bool,
     pub overwrite: bool,
+    pub datamap_mode: Option<DataMapModeArg>,
+}
+
+fn format_gateway_interop_opsec_warning(bucket: &str) -> String {
+    format!(
+        "WARNING [OpSec]: Bucket '{}' is configured in gateway-interop mode. Object DataMaps \
+         remain unsealed on the gateway so external S3 clients (rclone, restic, kopia) without \
+         s3nomi's hybrid-PQ DataMap keypair can read committed objects via GetObject. Payload \
+         bytes remain client-side encrypted with S3N\\x03 AEAD.",
+        scrub(bucket)
+    )
+}
+
+fn emit_gateway_interop_opsec_warning(bucket: &str) {
+    eprintln!("{}", format_gateway_interop_opsec_warning(bucket));
+}
+
+fn is_datamap_policy_legacy_unsupported(err: &S3nomiError) -> bool {
+    matches!(
+        parse_structured_http_error_prefix(&err.message),
+        Some((501 | 405, _))
+    )
+}
+
+fn is_datamap_policy_bucket_not_found(err: &S3nomiError) -> bool {
+    err.code == S3nomiErrorCode::NotFound
+        && matches!(
+            parse_structured_http_error_prefix(&err.message),
+            Some((404, Some("NoSuchBucket" | "NotFound") | None))
+        )
+}
+
+fn fingerprint_hex_32_ct_eq(a: &str, b: &str) -> bool {
+    let la = a.trim().to_ascii_lowercase();
+    let lb = b.trim().to_ascii_lowercase();
+    if la.len() != 32 || lb.len() != 32 {
+        return false;
+    }
+    let (Ok(ab), Ok(bb)) = (
+        <[u8; 32]>::try_from(la.as_bytes()),
+        <[u8; 32]>::try_from(lb.as_bytes()),
+    ) else {
+        return false;
+    };
+    ct_eq_bytes::<32>(&ab, &bb)
+}
+
+fn verify_datamap_policy_matches_keypair(
+    bucket: &str,
+    policy: &BucketDataMapPolicy,
+    kp: &TenantDataMapKeypairV1,
+    context: &str,
+) -> Result<(), S3nomiError> {
+    if policy.mode != BucketDataMapPolicyMode::TenantSealed {
+        return Err(S3nomiError::auth_failed(format!(
+            "Bucket '{}' {context} returned unexpected DataMap policy mode '{}'",
+            scrub(bucket),
+            policy.mode.as_wire_str()
+        )));
+    }
+    let expected_fp = kp.fingerprint_hex();
+    let server_fp = policy.fingerprint_hex.as_deref().unwrap_or("");
+    if !fingerprint_hex_32_ct_eq(server_fp, &expected_fp) {
+        return Err(S3nomiError::auth_failed(format!(
+            "Bucket '{}' {context} fingerprint mismatch against local tenant DataMap keypair",
+            scrub(bucket)
+        )));
+    }
+    if let Some(ref server_pk_b64) = policy.pubkey {
+        let server_pk = decode_tenant_datamap_pubkey_b64(server_pk_b64.trim()).map_err(|_| {
+            S3nomiError::auth_failed(format!(
+                "Bucket '{}' {context} returned an invalid tenant DataMap public key",
+                scrub(bucket)
+            ))
+        })?;
+        let server_pk_fp = tenant_datamap_pubkey_fingerprint_hex(&server_pk);
+        if !ct_eq_bytes(&server_pk, kp.pubkey())
+            || !fingerprint_hex_32_ct_eq(&server_pk_fp, &expected_fp)
+        {
+            return Err(S3nomiError::auth_failed(format!(
+                "Bucket '{}' {context} returned a mismatched tenant DataMap public key",
+                scrub(bucket)
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn cmd_put(
@@ -273,6 +382,7 @@ pub fn cmd_put(
         sync,
         verify_on_commit,
         overwrite,
+        datamap_mode,
     } = opts;
     let local_str = local_path.to_str().ok_or_else(|| {
         S3nomiError::filesystem_security("Local file path contains invalid UTF-8")
@@ -301,48 +411,97 @@ pub fn cmd_put(
         (!default_bucket.is_empty()).then_some(default_bucket.as_str()),
     )?;
     let http_client = cfg_probe.build_http_client()?;
-    let session = cfg_probe.build_session(Some(&bucket))?;
-    session.verify_and_connect()?;
-    session.verify_active_bucket_vault_epoch(Some(bucket.clone()))?;
+    let put_res = (|| -> Result<_, S3nomiError> {
+        let session = cfg_probe.build_session(Some(&bucket))?;
 
-    if !overwrite {
-        let wire_key = session.encode_wire_object_key(key.clone(), Some(bucket.clone()))?;
-        match http_client.head_object(&bucket, &wire_key) {
-            Ok(_) => {
-                return Err(S3nomiError::already_exists(format!(
-                    "Remote object 's3://{bucket}/{key}' already exists (pass --overwrite to replace)"
-                )));
+        // 1. Read-only vault probe first: resolves effective tenant, caches the derived key, and
+        //    verifies any existing `.s3nomi-vault-canary.v3` / encrypted object passphrase WITHOUT
+        //    writing a canary or mutating `/_s3nomi/datamap-key/{bucket}`.
+        let _ = session.probe_bucket_vault_status()?;
+
+        // 2. Enforce `!overwrite` before any DataMap policy mutation or canary materialization.
+        if !overwrite {
+            let wire_key = session.encode_wire_object_key(key.clone(), Some(bucket.clone()))?;
+            match http_client.head_object(&bucket, &wire_key) {
+                Ok(_) => {
+                    return Err(S3nomiError::already_exists(format!(
+                        "Remote object 's3://{bucket}/{key}' already exists (pass --overwrite to replace)"
+                    )));
+                }
+                Err(e) if e.code == S3nomiErrorCode::NotFound => {}
+                Err(e) => return Err(e),
             }
-            Err(e) if e.code == S3nomiErrorCode::NotFound => {}
-            Err(e) => return Err(e),
         }
-    }
 
-    let effective_sync = sync || standalone || verify_on_commit;
-    let meta = session.upload_file_from_path_with_options(
-        key.clone(),
-        local_str.to_string(),
-        effective_sync,
-        standalone,
-        Some(bucket.clone()),
-    )?;
+        // 3. Apply explicit DataMap mode only after `!overwrite` and existing-canary checks pass.
+        match datamap_mode {
+            Some(DataMapModeArg::GatewayInterop) => {
+                let _ = http_client.put_bucket_datamap_policy(
+                    &bucket,
+                    BucketDataMapPolicyMode::GatewayInterop,
+                    None,
+                    None,
+                )?;
+                emit_gateway_interop_opsec_warning(&bucket);
+                session.verify_and_connect()?;
+                session.verify_active_bucket_vault_epoch(Some(bucket.clone()))?;
+            }
+            Some(DataMapModeArg::TenantSealed) => {
+                session.verify_and_connect()?;
+                session.verify_active_bucket_vault_epoch(Some(bucket.clone()))?;
+                let master_key = Zeroizing::new(session.derive_vault_key()?);
+                let kp = derive_tenant_datamap_keypair_v1(&master_key)?;
+                let pk_b64 = kp.pubkey_b64()?;
+                let fp_hex = kp.fingerprint_hex();
+                let resp =
+                    http_client.put_bucket_datamap_pubkey(&bucket, &pk_b64, Some(&fp_hex))?;
+                verify_datamap_policy_matches_keypair(
+                    &bucket,
+                    &resp,
+                    &kp,
+                    "tenant-sealed registration",
+                )?;
+            }
+            None => {
+                session.verify_and_connect()?;
+                session.verify_active_bucket_vault_epoch(Some(bucket.clone()))?;
+            }
+        }
 
-    // Persist any remote `.s3nomi-vault-epoch.v3` advancement immediately after upload succeeds
-    // so a subsequent `--verify-on-commit` failure never leaves local anti-rollback state stale.
-    let _ = session.advance_active_bucket_vault_epoch(Some(bucket.clone()));
-    state.save_vault_epoch()?;
+        let effective_sync = sync || standalone || verify_on_commit;
+        let meta = session.upload_file_from_path_with_options(
+            key.clone(),
+            local_str.to_string(),
+            effective_sync,
+            standalone,
+            Some(bucket.clone()),
+        )?;
 
-    let disp = session.latest_commit_verification_disposition();
-    if verify_on_commit
-        && (!is_committed_datamap(&meta.data_map)
-            || disp != Some(CommitVerificationDisposition::CommittedVerifiedP2p))
-    {
-        return Err(S3nomiError::out_of_band_p2p_failed(format!(
-            "--verify-on-commit failed: datamap='{}', commit verification disposition='{}' (expected committed autonomi:// datamap and committed_verified_p2p)",
-            scrub(&meta.data_map),
-            commit_disposition_label(disp)
-        )));
-    }
+        // Persist any remote `.s3nomi-vault-epoch.v3` advancement immediately after upload succeeds
+        // so a subsequent `--verify-on-commit` failure never leaves local anti-rollback state stale.
+        let _ = session.advance_active_bucket_vault_epoch(Some(bucket.clone()));
+        state.save_vault_epoch()?;
+
+        let disp = session.latest_commit_verification_disposition();
+        if verify_on_commit
+            && (!is_committed_datamap(&meta.data_map)
+                || disp != Some(CommitVerificationDisposition::CommittedVerifiedP2p))
+        {
+            return Err(S3nomiError::out_of_band_p2p_failed(format!(
+                "--verify-on-commit failed: datamap='{}', commit verification disposition='{}' (expected committed autonomi:// datamap and committed_verified_p2p)",
+                scrub(&meta.data_map),
+                commit_disposition_label(disp)
+            )));
+        }
+        Ok((meta, disp))
+    })();
+    let (meta, disp) = match put_res {
+        Ok(val) => val,
+        Err(err) => {
+            emit_maintenance_advisory_if_active(&http_client);
+            return Err(err);
+        }
+    };
     emit_advisories_from_client(&http_client);
 
     let out = PutOutput {
@@ -505,12 +664,18 @@ pub fn cmd_ls_with_state(
             page_limit: None,
             max_items: None,
         };
-        let entries: Vec<ManifestEntry> = http_client.fold_bucket_manifest_with_options(
+        let entries: Vec<ManifestEntry> = match http_client.fold_bucket_manifest_with_options(
             &bucket,
             &opts,
             Vec::new,
             |acc, entry| acc.push(entry),
-        )?;
+        ) {
+            Ok(v) => v,
+            Err(err) => {
+                emit_maintenance_advisory_if_active(&http_client);
+                return Err(err);
+            }
+        };
         for e in entries {
             let logical_key = if let Some(ref mk) = siv_master_key {
                 decode_wire_key_siv_or_cleartext(mk, &bucket, &e.key).0
@@ -532,7 +697,13 @@ pub fn cmd_ls_with_state(
             });
         }
     } else {
-        let records = http_client.list_objects(&bucket, &wire_prefix)?;
+        let records = match http_client.list_objects(&bucket, &wire_prefix) {
+            Ok(v) => v,
+            Err(err) => {
+                emit_maintenance_advisory_if_active(&http_client);
+                return Err(err);
+            }
+        };
         for r in records {
             let logical_key = if let Some(ref mk) = siv_master_key {
                 decode_wire_key_siv_or_cleartext(mk, &bucket, &r.key).0
@@ -610,6 +781,8 @@ pub fn cmd_cp(
     let derived_key = Zeroizing::new(session.derive_vault_key()?);
     let src_wire = session.encode_wire_object_key(src_key.clone(), Some(src_bucket.clone()))?;
     let dst_wire = session.encode_wire_object_key(dst_key.clone(), Some(dst_bucket.clone()))?;
+    let http_client =
+        http_client.with_cached_datamap_pubkey_for_bucket(&dst_bucket, &derived_key)?;
     let res =
         http_client.copy_object(&src_bucket, &src_wire, &dst_bucket, &dst_wire, *derived_key)?;
     let _ = session.advance_active_bucket_vault_epoch(Some(dst_bucket.clone()));
@@ -1418,6 +1591,275 @@ pub fn cmd_versioning_with_state(
     Ok(())
 }
 
+pub fn cmd_mb_with_state(
+    args: &GlobalArgs,
+    raw_bucket: &str,
+    datamap_mode: Option<DataMapModeArg>,
+    state: Option<&CliStateStore>,
+) -> Result<(), S3nomiError> {
+    let require_key = matches!(datamap_mode, Some(DataMapModeArg::TenantSealed));
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, state, true, require_key)?;
+    let bucket = parse_s3_bucket_only(Some(raw_bucket), None)?;
+    let http_client = cfg.build_http_client()?;
+    let session = cfg.build_session(Some(&bucket))?;
+
+    let effective_mode = match datamap_mode {
+        Some(mode) => mode,
+        None if session.has_vault_key() => DataMapModeArg::TenantSealed,
+        None => {
+            let out = DataMapEncryptionOutput {
+                bucket: scrub(&bucket),
+                mode: "unconfigured".to_string(),
+                fingerprint_hex: None,
+                local_key_match: None,
+                legacy_unsupported: None,
+            };
+            if args.json {
+                print_json(&out).map_err(S3nomiError::internal)?;
+            } else {
+                println!(
+                    "Bucket '{}' prepared (DataMap policy: unconfigured; unlock vault key material to enable tenant-sealed s3dm1:)",
+                    out.bucket
+                );
+            }
+            return Ok(());
+        }
+    };
+
+    let out = match effective_mode {
+        DataMapModeArg::GatewayInterop => {
+            let _ = http_client.put_bucket_datamap_policy(
+                &bucket,
+                BucketDataMapPolicyMode::GatewayInterop,
+                None,
+                None,
+            )?;
+            emit_gateway_interop_opsec_warning(&bucket);
+            DataMapEncryptionOutput {
+                bucket: scrub(&bucket),
+                mode: "gateway_interop".to_string(),
+                fingerprint_hex: None,
+                local_key_match: None,
+                legacy_unsupported: None,
+            }
+        }
+        DataMapModeArg::TenantSealed => {
+            let master_key = Zeroizing::new(session.derive_vault_key()?);
+            let kp = derive_tenant_datamap_keypair_v1(&master_key)?;
+            let pk_b64 = kp.pubkey_b64()?;
+            let fp_hex = kp.fingerprint_hex();
+            let resp = http_client.put_bucket_datamap_pubkey(&bucket, &pk_b64, Some(&fp_hex))?;
+            verify_datamap_policy_matches_keypair(
+                &bucket,
+                &resp,
+                &kp,
+                "tenant-sealed registration",
+            )?;
+            DataMapEncryptionOutput {
+                bucket: scrub(&bucket),
+                mode: "tenant_sealed".to_string(),
+                fingerprint_hex: Some(fp_hex),
+                local_key_match: Some(true),
+                legacy_unsupported: None,
+            }
+        }
+    };
+    let _ = &mut cfg;
+    emit_advisories_from_client(&http_client);
+
+    if args.json {
+        print_json(&out).map_err(S3nomiError::internal)?;
+    } else if let Some(ref fp) = out.fingerprint_hex {
+        println!(
+            "Bucket '{}' configured with DataMap mode '{}' (fingerprint: {}…)",
+            out.bucket,
+            out.mode,
+            &fp[..fp.len().min(16)]
+        );
+    } else {
+        println!(
+            "Bucket '{}' configured with DataMap mode '{}'",
+            out.bucket, out.mode
+        );
+    }
+    Ok(())
+}
+
+fn format_datamap_encryption_output(
+    out: &DataMapEncryptionOutput,
+    json: bool,
+) -> Result<(String, Option<String>), S3nomiError> {
+    let stdout = if json {
+        serde_json::to_string_pretty(out)
+            .map_err(|e| S3nomiError::internal(format!("Failed to serialize JSON output: {e}")))?
+    } else if out.legacy_unsupported == Some(true) {
+        format!(
+            "Bucket '{}' DataMap encryption policy: {} (gateway does not support /_s3nomi/datamap-key)",
+            out.bucket, out.mode
+        )
+    } else if let Some(ref fp) = out.fingerprint_hex {
+        let verified_suffix = match out.local_key_match {
+            Some(true) => ", verified against local vault key",
+            _ => "",
+        };
+        format!(
+            "Bucket '{}' DataMap encryption policy: {} (fingerprint: {}…{verified_suffix})",
+            out.bucket,
+            out.mode,
+            &fp[..fp.len().min(16)]
+        )
+    } else {
+        format!(
+            "Bucket '{}' DataMap encryption policy: {}",
+            out.bucket, out.mode
+        )
+    };
+    let stderr = if out.mode == "gateway_interop" {
+        Some(format_gateway_interop_opsec_warning(&out.bucket))
+    } else {
+        None
+    };
+    Ok((stdout, stderr))
+}
+
+#[cfg(test)]
+pub fn run_datamap_encryption_captured(
+    args: &GlobalArgs,
+    action: &DatamapEncryptionCommands,
+    state: Option<&CliStateStore>,
+) -> Result<(String, Option<String>), S3nomiError> {
+    let out = execute_datamap_encryption(args, action, state)?;
+    format_datamap_encryption_output(&out, args.json)
+}
+
+pub fn cmd_datamap_encryption_with_state(
+    args: &GlobalArgs,
+    action: &DatamapEncryptionCommands,
+    state: Option<&CliStateStore>,
+) -> Result<(), S3nomiError> {
+    let out = execute_datamap_encryption(args, action, state)?;
+    let (stdout, stderr) = format_datamap_encryption_output(&out, args.json)?;
+    if let Some(warn) = stderr {
+        eprintln!("{warn}");
+    }
+    println!("{stdout}");
+    Ok(())
+}
+
+fn execute_datamap_encryption(
+    args: &GlobalArgs,
+    action: &DatamapEncryptionCommands,
+    state: Option<&CliStateStore>,
+) -> Result<DataMapEncryptionOutput, S3nomiError> {
+    let require_key = matches!(action, DatamapEncryptionCommands::Enable { .. });
+    let mut cfg = ResolvedCliConfig::resolve_with_state(args, state, true, require_key)?;
+    let default_bucket_owned = (!cfg.default_bucket.is_empty()).then(|| cfg.default_bucket.clone());
+    let default_bucket = default_bucket_owned.as_deref();
+    let http_client = cfg.build_http_client()?;
+
+    let out = match action {
+        DatamapEncryptionCommands::Status { bucket: raw_bucket } => {
+            let bucket = parse_s3_bucket_only(raw_bucket.as_deref(), default_bucket)?;
+            let session = cfg.build_session(Some(&bucket))?;
+            let local_kp = if session.has_vault_key() {
+                let mk = Zeroizing::new(session.derive_vault_key()?);
+                Some(derive_tenant_datamap_keypair_v1(&mk)?)
+            } else {
+                None
+            };
+            match http_client.get_bucket_datamap_policy(&bucket) {
+                Ok(policy) => match policy.mode {
+                    BucketDataMapPolicyMode::TenantSealed => {
+                        let local_key_match = if let Some(ref kp) = local_kp {
+                            verify_datamap_policy_matches_keypair(
+                                &bucket,
+                                &policy,
+                                kp,
+                                "tenant-sealed policy status",
+                            )?;
+                            Some(true)
+                        } else {
+                            None
+                        };
+                        DataMapEncryptionOutput {
+                            bucket: scrub(&bucket),
+                            mode: "tenant_sealed".to_string(),
+                            fingerprint_hex: policy.fingerprint_hex,
+                            local_key_match,
+                            legacy_unsupported: None,
+                        }
+                    }
+                    BucketDataMapPolicyMode::GatewayInterop => DataMapEncryptionOutput {
+                        bucket: scrub(&bucket),
+                        mode: "gateway_interop".to_string(),
+                        fingerprint_hex: None,
+                        local_key_match: None,
+                        legacy_unsupported: None,
+                    },
+                    BucketDataMapPolicyMode::Unconfigured => DataMapEncryptionOutput {
+                        bucket: scrub(&bucket),
+                        mode: "unconfigured".to_string(),
+                        fingerprint_hex: None,
+                        local_key_match: None,
+                        legacy_unsupported: None,
+                    },
+                },
+                Err(e) if is_datamap_policy_legacy_unsupported(&e) => DataMapEncryptionOutput {
+                    bucket: scrub(&bucket),
+                    mode: "unconfigured".to_string(),
+                    fingerprint_hex: None,
+                    local_key_match: None,
+                    legacy_unsupported: Some(true),
+                },
+                Err(e) if is_datamap_policy_bucket_not_found(&e) => DataMapEncryptionOutput {
+                    bucket: scrub(&bucket),
+                    mode: "unconfigured".to_string(),
+                    fingerprint_hex: None,
+                    local_key_match: None,
+                    legacy_unsupported: None,
+                },
+                Err(e) => return Err(e),
+            }
+        }
+        DatamapEncryptionCommands::Enable { bucket: raw_bucket } => {
+            let bucket = parse_s3_bucket_only(raw_bucket.as_deref(), default_bucket)?;
+            let session = cfg.build_session(Some(&bucket))?;
+            let master_key = Zeroizing::new(session.derive_vault_key()?);
+            let kp = derive_tenant_datamap_keypair_v1(&master_key)?;
+            let pk_b64 = kp.pubkey_b64()?;
+            let fp_hex = kp.fingerprint_hex();
+            let resp = http_client.put_bucket_datamap_pubkey(&bucket, &pk_b64, Some(&fp_hex))?;
+            verify_datamap_policy_matches_keypair(&bucket, &resp, &kp, "tenant-sealed enable")?;
+            DataMapEncryptionOutput {
+                bucket: scrub(&bucket),
+                mode: "tenant_sealed".to_string(),
+                fingerprint_hex: Some(fp_hex),
+                local_key_match: Some(true),
+                legacy_unsupported: None,
+            }
+        }
+        DatamapEncryptionCommands::GatewayInterop { bucket: raw_bucket } => {
+            let bucket = parse_s3_bucket_only(raw_bucket.as_deref(), default_bucket)?;
+            let _ = http_client.put_bucket_datamap_policy(
+                &bucket,
+                BucketDataMapPolicyMode::GatewayInterop,
+                None,
+                None,
+            )?;
+            DataMapEncryptionOutput {
+                bucket: scrub(&bucket),
+                mode: "gateway_interop".to_string(),
+                fingerprint_hex: None,
+                local_key_match: None,
+                legacy_unsupported: None,
+            }
+        }
+    };
+    let _ = &mut cfg;
+    emit_advisories_from_client(&http_client);
+    Ok(out)
+}
+
 #[cfg(test)]
 pub fn cmd_manifest(args: &GlobalArgs, action: &ManifestCommands) -> Result<(), S3nomiError> {
     cmd_manifest_with_state(args, action, None)
@@ -1645,41 +2087,51 @@ pub fn cmd_status(
         cfg.prederived_master_key.is_some() || !cfg.passphrase.is_empty() || has_passphrase_hint;
     let session = cfg.build_session((!bucket.is_empty()).then_some(bucket.as_str()))?;
 
-    let status_res = if has_vault_material {
-        if session.has_vault_key() {
-            session.verify_and_connect()?
-        } else {
-            let snap = session.fetch_gateway_metadata()?;
-            session.apply_gateway_snapshot(snap);
-            rust_lib_s3nomi_app::api::client::ConnectionStatus {
-                is_connected: true,
-                message: "Connected (S3 credentials verified; vault passphrase not provided)"
-                    .to_string(),
-                spool_used_bytes: None,
-                spool_max_bytes: None,
-                pending_uploads: None,
-                tenant_used_bytes: None,
-                tenant_quota_bytes: None,
-                tenant_monthly_used_bytes: None,
-                tenant_monthly_quota_bytes: None,
+    let status_res =
+        match (|| -> Result<rust_lib_s3nomi_app::api::client::ConnectionStatus, S3nomiError> {
+            if has_vault_material {
+                if session.has_vault_key() {
+                    session.verify_and_connect()
+                } else {
+                    let snap = session.fetch_gateway_metadata()?;
+                    session.apply_gateway_snapshot(snap);
+                    Ok(rust_lib_s3nomi_app::api::client::ConnectionStatus {
+                        is_connected: true,
+                        message:
+                            "Connected (S3 credentials verified; vault passphrase not provided)"
+                                .to_string(),
+                        spool_used_bytes: None,
+                        spool_max_bytes: None,
+                        pending_uploads: None,
+                        tenant_used_bytes: None,
+                        tenant_quota_bytes: None,
+                        tenant_monthly_used_bytes: None,
+                        tenant_monthly_quota_bytes: None,
+                    })
+                }
+            } else {
+                let snap = session.fetch_gateway_metadata()?;
+                session.apply_gateway_snapshot(snap);
+                Ok(rust_lib_s3nomi_app::api::client::ConnectionStatus {
+                    is_connected: true,
+                    message: "Connected (S3 credentials verified; vault passphrase not provided)"
+                        .to_string(),
+                    spool_used_bytes: None,
+                    spool_max_bytes: None,
+                    pending_uploads: None,
+                    tenant_used_bytes: None,
+                    tenant_quota_bytes: None,
+                    tenant_monthly_used_bytes: None,
+                    tenant_monthly_quota_bytes: None,
+                })
             }
-        }
-    } else {
-        let snap = session.fetch_gateway_metadata()?;
-        session.apply_gateway_snapshot(snap);
-        rust_lib_s3nomi_app::api::client::ConnectionStatus {
-            is_connected: true,
-            message: "Connected (S3 credentials verified; vault passphrase not provided)"
-                .to_string(),
-            spool_used_bytes: None,
-            spool_max_bytes: None,
-            pending_uploads: None,
-            tenant_used_bytes: None,
-            tenant_quota_bytes: None,
-            tenant_monthly_used_bytes: None,
-            tenant_monthly_quota_bytes: None,
-        }
-    };
+        })() {
+            Ok(res) => res,
+            Err(err) => {
+                emit_maintenance_advisory_if_active(&http_client);
+                return Err(err);
+            }
+        };
     state.save_vault_epoch()?;
 
     let active_bucket = session.current_bucket();
@@ -1808,10 +2260,21 @@ pub fn cmd_notices_with_state(
 ) -> Result<(), S3nomiError> {
     let mut cfg = ResolvedCliConfig::resolve_with_state(args, state, true, false)?;
     let http_client = cfg.build_http_client()?;
-    if let Some(notice_id) = ack {
-        http_client.acknowledge_account_notice(notice_id)?;
-    }
-    let mut notices = http_client.list_account_notices()?;
+    let notices_res =
+        (|| -> Result<Vec<rust_lib_s3nomi_app::api::client::AccountNoticeItem>, S3nomiError> {
+            if let Some(notice_id) = ack {
+                http_client.acknowledge_account_notice(notice_id)?;
+            }
+            http_client.list_account_notices()
+        })();
+    let mut notices = match notices_res {
+        Ok(list) => list,
+        Err(err) => {
+            emit_maintenance_advisory_if_active(&http_client);
+            return Err(err);
+        }
+    };
+    let maintenance = http_client.maintenance_window_status();
     for n in &mut notices {
         n.notice_id = scrub(&n.notice_id);
         n.kind = scrub(&n.kind);
@@ -1825,6 +2288,7 @@ pub fn cmd_notices_with_state(
     let out = NoticesOutput {
         acknowledged_id: ack.map(scrub),
         notices,
+        maintenance,
     };
 
     if args.json {

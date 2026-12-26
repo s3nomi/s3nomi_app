@@ -61,6 +61,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
   final ValueChanged<ObjectPathEncryptionMode>?
   onObjectPathEncryptionModeChanged;
   final String? visualVaultFingerprint;
+  final ActiveBucketDataMapPosture? datamapEncryptionPosture;
   final SettingsCategory? categoryFilter;
   final bool? isWebPlatform;
 
@@ -105,6 +106,7 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     this.objectPathEncryptionMode = ObjectPathEncryptionMode.encryptedSiv,
     this.onObjectPathEncryptionModeChanged,
     this.visualVaultFingerprint,
+    this.datamapEncryptionPosture,
     this.categoryFilter,
     this.isWebPlatform,
   });
@@ -257,6 +259,205 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     final trimmed = hex.trim();
     if (trimmed.length <= 16) return trimmed;
     return '${trimmed.substring(0, 16)}…';
+  }
+
+  static ActiveBucketDataMapPosture? _safeReadDatamapPosture(
+    S3NomiSession? session,
+  ) {
+    if (session == null || session.isDisposed || !isRustFfiReady) {
+      return null;
+    }
+    try {
+      return session.activeBucketDatamapPosture();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _buildDatamapEncryptionPostureSection({
+    required BuildContext context,
+    required AppLocalizations l10n,
+    required AdaptiveShellStyle style,
+    required ThemeData theme,
+    required bool isDark,
+    required ActiveBucketDataMapPosture posture,
+  }) {
+    final useFluent =
+        style.isFluent && fluent.FluentTheme.maybeOf(context) != null;
+    final Color bg;
+    final Color fg;
+    final Color border;
+    final IconData icon;
+    final String title;
+    final String subtitle;
+
+    switch (posture.mode) {
+      case DataMapEncryptionPostureMode.tenantSealed:
+        bg = isDark ? const Color(0xFF052E16) : const Color(0xFFECFDF5);
+        fg = isDark ? const Color(0xFFBBF7D0) : const Color(0xFF065F46);
+        border = isDark ? const Color(0xFF4ADE80) : const Color(0xFF047857);
+        icon = style.isCupertino
+            ? cupertino.CupertinoIcons.lock_shield_fill
+            : (useFluent
+                  ? fluent.FluentIcons.shield_solid
+                  : Icons.verified_user_outlined);
+        title = l10n.datamapEncryptionTenantSealedTitle;
+        subtitle = l10n.datamapEncryptionTenantSealedSubtitle;
+      case DataMapEncryptionPostureMode.gatewayInterop:
+        bg = isDark ? const Color(0xFF422006) : const Color(0xFFFFFBEB);
+        fg = isDark ? const Color(0xFFFDE68A) : const Color(0xFF78350F);
+        border = isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
+        icon = style.isCupertino
+            ? cupertino.CupertinoIcons.exclamationmark_triangle_fill
+            : (useFluent
+                  ? fluent.FluentIcons.warning
+                  : Icons.warning_amber_rounded);
+        title = l10n.datamapEncryptionGatewayInteropTitle;
+        subtitle = l10n.datamapEncryptionGatewayInteropSubtitle;
+      case DataMapEncryptionPostureMode.unconfigured:
+        bg = isDark ? const Color(0xFF0B192C) : const Color(0xFFF0F9FF);
+        fg = isDark ? const Color(0xFFBAE6FD) : const Color(0xFF0C4A6E);
+        border = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1);
+        icon = style.isCupertino
+            ? cupertino.CupertinoIcons.lock_circle
+            : (useFluent ? fluent.FluentIcons.lock : Icons.lock_outline);
+        title = l10n.datamapEncryptionSectionTitle;
+        subtitle = l10n.datamapEncryptionUnconfiguredSubtitle;
+      case DataMapEncryptionPostureMode.unkeyed:
+        bg = isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
+        fg = isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B);
+        border = isDark ? const Color(0xFF64748B) : const Color(0xFF475569);
+        icon = style.isCupertino
+            ? cupertino.CupertinoIcons.lock
+            : (useFluent ? fluent.FluentIcons.lock : Icons.lock_outline);
+        title = l10n.datamapEncryptionSectionTitle;
+        subtitle = l10n.datamapEncryptionUnkeyedSubtitle;
+    }
+
+    final shortFp = posture.keyFingerprintShort?.trim();
+    final fpLabel = (shortFp != null && shortFp.isNotEmpty)
+        ? l10n.datamapEncryptionFingerprintLabel(
+            _formatFingerprintPrefix(shortFp),
+          )
+        : null;
+
+    final innerContent = Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            container: true,
+            liveRegion: true,
+            attributedLabel: AppAccessibility.attributed(context, title),
+            child: Container(
+              key: AppKeys.badgeDatamapEncryptionPosture,
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: border, width: 1.5),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Icon(icon, size: 20, color: fg),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      title,
+                      softWrap: true,
+                      style: TextStyle(
+                        fontFamily: style.fontFamily,
+                        color: fg,
+                        fontWeight: FontWeight.bold,
+                        fontSize: theme.textTheme.titleSmall?.fontSize ?? 14,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            subtitle,
+            softWrap: true,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontFamily: style.fontFamily,
+            ),
+          ),
+          if (fpLabel != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              fpLabel,
+              softWrap: true,
+              style: TextStyle(
+                fontFamily: 'NotoSansMono',
+                fontSize: theme.textTheme.bodySmall?.fontSize ?? 12,
+                color: isDark
+                    ? const Color(0xFFE2E8F0)
+                    : const Color(0xFF1E293B),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    final Widget card;
+    if (style.isCupertino) {
+      card = Container(
+        key: AppKeys.cardDatamapEncryptionPosture,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF0F172A) : const Color(0xFFFFFFFF),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+        ),
+        child: innerContent,
+      );
+    } else if (useFluent) {
+      card = fluent.Card(
+        key: AppKeys.cardDatamapEncryptionPosture,
+        padding: EdgeInsets.zero,
+        borderRadius: BorderRadius.circular(8),
+        child: innerContent,
+      );
+    } else {
+      card = Card(
+        key: AppKeys.cardDatamapEncryptionPosture,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
+        child: innerContent,
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            l10n.datamapEncryptionSectionTitle,
+            softWrap: true,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontFamily: style.fontFamily,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        card,
+      ],
+    );
   }
 
   Widget _buildStatusNoticeBox({
@@ -1232,6 +1433,20 @@ class SettingsVaultSecuritySection extends StatelessWidget {
     }
 
     if (includes(SettingsCategory.security)) {
+      final effectiveDatamapPosture =
+          datamapEncryptionPosture ?? _safeReadDatamapPosture(session);
+      if (effectiveDatamapPosture != null) {
+        addSection(
+          _buildDatamapEncryptionPostureSection(
+            context: context,
+            l10n: l10n,
+            style: style,
+            theme: theme,
+            isDark: isDark,
+            posture: effectiveDatamapPosture,
+          ),
+        );
+      }
       addSection(
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,

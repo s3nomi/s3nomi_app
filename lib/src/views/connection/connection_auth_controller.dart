@@ -2019,8 +2019,9 @@ class ConnectionAuthController extends ChangeNotifier {
     );
   }
 
-  /// Imports a `.s3nomi-kit` JSON, `s3nomi-kit-v1:` token, or `s3nomi://claim/v1#` URI
-  /// from [kitBytes] and zero-fills [kitBytes] in `finally` (`33.1`).
+  /// Imports a `.s3nomi-kit` JSON, `s3nomi-kit-v1:` token, scheme-free opaque Base32 QR
+  /// token, or legacy `s3nomi://claim/v1#` URI from [kitBytes] and zero-fills [kitBytes]
+  /// in `finally`.
   Future<void> importColdRecoveryKitFromBytes({
     required Uint8List kitBytes,
     required AppLocalizations Function() resolveL10n,
@@ -2045,9 +2046,10 @@ class ConnectionAuthController extends ChangeNotifier {
     );
   }
 
-  /// Imports a claim/conn/rotate QR payload (`s3nomi://claim/v1#...`, SVG, or Guardian QR),
-  /// respecting the active unlock posture (`sealedLocalProfile` default on Native,
-  /// `ephemeralRamOnly` default on Web).
+  /// Imports a claim/conn/rotate or Guardian QR payload (scheme-free opaque Base32 token,
+  /// SVG, legacy `s3nomi://claim/v1#...`, or legacy `S3NOMI://GUARDIAN/V1/...`), respecting
+  /// the active unlock posture (`sealedLocalProfile` default on Native, `ephemeralRamOnly`
+  /// default on Web).
   Future<void> importOnboardingClaimQr({
     required String rawQrInput,
     required AppLocalizations Function() resolveL10n,
@@ -3102,9 +3104,9 @@ class ConnectionAuthController extends ChangeNotifier {
     );
   }
 
-  /// Encodes a Guardian URI/text share (such as `s3nomi://guardian/v1#...`) to UTF-8
-  /// bytes, stages it in `ZeroizeOnDrop` Rust RAM, and zero-fills the temporary
-  /// byte buffer in `finally`.
+  /// Encodes a Guardian share token (scheme-free Base32 QR token or legacy
+  /// `S3NOMI://GUARDIAN/V1/...` / `s3nomi://guardian/v1#...` URI) to UTF-8 bytes, stages it
+  /// in `ZeroizeOnDrop` Rust RAM, and zero-fills the temporary byte buffer in `finally`.
   Future<PairingConsumeOutcome?> stageGuardianShareText({
     required String rawShareText,
     bool offlineManifestOnly = false,

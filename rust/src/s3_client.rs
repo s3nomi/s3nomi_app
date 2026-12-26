@@ -16,6 +16,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 pub mod cancel;
 mod control_plane;
 mod data_plane;
+pub mod maintenance;
 pub(crate) mod retry;
 mod sigv4;
 pub mod types;
@@ -37,7 +38,14 @@ pub use cancel::{
     current_bucket_cancel_flag, current_endpoint_cancel_flag, register_transfer_group_flag,
     release_transfer_group, run_cancellable_work_queue,
 };
-pub use control_plane::fetch_public_share_capsule_from_endpoint;
+pub(crate) use control_plane::{
+    cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+    clear_bucket_datamap_policy, record_bucket_datamap_policy,
+};
+pub use control_plane::{
+    fetch_public_share_capsule_from_endpoint, parse_structured_http_error_prefix,
+};
+pub use maintenance::*;
 pub(crate) use retry::is_devnet_gateway_endpoint;
 #[cfg(test)]
 pub(crate) use retry::{
@@ -1584,7 +1592,16 @@ pub fn probe_tls13_pq_endpoint(
         .timeout(effective_timeout)
         .send()
     {
-        Ok(resp) => Ok(resp.status().as_u16()),
+        Ok(resp) => {
+            let status_u16 = resp.status().as_u16();
+            if !(300..400).contains(&status_u16) {
+                let _ = maintenance::record_maintenance_header_for_endpoint(
+                    endpoint_or_url.trim(),
+                    resp.headers(),
+                );
+            }
+            Ok(status_u16)
+        }
         Err(err) => {
             if let Some(sec_err) = retry::extract_transport_security_error_for_endpoint(&err, true)
             {
@@ -1672,6 +1689,12 @@ pub struct S3HttpClient {
     pub(crate) client: Result<ReqwestClient, S3nomiError>,
     #[zeroize(skip)]
     pub(crate) allow_enterprise_os_roots_override: Option<bool>,
+    #[zeroize(skip)]
+    pub(crate) datamap_pubkey: Option<String>,
+    #[zeroize(skip)]
+    pub(crate) datamap_pubkey_error: Option<String>,
+    #[zeroize(skip)]
+    pub(crate) datamap_pubkey_explicit: bool,
     #[cfg(test)]
     #[zeroize(skip)]
     pub(crate) custom_client_override: Option<ReqwestClient>,
@@ -1740,6 +1763,9 @@ impl S3HttpClient {
             cancel_flag,
             client,
             allow_enterprise_os_roots_override,
+            datamap_pubkey: None,
+            datamap_pubkey_error: None,
+            datamap_pubkey_explicit: false,
             #[cfg(test)]
             custom_client_override: None,
             #[cfg(test)]
@@ -1775,6 +1801,50 @@ impl S3HttpClient {
     pub fn with_cancel_flag(mut self, cancel_flag: Arc<AtomicBool>) -> Self {
         self.cancel_flag = cancel_flag;
         self
+    }
+
+    /// Attaches (or clears) the canonical unpadded base64url `1,216 B` tenant DataMap public key
+    /// (`x-s3nomi-datamap-pubkey`) emitted on v3 vault `PutObject` and `CreateMultipartUpload`.
+    pub fn with_datamap_pubkey(mut self, pubkey_b64: Option<String>) -> Self {
+        self.datamap_pubkey = pubkey_b64
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.datamap_pubkey_error = None;
+        self.datamap_pubkey_explicit = self.datamap_pubkey.is_some();
+        self
+    }
+
+    /// Attaches the tenant DataMap public key derived from `master_key` unless `bucket` has a
+    /// cached explicit `gateway_interop` or `unconfigured` policy. Fails closed on key-derivation
+    /// errors.
+    pub fn with_cached_datamap_pubkey_for_bucket(
+        mut self,
+        bucket: &str,
+        master_key: &[u8; 32],
+    ) -> Result<Self, S3nomiError> {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty()
+            && matches!(
+                cached_bucket_datamap_policy(&self.endpoint, &self.access_key, clean_bucket),
+                Some(
+                    BucketDataMapPolicyMode::GatewayInterop | BucketDataMapPolicyMode::Unconfigured
+                )
+            )
+        {
+            self.datamap_pubkey = None;
+            self.datamap_pubkey_error = None;
+            self.datamap_pubkey_explicit = false;
+            return Ok(self);
+        }
+        let kp = crate::crypto_v3::derive_tenant_datamap_keypair_v1(master_key)?;
+        self.datamap_pubkey = Some(kp.pubkey_b64()?);
+        self.datamap_pubkey_error = None;
+        self.datamap_pubkey_explicit = false;
+        Ok(self)
+    }
+
+    pub fn datamap_pubkey(&self) -> Option<&str> {
+        self.datamap_pubkey.as_deref()
     }
 
     pub fn with_bucket_scope(&self, bucket: &str) -> Self {

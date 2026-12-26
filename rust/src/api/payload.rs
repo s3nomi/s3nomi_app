@@ -23,10 +23,6 @@ pub const MAX_PAYLOAD_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const BOUNDED_READ_CHUNK_BYTES: usize = 64 * 1024;
 
-/// Maximum number of leading bytes inspected for magic headers and Shannon entropy,
-/// shared directly with `s3nomi::gateway::inspection::MAX_INSPECTION_BYTES` (256 KiB).
-pub use s3nomi_inspection::MAX_INSPECTION_BYTES;
-
 /// In-memory payload buffer held entirely on the Rust heap (or WASM linear memory).
 /// Wrapped as RustAutoOpaque so that Payload Studio buffers and S3 preview frames
 /// never get duplicated or moved across the Web/WASM FFI boundary by value.
@@ -111,50 +107,6 @@ impl S3nomiPayload {
     #[frb(sync)]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
-    }
-
-    /// Computes the size-scaled effective Shannon entropy threshold (in bits/byte)
-    /// delegating directly to `s3nomi_inspection::effective_entropy_threshold`.
-    #[frb(ignore)]
-    pub fn effective_entropy_threshold(eval_len: usize) -> f64 {
-        s3nomi_inspection::effective_entropy_threshold(eval_len)
-    }
-
-    #[frb(ignore)]
-    fn inspection_slice(&self) -> &[u8] {
-        &self.data[..self.data.len().min(MAX_INSPECTION_BYTES)]
-    }
-
-    /// Calculates Shannon entropy of the payload in bits/byte,
-    /// delegating directly to `s3nomi_inspection::compute_slice_entropy`.
-    #[frb(sync)]
-    pub fn compute_entropy(&self) -> f64 {
-        s3nomi_inspection::compute_slice_entropy(self.inspection_slice())
-    }
-
-    #[frb(ignore)]
-    pub fn is_entropy_valid_for_entropy(&self, entropy: f64) -> bool {
-        s3nomi_inspection::is_slice_entropy_valid_for_entropy(self.inspection_slice(), entropy)
-    }
-
-    /// Returns whether this payload satisfies s3nomi's zero-knowledge encryption and entropy inspection rules,
-    /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid` and running a full-stream
-    /// `64 KiB` `TailEntropyScanner` pass across every payload (`43.1`).
-    #[frb(sync)]
-    pub fn is_entropy_valid(&self) -> bool {
-        if !s3nomi_inspection::is_slice_entropy_valid(self.inspection_slice()) {
-            return false;
-        }
-        let mut head = s3nomi_inspection::InspectionBuffer::new();
-        head.extend_from_slice(self.inspection_slice());
-        let mut scanner = s3nomi_inspection::TailEntropyScanner::new();
-        for chunk in self.data.chunks(65_536) {
-            scanner.push_chunk(chunk);
-            if scanner.streaming_violation().is_some() {
-                return false;
-            }
-        }
-        scanner.is_tail_encrypted(&head)
     }
 
     /// Computes BLAKE3 cryptographic hash of the payload in hex format.

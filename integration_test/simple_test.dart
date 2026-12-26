@@ -180,7 +180,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     expect(find.byKey(AppKeys.dialogUpload), findsOneWidget);
-    expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(AppKeys.btnSliceChunk));
     await tester.tap(find.byKey(AppKeys.btnSliceChunk));
@@ -190,7 +189,6 @@ void main() {
     await tester.ensureVisible(find.byKey(AppKeys.btnEncrypt));
     await tester.tap(find.byKey(AppKeys.btnEncrypt));
     await tester.pumpAndSettle();
-    expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(AppKeys.btnSubmitUpload));
     await tester.tap(find.byKey(AppKeys.btnSubmitUpload));

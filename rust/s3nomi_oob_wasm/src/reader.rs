@@ -612,6 +612,7 @@ pub struct OobRangeReaderEntry {
     pub batch_offset: u64,
     pub file_length: u64,
     pub seed_profile_key: String,
+    pub is_blind: bool,
 }
 
 /// Stateful single-threaded sidecar registry managing open range-reader handles and the shared
@@ -665,7 +666,7 @@ impl OobSidecarRegistry {
     pub fn has_open_reader_for_seed_key(&self, seed_key: &str) -> bool {
         self.readers
             .values()
-            .any(|entry| entry.seed_profile_key == seed_key)
+            .any(|entry| !entry.is_blind && entry.seed_profile_key == seed_key)
     }
 
     pub fn register_reader(
@@ -674,6 +675,26 @@ impl OobSidecarRegistry {
         batch_offset: u64,
         file_length: u64,
         seed_profile_key: String,
+    ) -> Result<u32, OobWasmError> {
+        self.register_reader_inner(index, batch_offset, file_length, seed_profile_key, false)
+    }
+
+    pub fn register_blind_reader(
+        &mut self,
+        index: DataMapIndex,
+        batch_offset: u64,
+        file_length: u64,
+    ) -> Result<u32, OobWasmError> {
+        self.register_reader_inner(index, batch_offset, file_length, String::new(), true)
+    }
+
+    fn register_reader_inner(
+        &mut self,
+        index: DataMapIndex,
+        batch_offset: u64,
+        file_length: u64,
+        seed_profile_key: String,
+        is_blind: bool,
     ) -> Result<u32, OobWasmError> {
         if self.readers.len() >= MAX_OPEN_OOB_RANGE_READERS {
             return Err(OobWasmError::too_large(format!(
@@ -692,6 +713,7 @@ impl OobSidecarRegistry {
                 batch_offset,
                 file_length,
                 seed_profile_key,
+                is_blind,
             },
         );
         Ok(handle)

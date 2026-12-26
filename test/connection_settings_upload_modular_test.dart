@@ -268,11 +268,29 @@ void main() {
       expect(tooLarge.effectiveMb, equals(5));
       expect(emitted, equals(5));
 
-      // 2. Low-entropy upload rejected prior to network I/O
-      expect(
-        await controller.submitUpload('reports/low_entropy.txt'),
-        isA<PayloadStudioSubmitLowEntropy>(),
+      // 2. Low-entropy plaintext auto-seals in S3N\x03 envelope on submitUpload without entropy gating
+      var plaintextAutoSealed = 0;
+      final plaintextUpload = await controller.submitUpload(
+        'reports/plaintext_auto_sealed.txt',
+        onAutoEncrypted: () => plaintextAutoSealed++,
       );
+      expect(plaintextUpload, isA<PayloadStudioSubmitUploaded>());
+      expect(plaintextAutoSealed, equals(1));
+      expect(controller.isEncrypted, isTrue);
+      final downloadedPlain = await session.downloadObjectToPayload(
+        key: 'reports/plaintext_auto_sealed.txt',
+        bucket: 'studio-bucket',
+      );
+      try {
+        expect(
+          utf8.decode(downloadedPlain.intoBytes()),
+          equals('Low entropy repeating text AAAAAAAAAAAAAAAAAAAAAAAAAA'),
+        );
+      } finally {
+        if (!downloadedPlain.isDisposed) {
+          downloadedPlain.dispose();
+        }
+      }
 
       // 3. Whitespace-padded local filename loads intact, slices preview chunk, and clears sliceInfo on encrypt
       final spacedPath = '${tempDir.path}/ spaced report .txt';
@@ -297,7 +315,6 @@ void main() {
       final encrypted = await controller.encryptInPlace();
       expect(encrypted, isA<PayloadStudioEncrypted>());
       expect(controller.isEncrypted, isTrue);
-      expect(controller.isEntropyValid, isTrue);
       expect(
         controller.sliceInfo,
         isNull,
@@ -342,16 +359,14 @@ void main() {
         isA<PayloadStudioFileLoaded>(),
       );
       expect(controller.isEncrypted, isFalse);
-      expect(controller.isEntropyValid, isTrue);
 
-      final autoEncryptedEntropies = <double>[];
+      var autoEncryptedCount = 0;
       final autoUploaded = await controller.submitUpload(
         'reports/raw_random.bin',
-        onAutoEncrypted: autoEncryptedEntropies.add,
+        onAutoEncrypted: () => autoEncryptedCount++,
       );
       expect(autoUploaded, isA<PayloadStudioSubmitUploaded>());
-      expect(autoEncryptedEntropies.length, equals(1));
-      expect(autoEncryptedEntropies.single, greaterThanOrEqualTo(7.9));
+      expect(autoEncryptedCount, equals(1));
 
       // 7. Mid-upload syncTarget session swap aborts cleanly and resets isUploading/isBusy to false
       expect(
@@ -387,7 +402,7 @@ void main() {
       );
       expect(
         await controller.submitUpload('other/contaminated.bin'),
-        isA<PayloadStudioSubmitLowEntropy>(),
+        isA<PayloadStudioSubmitMissingVaultKey>(),
       );
     });
   });

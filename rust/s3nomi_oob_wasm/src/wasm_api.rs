@@ -30,6 +30,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::AbortSignal;
+use zeroize::Zeroize;
 
 /// Maximum time (`45,000ms` = `45s`) allowed for initial WebRTC Direct bootstrap peer ICE/DTLS/PQ
 /// session authentication before classifying the network as `OutOfBandUdpBlocked` (`34.3`).
@@ -67,12 +68,108 @@ impl Drop for PooledClientOpGuard {
     }
 }
 
+const MAX_BLIND_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+struct JsBlindChunkFetcher {
+    fetch_callback: Function,
+}
+
+fn classify_blind_chunk_js_error(err: JsValue) -> OobWasmError {
+    let raw = err
+        .as_string()
+        .or_else(|| {
+            js_sys::Reflect::get(&err, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|m| m.as_string())
+        })
+        .unwrap_or_else(|| "Blind gateway chunk fetch failed".to_string());
+    let trimmed = raw.trim_start();
+    if trimmed.starts_with("[s3nomi:cancelled]") {
+        return OobWasmError::cancelled();
+    }
+    if trimmed.starts_with("[s3nomi:serverFakeCommitDetected]") {
+        return OobWasmError::server_fake_commit_detected(raw);
+    }
+    if trimmed.starts_with("[s3nomi:outOfBandCoordinateInvalid]") {
+        return OobWasmError::coordinate_invalid(raw);
+    }
+    if trimmed.starts_with("[s3nomi:aeadDecryptionFailed]") {
+        return OobWasmError::aead_decryption_failed(raw);
+    }
+    OobWasmError::p2p_failed(raw)
+}
+
+impl WasmChunkFetcher for JsBlindChunkFetcher {
+    fn fetch_chunk(
+        &self,
+        addr: [u8; 32],
+    ) -> LocalBoxFuture<'_, Result<Option<Bytes>, OobWasmError>> {
+        let hex_addr = hex::encode(addr);
+        let cb = self.fetch_callback.clone();
+        Box::pin(async move {
+            let promise_val = cb
+                .call1(&JsValue::NULL, &JsValue::from_str(&hex_addr))
+                .map_err(classify_blind_chunk_js_error)?;
+            let promise = promise_val.dyn_into::<Promise>().map_err(|_| {
+                OobWasmError::p2p_failed("Blind chunk fetcher callback must return a Promise")
+            })?;
+            let val = JsFuture::from(promise)
+                .await
+                .map_err(classify_blind_chunk_js_error)?;
+            if val.is_null() || val.is_undefined() {
+                return Ok(None);
+            }
+            let arr = val.dyn_into::<Uint8Array>().map_err(|_| {
+                OobWasmError::p2p_failed(
+                    "Blind chunk fetcher callback must resolve to Uint8Array or null",
+                )
+            })?;
+            let raw_len = arr.length();
+            if raw_len == 0 {
+                arr.fill(0, 0, raw_len);
+                return Err(OobWasmError::server_fake_commit_detected(format!(
+                    "Blind gateway returned an empty chunk for {hex_addr}"
+                )));
+            }
+            if (raw_len as u64) > (MAX_BLIND_CHUNK_BYTES as u64) {
+                arr.fill(0, 0, raw_len);
+                return Err(OobWasmError::too_large(format!(
+                    "Blind gateway chunk {hex_addr} exceeds 4 MiB limit ({raw_len} bytes)"
+                )));
+            }
+            let mut buf = vec![0u8; raw_len as usize];
+            arr.copy_to(&mut buf);
+            arr.fill(0, 0, raw_len);
+            let actual = blake3::hash(&buf);
+            let mut diff: u8 = 0;
+            for (a, b) in actual.as_bytes().iter().zip(addr.iter()) {
+                diff |= a ^ b;
+            }
+            if diff != 0 {
+                buf.zeroize();
+                return Err(OobWasmError::server_fake_commit_detected(format!(
+                    "Blind gateway chunk BLAKE3 integrity check failed for {hex_addr}"
+                )));
+            }
+            Ok(Some(Bytes::from(buf)))
+        })
+    }
+
+    fn sleep_ms(&self, ms: u32) -> LocalBoxFuture<'_, ()> {
+        Box::pin(async move {
+            TimeoutFuture::new(ms).await;
+        })
+    }
+}
+
 thread_local! {
     static OOB_REGISTRY: Rc<RefCell<OobSidecarRegistry>> =
         Rc::new(RefCell::new(OobSidecarRegistry::new()));
     static SHARE_CAPSULE_REGISTRY: Rc<RefCell<ShareCapsuleRegistry>> =
         Rc::new(RefCell::new(ShareCapsuleRegistry::new()));
     static OOB_BROWSER_CLIENTS: RefCell<HashMap<String, Rc<PooledBrowserClient>>> =
+        RefCell::new(HashMap::new());
+    static BLIND_FETCHERS: RefCell<HashMap<u32, Rc<dyn WasmChunkFetcher>>> =
         RefCell::new(HashMap::new());
 }
 
@@ -550,6 +647,81 @@ async fn open_oob_range_reader_inner(
     Ok(handle)
 }
 
+/// Opens a chunk-selective range reader backed by a JS-provided object-blind HTTPS chunk fetcher
+/// calling SigV4-authenticated `GET /_s3nomi/chunks/{xorname_hex}`.
+///
+/// Bypasses WebRTC Direct and `ICE_GATHERING_TURN` completely so it operates safely under
+/// `Privacy Proxy Read` (default on Web Vault) or when outbound UDP is blocked, while reusing
+/// `resolve_root_datamap`, `DataMapIndex::chunks_overlapping`, `self_encryption` verification, and
+/// the bounded `4`-chunk (`<= 16 MiB`) `Zeroizing` container cache.
+#[wasm_bindgen(js_name = openBlindChunkRangeReader)]
+pub async fn open_blind_chunk_range_reader(
+    datamap_json: String,
+    batch_offset: JsValue,
+    file_length: JsValue,
+    fetch_chunk_fn: Function,
+    abort_signal: JsValue,
+) -> Result<u32, JsValue> {
+    open_blind_chunk_range_reader_inner(
+        &datamap_json,
+        &batch_offset,
+        &file_length,
+        fetch_chunk_fn,
+        &abort_signal,
+    )
+    .await
+    .map_err(to_js_error)
+}
+
+async fn open_blind_chunk_range_reader_inner(
+    datamap_json: &str,
+    batch_offset_js: &JsValue,
+    file_length_js: &JsValue,
+    fetch_chunk_fn: Function,
+    abort_signal_js: &JsValue,
+) -> Result<u32, OobWasmError> {
+    let cancel = JsAbortCancelSignal::from_js(abort_signal_js)?;
+    if cancel.is_cancelled() {
+        return Err(OobWasmError::cancelled());
+    }
+    let open_count = OOB_REGISTRY.with(|reg| reg.borrow().open_reader_count());
+    if open_count >= MAX_OPEN_OOB_RANGE_READERS {
+        return Err(OobWasmError::too_large(format!(
+            "Too many open out-of-band range readers (limit {MAX_OPEN_OOB_RANGE_READERS})"
+        )));
+    }
+    let batch_offset = parse_nonneg_safe_u64(batch_offset_js, "batchOffset")?;
+    let file_length = parse_nonneg_safe_u64(file_length_js, "fileLength")?;
+    let initial_dm = parse_autonomi_datamap_uri(datamap_json)?;
+    if !initial_dm.is_child() {
+        let pre_index = DataMapIndex::new(&initial_dm)
+            .map_err(|e| OobWasmError::coordinate_invalid(format!("Invalid DataMap index: {e}")))?;
+        let _ = validate_container_window(&pre_index, batch_offset, file_length)?;
+    }
+
+    let fetcher: Rc<dyn WasmChunkFetcher> = Rc::new(JsBlindChunkFetcher {
+        fetch_callback: fetch_chunk_fn,
+    });
+    let policy = OobWasmRetryPolicy::default();
+    let root_dm = resolve_root_datamap(initial_dm, fetcher.as_ref(), &policy, &cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(OobWasmError::cancelled());
+    }
+    let index = DataMapIndex::new(&root_dm).map_err(|e| {
+        OobWasmError::coordinate_invalid(format!("Invalid unwrapped root DataMap index: {e}"))
+    })?;
+    let _ = validate_container_window(&index, batch_offset, file_length)?;
+
+    let handle = OOB_REGISTRY.with(|reg| {
+        reg.borrow_mut()
+            .register_blind_reader(index, batch_offset, file_length)
+    })?;
+    BLIND_FETCHERS.with(|map| {
+        map.borrow_mut().insert(handle, fetcher);
+    });
+    Ok(handle)
+}
+
 /// Fetches `[relOffset .. relOffset + length)` of the object slice registered under `handle`,
 /// retrieving **only** `DataMapIndex::chunks_overlapping` over certificate-pinned WebRTC Direct and
 /// returning a JS `Uint8Array` (`34.3`).
@@ -587,6 +759,30 @@ async fn read_oob_wire_range_inner(
         let policy = it_hooks::current_retry_policy();
         let bytes = read_oob_wire_range_with_fetcher(
             &registry, handle, rel_offset, length, &fetcher, &policy, &cancel,
+        )
+        .await?;
+        let out = Uint8Array::from(bytes.as_slice());
+        drop(bytes);
+        return Ok(out);
+    }
+
+    if reader.is_blind {
+        let fetcher = BLIND_FETCHERS
+            .with(|map| map.borrow().get(&handle).cloned())
+            .ok_or_else(|| {
+                OobWasmError::coordinate_invalid(format!(
+                    "Blind chunk fetcher for reader handle {handle} is no longer available"
+                ))
+            })?;
+        let policy = OobWasmRetryPolicy::default();
+        let bytes = read_oob_wire_range_with_fetcher(
+            &registry,
+            handle,
+            rel_offset,
+            length,
+            fetcher.as_ref(),
+            &policy,
+            &cancel,
         )
         .await?;
         let out = Uint8Array::from(bytes.as_slice());
@@ -765,6 +961,9 @@ pub fn oob_reader_file_length(handle: u32) -> Result<f64, JsValue> {
 /// reader handle remains open on that container (`34.3`).
 #[wasm_bindgen(js_name = closeOobRangeReader)]
 pub fn close_oob_range_reader(handle: u32) -> bool {
+    BLIND_FETCHERS.with(|map| {
+        map.borrow_mut().remove(&handle);
+    });
     let (closed, remaining_open) = OOB_REGISTRY.with(|reg| {
         let mut r = reg.borrow_mut();
         let closed = r.close_reader(handle);
@@ -797,6 +996,7 @@ pub fn s3nomi_oob_get_rust_content_hash() -> i32 {
 /// `4`-chunk container caches, and closes all pooled WebRTC Direct `RTCPeerConnection` associations (`34.3`, `35.2`).
 #[wasm_bindgen(js_name = scrubOobWebrtcCaches)]
 pub fn scrub_oob_webrtc_caches() {
+    BLIND_FETCHERS.with(|map| map.borrow_mut().clear());
     let oob_reg = OOB_REGISTRY.with(Rc::clone);
     SHARE_CAPSULE_REGISTRY.with(|reg| reg.borrow_mut().scrub_all(&oob_reg));
     oob_reg.borrow_mut().scrub_all();

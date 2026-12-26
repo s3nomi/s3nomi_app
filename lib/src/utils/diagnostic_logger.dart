@@ -2714,6 +2714,73 @@ class AppDiagnosticLogger extends ChangeNotifier {
     return buf.toString();
   }
 
+  static const int _opaqueQrMinBase32Len = 128;
+
+  static bool _isBase32QrByte(int c) =>
+      (c >= 0x41 && c <= 0x5A) ||
+      (c >= 0x61 && c <= 0x7A) ||
+      (c >= 0x32 && c <= 0x37);
+
+  static bool _isWordCharByte(int c) =>
+      (c >= 0x41 && c <= 0x5A) ||
+      (c >= 0x61 && c <= 0x7A) ||
+      (c >= 0x30 && c <= 0x39) ||
+      c == 0x5F;
+
+  static String _redactOpaqueBase32QrTokensDart(String input) {
+    final len = input.length;
+    if (len < _opaqueQrMinBase32Len) return input;
+    StringBuffer? out;
+    var lastCopied = 0;
+    var i = 0;
+
+    while (i + _opaqueQrMinBase32Len <= len) {
+      if ((i == 0 || !_isWordCharByte(input.codeUnitAt(i - 1))) &&
+          _isBase32QrByte(input.codeUnitAt(i))) {
+        var end = i;
+        var hasNonHex = false;
+        var hasUpperHexLetter = false;
+        var hasLowerHexLetter = false;
+        while (end < len && _isBase32QrByte(input.codeUnitAt(end))) {
+          final c = input.codeUnitAt(end);
+          if ((c >= 0x47 && c <= 0x5A) || (c >= 0x67 && c <= 0x7A)) {
+            hasNonHex = true;
+          } else if (c >= 0x41 && c <= 0x46) {
+            hasUpperHexLetter = true;
+          } else if (c >= 0x61 && c <= 0x66) {
+            hasLowerHexLetter = true;
+          }
+          end++;
+        }
+        final tokLen = end - i;
+        final boundedEnd =
+            end == len || !_isWordCharByte(input.codeUnitAt(end));
+        final looksOpaqueQr =
+            tokLen > 128 ||
+            hasNonHex ||
+            (hasUpperHexLetter && !hasLowerHexLetter);
+        if (tokLen >= _opaqueQrMinBase32Len && looksOpaqueQr && boundedEnd) {
+          final buf = out ??= StringBuffer();
+          buf.write(input.substring(lastCopied, i));
+          buf.write('[REDACTED_QR_TOKEN]');
+          lastCopied = end;
+          i = end;
+          continue;
+        }
+        if (end > i) {
+          i = end;
+          continue;
+        }
+      }
+      i++;
+    }
+
+    final buf = out;
+    if (buf == null) return input;
+    buf.write(input.substring(lastCopied));
+    return buf.toString();
+  }
+
   static String _redactSecretsDart(String input) {
     if (input.isEmpty) return '';
     var out = _redactUrlUserinfoDart(input);
@@ -2724,6 +2791,7 @@ class AppDiagnosticLogger extends ChangeNotifier {
     out = _redactSensitiveFieldsDart(out);
     out = _redactBearerTokensDart(out);
     out = out.replaceAll(_awsAccessKeyRegex, '[REDACTED_ACCESS_KEY]');
+    out = _redactOpaqueBase32QrTokensDart(out);
     out = out.replaceAllMapped(_pairCodeRegex, (m) {
       final token = m[0]!;
       var hasDigit = false;

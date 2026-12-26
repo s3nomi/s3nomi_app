@@ -176,13 +176,6 @@ Future<List<String>> runLiveDriverWalkthrough({
     );
 
     await _tapByKey(tester, AppKeys.btnEncrypt, failures);
-    await _waitForKey(
-      tester,
-      AppKeys.entropySuccessBadge,
-      failures,
-      'ChaCha20-Poly1305 high-entropy compliance badge',
-    );
-
     await _tapByKey(tester, AppKeys.btnSubmitUpload, failures);
     await _waitForKey(
       tester,

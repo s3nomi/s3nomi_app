@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 
 import 'test_helpers/s3nomi_fixture.dart';
 import 'test_helpers/test_rust_lib.dart';
@@ -677,17 +678,29 @@ void main() {
       );
       expect(uploaded.isStandalone, isTrue);
       expect(uploaded.batchOffset, equals(BigInt.zero));
-      expect(uploaded.dataMap, startsWith('autonomi://'));
-      final decodedDataMap = jsonDecode(
-        uploaded.dataMap.substring('autonomi://'.length),
-      ) as Map<String, dynamic>;
-      expect(decodedDataMap['child'], isA<int>());
-      expect(decodedDataMap['child'] as int, greaterThanOrEqualTo(0));
-      expect(decodedDataMap['chunk_identifiers'], isA<List<dynamic>>());
       expect(
-        (decodedDataMap['chunk_identifiers'] as List<dynamic>).length,
-        greaterThanOrEqualTo(3),
+        s3IsCommittedDatamap(uploaded.dataMap),
+        isTrue,
+        reason: uploaded.dataMap,
       );
+      if (uploaded.dataMap.startsWith('autonomi://')) {
+        final decodedDataMap = jsonDecode(
+          uploaded.dataMap.substring('autonomi://'.length),
+        ) as Map<String, dynamic>;
+        expect(decodedDataMap['child'], isA<int>());
+        expect(decodedDataMap['child'] as int, greaterThanOrEqualTo(0));
+        expect(decodedDataMap['chunk_identifiers'], isA<List<dynamic>>());
+        expect(
+          (decodedDataMap['chunk_identifiers'] as List<dynamic>).length,
+          greaterThanOrEqualTo(3),
+        );
+      } else {
+        expect(uploaded.dataMap, startsWith('autonomi-sealed://s3dm1:'));
+        expect(
+          uploaded.dataMap.length,
+          greaterThan('autonomi-sealed://s3dm1:'.length),
+        );
+      }
       expect(uploaded.s3NBind, isNotNull);
       expect(uploaded.s3NBind!, isNotEmpty);
       expect(

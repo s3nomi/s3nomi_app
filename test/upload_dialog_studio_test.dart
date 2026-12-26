@@ -13,6 +13,10 @@ import 'package:s3nomi_app/src/constants/widget_keys.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
+import 'package:s3nomi_app/src/shells/fluent_shell.dart';
+import 'package:s3nomi_app/src/shells/material_shell.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 
@@ -134,13 +138,11 @@ void main() {
           diverseAscii,
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
-        expect(find.byKey(AppKeys.entropySuccessBadge), findsNothing);
         expect(
           tester
               .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
               .onPressed,
-          isNull,
+          isNotNull,
         );
 
         await tester.enterText(
@@ -148,18 +150,16 @@ void main() {
           smallText,
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
         expect(
           tester
               .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
               .onPressed,
-          isNull,
+          isNotNull,
         );
 
         await tester.ensureVisible(encryptBtn);
         await tester.tap(encryptBtn);
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
         expect(
           tester
               .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
@@ -344,7 +344,11 @@ void main() {
         expect(randomUploadedItem, isNotNull);
         expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 48));
         expect(secondDisplayedHash.length, greaterThanOrEqualTo(24));
-        expect(randomUploadedItem!.dataMap, startsWith('autonomi://'));
+        expect(
+          s3IsCommittedDatamap(randomUploadedItem!.dataMap),
+          isTrue,
+          reason: randomUploadedItem!.dataMap,
+        );
         expect(
           randomUploadedItem!.dataMap,
           isNot(startsWith('autonomi://datamap/')),
@@ -418,10 +422,18 @@ void main() {
 
         expect(uploadedItem, isNotNull);
         expect(uploadedItem!.key, equals('confidential_document.txt'));
-        expect(uploadedItem!.dataMap, startsWith('autonomi://'));
+        expect(
+          s3IsCommittedDatamap(uploadedItem!.dataMap),
+          isTrue,
+          reason: uploadedItem!.dataMap,
+        );
         expect(uploadedItem!.batchOffset, equals(BigInt.from(128)));
         expect(session.listObjects().length, equals(1));
-        expect(session.listObjects().first.dataMap, startsWith('autonomi://'));
+        expect(
+          s3IsCommittedDatamap(session.listObjects().first.dataMap),
+          isTrue,
+          reason: session.listObjects().first.dataMap,
+        );
 
         final downloaded = await tester.runAsync(
           () =>
@@ -471,13 +483,13 @@ void main() {
           ),
           findsOneWidget,
         );
-        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
-        expect(
-          tester
-              .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
-              .onPressed,
-          isNull,
-        );
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
+        expect(tester.widget<ElevatedButton>(submitBtn).onPressed, isNotNull);
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+        expect(find.byKey(AppKeys.snackbarEncryptionError), findsOneWidget);
+        expect(uploadedItem, isNull);
 
         final genBtn = find.byKey(AppKeys.btnGenerateRandom);
         await tester.ensureVisible(genBtn);
@@ -672,7 +684,6 @@ void main() {
             .clearSnackBars();
         await tester.pumpAndSettle();
 
-        expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
         final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
         expect(tester.widget<ElevatedButton>(submitBtn).onPressed, isNotNull);
 
@@ -1243,6 +1254,133 @@ void main() {
         });
         expect(wrongPassErr, isNotNull);
         expect(wrongPassErr.toString(), contains('Vault passphrase mismatch'));
+      },
+    );
+
+    testWidgets(
+      'UploadDialog seals low-entropy plaintext files in S3N v3 envelopes with zero entropy badges across Material, Cupertino, and Fluent shells at 375dp 2.0x scale',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_tri_shell_plain_upload_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        const plainText =
+            'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        final plainFile = File('${tempDir.path}/notes.txt')
+          ..writeAsStringSync(plainText, flush: true);
+
+        tester.view.physicalSize = const Size(375, 812);
+        tester.view.devicePixelRatio = 1.0;
+        tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        for (final shellName in const <String>[
+          'material',
+          'cupertino',
+          'fluent',
+        ]) {
+          final bucket = 'studio-shell-$shellName';
+          final session = S3NomiSession(
+            config: mockServer.config(
+              bucket: bucket,
+              passphrase: 'TriShellPlainUpload!2026',
+            ),
+          );
+          addTearDown(session.dispose);
+          final status = await tester.runAsync(
+            () => session.verifyAndConnect(),
+          );
+          expect(status?.isConnected, isTrue);
+
+          final shellWidget = switch (shellName) {
+            'cupertino' => CupertinoShell(
+              key: ValueKey('shell_upload_$shellName'),
+              session: session,
+              onThemeChanged: () {},
+              locale: const Locale('en'),
+            ),
+            'fluent' => FluentShell(
+              key: ValueKey('shell_upload_$shellName'),
+              session: session,
+              onThemeChanged: () {},
+              locale: const Locale('en'),
+            ),
+            _ => MaterialShell(
+              key: ValueKey('shell_upload_$shellName'),
+              session: session,
+              onThemeChanged: () {},
+              locale: const Locale('en'),
+            ),
+          };
+          await tester.pumpWidget(shellWidget);
+          await tester.pumpAndSettleAsync();
+
+          final hostContext = tester.element(find.byType(Navigator).first);
+          ObjectMetadata? uploadedItem;
+          showDialog<void>(
+            context: hostContext,
+            builder: (_) => UploadDialog(
+              bucket: bucket,
+              session: session,
+              onUploaded: (item) => uploadedItem = item,
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+
+          expect(find.byKey(AppKeys.dialogUpload), findsOneWidget);
+          expect(find.byKey(const Key('entropy_gauge')), findsNothing);
+          expect(find.byKey(const Key('entropy_warning_badge')), findsNothing);
+          expect(find.byKey(const Key('entropy_success_badge')), findsNothing);
+
+          await tester.enterText(
+            find.byKey(AppKeys.inputLocalFilePath),
+            plainFile.path,
+          );
+          await tester.ensureVisible(find.byKey(AppKeys.btnLoadLocalFile));
+          await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
+          await tester.pumpAndSettleAsync();
+
+          expect(find.byKey(const Key('entropy_gauge')), findsNothing);
+          expect(find.byKey(const Key('entropy_warning_badge')), findsNothing);
+          expect(find.byKey(const Key('entropy_success_badge')), findsNothing);
+
+          final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
+          expect(tester.widget<ElevatedButton>(submitBtn).onPressed, isNotNull);
+          await tester.ensureVisible(submitBtn);
+          await tester.tap(submitBtn);
+          await tester.pumpAndSettleAsync();
+
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'Expected zero RenderFlex overflows in $shellName shell',
+          );
+          expect(uploadedItem, isNotNull);
+          expect(
+            uploadedItem!.sizeBytes.toInt(),
+            equals(plainText.length + 48),
+          );
+
+          final wireKey = session.encodeWireObjectKey(
+            key: 'notes.txt',
+            bucket: bucket,
+          );
+          final storedWire = await tester.runAsync(
+            () => mockServer.getStoredObjectBytes(bucket, wireKey),
+          );
+          expect(storedWire, isNotNull);
+          expect(storedWire!.length, equals(plainText.length + 48));
+          expect(
+            storedWire.sublist(0, 4),
+            equals(const [0x53, 0x33, 0x4E, 0x03]),
+          );
+        }
       },
     );
   });

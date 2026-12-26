@@ -194,7 +194,6 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(AppKeys.dialogUpload), findsOneWidget);
-        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
         expect(find.text('confidential_document.txt'), findsOneWidget);
 
         // Slice opaque chunk with ensureVisible for responsive desktop windows
@@ -211,7 +210,6 @@ void main() {
         await tester.tap(encryptBtn);
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
 
         // Submit upload
         final submitBtn = find.byKey(AppKeys.btnSubmitUpload);

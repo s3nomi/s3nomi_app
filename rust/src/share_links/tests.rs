@@ -2608,3 +2608,119 @@ fn rejects_share_creation_without_eligibility_header_and_unlocks_with_header() {
     session.forget_credentials();
     assert!(!session.is_shares_eligible());
 }
+
+#[test]
+fn minting_share_capsule_for_tenant_sealed_datamap_unseals_locally_for_recipient() {
+    use crate::oob_read::{
+        block_on_oob, stream_oob_object_verified_to_writer_async, OobObjectCoordinates, OobReadMode,
+    };
+    use std::time::Duration;
+
+    let master_key = [0x7Eu8; 32];
+    let wrong_key = [0xE7u8; 32];
+    let plaintext = b"Shared secret readable by recipient without sk_dm!".to_vec();
+
+    let wire = crate::crypto_v3::seal_single_chunk_v3_slice(&plaintext, master_key).unwrap();
+    let (plain_dm_uri, store) = InMemorySelfEncFetcher::from_payload(&wire);
+    let dm_json = plain_dm_uri.strip_prefix("autonomi://").unwrap();
+    let kp = crate::crypto_v3::derive_tenant_datamap_keypair_v1(&master_key).unwrap();
+    let sealed_dm_uri = format!(
+        "autonomi-sealed://{}",
+        crate::crypto_v3::seal_tenant_datamap_v1(kp.pubkey(), dm_json)
+            .unwrap()
+            .as_str()
+    );
+
+    let coords = ShareMintCoordinates {
+        data_map: sealed_dm_uri,
+        is_standalone: true,
+        batch_offset: 0,
+        file_length: wire.len() as u64,
+        etag: None,
+    };
+    let policy = OobRangeRetryPolicy {
+        max_attempts: 2,
+        base_backoff: Duration::from_millis(1),
+        idle_timeout: Duration::from_secs(5),
+        prefetch_chunks: 4,
+    };
+
+    // Missing or wrong master_key fails closed before sealing any capsule.
+    let err_missing = mint_share_capsule_oob_with_fetcher(
+        &store,
+        &coords,
+        None,
+        false,
+        Some("secret.txt"),
+        Some(3600),
+        policy,
+        None,
+    )
+    .expect_err("minting s3dm1: without master_key must fail");
+    assert_eq!(err_missing.code, S3nomiErrorCode::MissingVaultKey);
+
+    let err_wrong = mint_share_capsule_oob_with_fetcher(
+        &store,
+        &coords,
+        Some(&wrong_key),
+        false,
+        Some("secret.txt"),
+        Some(3600),
+        policy,
+        None,
+    )
+    .expect_err("minting s3dm1: with wrong master_key must fail");
+    assert_eq!(err_wrong.code, S3nomiErrorCode::AeadDecryptionFailed);
+
+    // Minting with owner's master_key unseals locally and seals unsealed autonomi:// inside S3S\x01.
+    let minted = mint_share_capsule_oob_with_fetcher(
+        &store,
+        &coords,
+        Some(&master_key),
+        false,
+        Some("secret.txt"),
+        Some(3600),
+        policy,
+        None,
+    )
+    .expect("mint share capsule from s3dm1: succeeds");
+
+    // Recipient opens capsule using ONLY #capsule_key (zero master_key / zero sk_dm).
+    let opened = unseal_share_capsule_v1(
+        &minted.sealed_capsule,
+        &minted.capsule_key,
+        &minted.share_id,
+        crate::utc_time::now_unix_millis().max(0) as u64,
+    )
+    .expect("recipient opens capsule with only #capsule_key");
+    assert!(
+        opened.data_map.starts_with("autonomi://"),
+        "capsule must contain unsealed autonomi:// DataMap for recipient"
+    );
+    assert!(!opened.data_map.contains("s3dm1:"));
+
+    let mut recipient_out = Vec::new();
+    let mode = match &opened.payload_mode {
+        SharePayloadMode::V3Subkey { payload_key, .. } => OobReadMode::StrictV3PayloadKey {
+            payload_key: payload_key.clone(),
+        },
+        other => panic!("expected V3Subkey mode, got {other:?}"),
+    };
+    let oob_coords = OobObjectCoordinates {
+        datamap: opened.data_map.clone(),
+        batch_offset: 0,
+        file_length: opened.file_length,
+        etag: None,
+    };
+    block_on_oob(stream_oob_object_verified_to_writer_async(
+        &oob_coords,
+        mode,
+        &store,
+        &policy,
+        None,
+        Some(opened.datamap_root_blake3),
+        &mut recipient_out,
+    ))
+    .expect("recipient streams decrypted plaintext with zero sk_dm");
+    assert_eq!(recipient_out, plaintext);
+}

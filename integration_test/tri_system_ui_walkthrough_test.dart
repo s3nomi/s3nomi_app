@@ -448,11 +448,6 @@ void main() {
         );
         await _enterTextByKey(tester, AppKeys.inputObjectName, objectFileName);
         await _tapByKey(tester, AppKeys.btnEncrypt);
-        await _expectAndWaitForKey(
-          tester,
-          AppKeys.entropySuccessBadge,
-          description: 'High-entropy compliance badge after encryption',
-        );
         await _tapByKey(tester, AppKeys.switchAllowLinkSharing);
         await _tapByKey(tester, AppKeys.btnSubmitUpload);
         await _waitForKeyGone(tester, AppKeys.dialogUpload);

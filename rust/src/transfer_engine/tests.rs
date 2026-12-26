@@ -2986,7 +2986,7 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
         assert_eq!(fetcher.calls.load(Ordering::SeqCst), calls_before);
         assert!(matches!(
             route_with_proxy_on,
-            ObjectReadRoutePlan::HttpGatewayFallback { .. }
+            ObjectReadRoutePlan::BlindGatewayChunks { .. }
         ));
         assert_eq!(
             match rec_route_with_proxy_on {
@@ -4897,6 +4897,2316 @@ mod s3n_bind_verify_on_commit_and_vault_epoch_tests {
             assert_eq!(err_explicit.code, S3nomiErrorCode::OutOfBandUdpBlocked);
             assert_eq!(fetcher.calls.load(Ordering::SeqCst), 0);
             assert_eq!(global_oob_client_pool().pooled_client_count(), count_before);
+        }
+    }
+}
+
+mod tenant_sealed_datamap_and_blind_chunks_tests {
+    use super::super::manifest_archive::{
+        export_manifest_entries_to_bytes, import_offline_manifest_from_bytes, ManifestArchiveFormat,
+    };
+    use super::super::oob_router::{
+        resolve_read_route_for_session, ObjectReadRoutePlan, TestOobFetcherGuard,
+    };
+    use super::super::single_transfer::{
+        session_download_first_chunk_preview, session_download_object_to_payload,
+    };
+    use super::super::streaming_download::session_begin_streaming_download;
+    use super::super::vault_epoch::{
+        verify_committed_datamap_spot_check_with_key, VaultCommitDisposition,
+    };
+    use crate::api::client::config::{BucketVaultStatus, ConnectionConfig};
+    use crate::api::client::session::S3nomiSession;
+    use crate::crypto_v3::{
+        build_vault_canary_v3, derive_object_path_bind_tag_hex, derive_tenant_datamap_keypair_v1,
+        seal_single_chunk_v3_slice, seal_tenant_datamap_v1, seal_v3_in_place,
+        DEFAULT_STREAM_CHUNK_SHIFT, ENVELOPE_HEADER_LEN,
+    };
+    use crate::errors::{S3nomiError, S3nomiErrorCode};
+    use crate::local_profile::ProfilePathMode;
+    use crate::oob_read::ChunkFetcher;
+    use crate::s3_client::{BucketDataMapPolicyMode, ManifestEntry, S3HttpClient};
+    use crate::s3_utils::{
+        explicit_privacy_proxy_read_global, set_privacy_proxy_read_global, VAULT_CANARY_OBJECT_KEY,
+    };
+    use crate::session_core::probe_or_init_bucket_vault_remote;
+    use crate::test_support::mock_s3::{MockBucketDataMapPolicy, StoredMockObject, TestS3Server};
+    use ant_core::data::XorName;
+    use bytes::Bytes;
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct PrivacyProxyGuard(bool);
+    impl PrivacyProxyGuard {
+        fn enable() -> Self {
+            let prev = explicit_privacy_proxy_read_global();
+            set_privacy_proxy_read_global(true);
+            Self(prev)
+        }
+    }
+    impl Drop for PrivacyProxyGuard {
+        fn drop(&mut self) {
+            set_privacy_proxy_read_global(self.0);
+        }
+    }
+
+    struct LocalChunkFetcher {
+        chunks: HashMap<XorName, Bytes>,
+        force_udp_blocked: AtomicBool,
+    }
+    impl ChunkFetcher for LocalChunkFetcher {
+        fn fetch_chunk<'a>(
+            &'a self,
+            addr: XorName,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Bytes>, S3nomiError>> + Send + 'a>> {
+            let blocked = self.force_udp_blocked.load(Ordering::Acquire);
+            let out = if blocked {
+                Err(S3nomiError::out_of_band_udp_blocked("UDP blocked"))
+            } else {
+                Ok(self.chunks.get(&addr).cloned())
+            };
+            Box::pin(async move { out })
+        }
+    }
+
+    type SealedPayloadFixture = (
+        Vec<u8>,
+        String,
+        String,
+        HashMap<XorName, Bytes>,
+        Vec<Vec<u8>>,
+    );
+
+    fn seal_payload_and_chunks(
+        master_key: &[u8; 32],
+        bucket: &str,
+        key: &str,
+        plaintext: &[u8],
+    ) -> SealedPayloadFixture {
+        let wire = if plaintext.len() <= (1 << DEFAULT_STREAM_CHUNK_SHIFT) {
+            seal_single_chunk_v3_slice(plaintext, *master_key)
+                .unwrap()
+                .to_vec()
+        } else {
+            let mut buf = plaintext.to_vec();
+            seal_v3_in_place(&mut buf, *master_key).unwrap();
+            buf
+        };
+        let header: &[u8; ENVELOPE_HEADER_LEN] = wire[..ENVELOPE_HEADER_LEN]
+            .try_into()
+            .expect("32-byte header");
+        let bind = derive_object_path_bind_tag_hex(master_key, bucket, key, header);
+        let (dm, chunks) =
+            self_encryption::encrypt(Bytes::from(wire.clone())).expect("self_encryption encrypt");
+        let dm_json = serde_json::to_string(&dm).unwrap();
+        let kp = derive_tenant_datamap_keypair_v1(master_key).unwrap();
+        let sealed_bare = seal_tenant_datamap_v1(kp.pubkey(), &dm_json).unwrap();
+        let mut map = HashMap::new();
+        let mut raw_chunks = Vec::new();
+        for c in chunks {
+            let addr = self_encryption::hash::content_hash(&c.content).0;
+            map.insert(addr, c.content.clone());
+            raw_chunks.push(c.content.to_vec());
+        }
+        (wire, bind, sealed_bare.to_string(), map, raw_chunks)
+    }
+
+    #[test]
+    fn vault_unlock_registers_datamap_pubkey_respects_gateway_interop_and_rejects_mismatch() {
+        let srv = TestS3Server::start();
+        let tenant = "tenant-dm-reg";
+        let master_a = [0xA1u8; 32];
+        let master_b = [0xB2u8; 32];
+        let kp_a = derive_tenant_datamap_keypair_v1(&master_a).unwrap();
+        let kp_b = derive_tenant_datamap_keypair_v1(&master_b).unwrap();
+
+        let client = S3HttpClient::new(srv.endpoint(), "AK".into(), "SK".into());
+
+        // 1. Unconfigured empty bucket registers pk_dm(A) and sends x-s3nomi-datamap-pubkey on canary PUT.
+        srv.create_bucket("auto-reg");
+        let status =
+            match probe_or_init_bucket_vault_remote(&client, "auto-reg", tenant, master_a, true) {
+                Ok(s) => s,
+                Err(f) => panic!("auto-register pk_dm on empty bucket: {:?}", f.error),
+            };
+        assert_eq!(status, BucketVaultStatus::VerifiedExistingVault);
+        let policy = client.get_bucket_datamap_policy("auto-reg").unwrap();
+        assert_eq!(policy.mode, BucketDataMapPolicyMode::TenantSealed);
+        assert_eq!(
+            policy.fingerprint_hex.as_deref(),
+            Some(kp_a.fingerprint_hex().as_str())
+        );
+        let canary_put = srv
+            .recorded_requests()
+            .into_iter()
+            .find(|r| r.method == "PUT" && r.path == format!("/auto-reg/{VAULT_CANARY_OBJECT_KEY}"))
+            .expect("canary PUT recorded");
+        assert_eq!(
+            canary_put.header("x-s3nomi-datamap-pubkey"),
+            Some(kp_a.pubkey_b64().unwrap().as_str())
+        );
+
+        // 2. Explicit gateway_interop bucket omits x-s3nomi-datamap-pubkey on canary PUT.
+        srv.create_bucket("interop-reg");
+        srv.with_store(|st| {
+            st.bucket_datamap_policies.insert(
+                "interop-reg".to_string(),
+                MockBucketDataMapPolicy::GatewayInterop,
+            );
+        });
+        match probe_or_init_bucket_vault_remote(&client, "interop-reg", tenant, master_a, true) {
+            Ok(_) => {}
+            Err(f) => panic!("gateway_interop unlock succeeds: {:?}", f.error),
+        }
+        let interop_put = srv
+            .recorded_requests()
+            .into_iter()
+            .find(|r| {
+                r.method == "PUT" && r.path == format!("/interop-reg/{VAULT_CANARY_OBJECT_KEY}")
+            })
+            .expect("interop canary PUT recorded");
+        assert!(interop_put.header("x-s3nomi-datamap-pubkey").is_none());
+
+        // 3. Bucket with valid canary for master_a but conflicting server pk_dm(B) fails closed.
+        srv.create_bucket("mismatch-reg");
+        let canary_a = build_vault_canary_v3(master_a, "mismatch-reg", tenant).unwrap();
+        srv.put_object(
+            "mismatch-reg",
+            VAULT_CANARY_OBJECT_KEY,
+            canary_a.to_vec(),
+            "spooled",
+        );
+        srv.with_store(|st| {
+            st.bucket_datamap_policies.insert(
+                "mismatch-reg".to_string(),
+                MockBucketDataMapPolicy::TenantSealed {
+                    pubkey: kp_b.pubkey_b64().unwrap(),
+                    fingerprint_hex: kp_b.fingerprint_hex(),
+                },
+            );
+        });
+        let err = match probe_or_init_bucket_vault_remote(
+            &client,
+            "mismatch-reg",
+            tenant,
+            master_a,
+            true,
+        ) {
+            Ok(s) => panic!("mismatched server pk_dm fingerprint must fail closed, got {s:?}"),
+            Err(f) => f,
+        };
+        assert_eq!(err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(err.error.message.contains("fingerprint mismatch"));
+    }
+
+    #[test]
+    fn tenant_sealed_datamap_passes_verify_on_commit_and_child_datamap_oob_read() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let srv = TestS3Server::start();
+        let bucket = "sealed-oob";
+        let tenant = "tenant-sealed-oob";
+        let master_key = [0x5Au8; 32];
+        let wrong_key = [0xA5u8; 32];
+
+        // > 13 MiB payload forces self_encryption Child DataMap.
+        let large_plain: Vec<u8> = (0usize..(13 * 1024 * 1024 + 1024))
+            .map(|i| ((i.wrapping_mul(17).wrapping_add(5)) & 0xFF) as u8)
+            .collect();
+        let (wire, bind, sealed_bare, chunk_map, _) =
+            seal_payload_and_chunks(&master_key, bucket, "big.bin", &large_plain);
+        let sealed_uri = format!("autonomi-sealed://{sealed_bare}");
+
+        srv.with_store(|st| {
+            let mut obj = StoredMockObject::new("big.bin", wire.clone(), sealed_uri.clone());
+            obj.standalone = true;
+            obj.s3n_bind = Some(bind.clone());
+            st.put_object_record(bucket, obj);
+        });
+
+        let fetcher = Arc::new(LocalChunkFetcher {
+            chunks: chunk_map,
+            force_udp_blocked: AtomicBool::new(false),
+        });
+        let _guard = TestOobFetcherGuard::install(fetcher);
+
+        // Verify-on-Commit succeeds with matching master_key and rejects missing/wrong key.
+        let disp = verify_committed_datamap_spot_check_with_key(
+            &srv.endpoint(),
+            &[],
+            &sealed_uri,
+            0,
+            wire.len() as u64,
+            None,
+            Some(&master_key),
+        )
+        .expect("verify-on-commit unseals s3dm1: and spot-checks chunk");
+        assert_eq!(disp, VaultCommitDisposition::VerifiedViaOutOfBandP2p);
+
+        let missing_err = verify_committed_datamap_spot_check_with_key(
+            &srv.endpoint(),
+            &[],
+            &sealed_uri,
+            0,
+            wire.len() as u64,
+            None,
+            None,
+        )
+        .expect_err("missing master_key fails closed");
+        assert_eq!(missing_err.code, S3nomiErrorCode::MissingVaultKey);
+
+        let wrong_err = verify_committed_datamap_spot_check_with_key(
+            &srv.endpoint(),
+            &[],
+            &sealed_uri,
+            0,
+            wire.len() as u64,
+            None,
+            Some(&wrong_key),
+        )
+        .expect_err("wrong master_key fails closed");
+        assert_eq!(wrong_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+
+        // Full > 13 MiB Child-DataMap download via P2P oob_read.
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: tenant.into(),
+                bucket: bucket.into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            master_key,
+        );
+        session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+        let payload = session_download_object_to_payload(&session, "big.bin", None)
+            .expect("P2P download of s3dm1: Child-DataMap succeeds");
+        assert_eq!(payload.get_data(), large_plain.as_slice());
+
+        let get_object_calls = srv
+            .recorded_requests()
+            .into_iter()
+            .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/big.bin"))
+            .count();
+        assert_eq!(get_object_calls, 0);
+    }
+
+    #[test]
+    fn tenant_sealed_datamap_privacy_proxy_and_udp_blocked_stream_via_blind_chunks_only() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let srv = TestS3Server::start();
+        let bucket = "sealed-blind";
+        let tenant = "tenant-sealed-blind";
+        let master_key = [0x33u8; 32];
+        let plaintext = b"Top-secret sovereign payload read exclusively via blind chunks!".to_vec();
+        let (wire, bind, sealed_bare, chunk_map, raw_chunks) =
+            seal_payload_and_chunks(&master_key, bucket, "secret.txt", &plaintext);
+        let sealed_uri = format!("autonomi-sealed://{sealed_bare}");
+
+        srv.with_store(|st| {
+            let mut obj = StoredMockObject::new("secret.txt", wire.clone(), sealed_uri.clone());
+            obj.standalone = true;
+            obj.s3n_bind = Some(bind);
+            st.put_object_record(bucket, obj);
+            for c in raw_chunks {
+                st.store_blind_chunk(c);
+            }
+        });
+
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: tenant.into(),
+                bucket: bucket.into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            master_key,
+        );
+        session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+
+        // 1. Privacy Proxy Read: zero P2P calls, zero GetObject calls, 100% blind /_s3nomi/chunks/.
+        {
+            let _proxy = PrivacyProxyGuard::enable();
+            let route = resolve_read_route_for_session(&session, "secret.txt", None, false, true)
+                .expect("route resolved");
+            assert!(matches!(
+                route,
+                ObjectReadRoutePlan::BlindGatewayChunks {
+                    legacy_get_object_fallback: None,
+                    ..
+                }
+            ));
+            let mem = session_download_object_to_payload(&session, "secret.txt", None)
+                .expect("privacy proxy blind chunk download");
+            assert_eq!(mem.get_data(), plaintext.as_slice());
+
+            let preview = session_download_first_chunk_preview(&session, "secret.txt", None)
+                .expect("privacy proxy blind chunk preview");
+            assert_eq!(preview.get_data(), plaintext.as_slice());
+
+            let core = session_begin_streaming_download(&session, "secret.txt", None)
+                .expect("privacy proxy streaming download begin");
+            let streamed = core
+                .read_next_chunk()
+                .expect("stream chunk")
+                .expect("bytes");
+            assert_eq!(streamed, plaintext);
+        }
+
+        // 2. OutOfBandUdpBlocked fallback: zero GetObject calls, reads via /_s3nomi/chunks/.
+        let blocked_fetcher = Arc::new(LocalChunkFetcher {
+            chunks: chunk_map,
+            force_udp_blocked: AtomicBool::new(true),
+        });
+        let _oob_guard = TestOobFetcherGuard::install(blocked_fetcher);
+        let udp_fb = session_download_object_to_payload(&session, "secret.txt", None)
+            .expect("UDP blocked blind chunk fallback");
+        assert_eq!(udp_fb.get_data(), plaintext.as_slice());
+
+        let reqs = srv.recorded_requests();
+        assert_eq!(
+            reqs.iter()
+                .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/secret.txt"))
+                .count(),
+            0,
+            "s3dm1: objects must NEVER issue GetObject"
+        );
+        assert!(
+            reqs.iter()
+                .any(|r| r.method == "GET" && r.path.starts_with("/_s3nomi/chunks/")),
+            "expected blind /_s3nomi/chunks/ fetches"
+        );
+    }
+
+    #[test]
+    fn offline_manifest_export_preserves_opaque_sealed_datamap_and_recovery_unseals_in_ram() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let master_key = [0x66u8; 32];
+        let bucket = "offline-sealed";
+        let tenant = "tenant-offline-sealed";
+        let plaintext = b"Offline manifest recovery payload sealed under s3dm1".to_vec();
+        let (wire, bind, sealed_bare, chunk_map, _) =
+            seal_payload_and_chunks(&master_key, bucket, "rescue.txt", &plaintext);
+
+        let entry = ManifestEntry {
+            key: "rescue.txt".to_string(),
+            size: wire.len() as u64,
+            etag: String::new(),
+            datamap: format!("autonomi-sealed://{sealed_bare}"),
+            batch_offset: 0,
+            file_length: wire.len() as u64,
+            created_at: "2026-12-26T00:00:00Z".to_string(),
+            version_id: None,
+            is_latest: Some(true),
+            standalone: true,
+            s3n_bind: Some(bind),
+        };
+
+        // 1. Plain .ndjson export preserves raw "s3dm1:" and leaks zero "autonomi://" chunk JSON.
+        let (ndjson_bytes, ndjson_summary) = export_manifest_entries_to_bytes(
+            vec![entry.clone()],
+            ManifestArchiveFormat::PlainNdjson,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ndjson_summary.exported_entries, 1);
+        let ndjson_text = String::from_utf8(ndjson_bytes.clone()).unwrap();
+        assert!(ndjson_text.contains("\"s3dm1:"));
+        assert!(!ndjson_text.contains("autonomi://"));
+        assert!(!ndjson_text.contains("chunk_identifiers"));
+
+        // 2. Sealed .s3nomi-manifest.v3 export round-trips verbatim opaque "s3dm1:".
+        let (v3_bytes, v3_summary) = export_manifest_entries_to_bytes(
+            vec![entry],
+            ManifestArchiveFormat::SealedV3,
+            Some(master_key),
+            None,
+        )
+        .unwrap();
+        assert_eq!(v3_summary.exported_entries, 1);
+        let imported =
+            import_offline_manifest_from_bytes(&v3_bytes, Some(master_key), None, None).unwrap();
+        assert_eq!(imported.objects.len(), 1);
+        let rec = &imported.objects[0];
+        assert!(crate::s3_utils::is_tenant_sealed_datamap(&rec.data_map));
+        assert!(rec.data_map.starts_with("autonomi-sealed://s3dm1:"));
+
+        // 3. Offline recovery session unseals s3dm1: strictly in RAM and decrypts via P2P.
+        let fetcher = Arc::new(LocalChunkFetcher {
+            chunks: chunk_map,
+            force_udp_blocked: AtomicBool::new(false),
+        });
+        let _oob_guard = TestOobFetcherGuard::install(fetcher);
+
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: String::new(),
+            tenant: tenant.into(),
+            bucket: bucket.into(),
+            access_key: String::new(),
+            secret_key: String::new(),
+            passphrase: String::new(),
+        });
+        session
+            .mount_offline_manifest_recovery_with_prederived_key_from_bytes(
+                ndjson_bytes,
+                bucket.to_string(),
+                tenant.to_string(),
+                master_key,
+                Some(ProfilePathMode::Cleartext),
+                false,
+            )
+            .expect("mount offline ndjson with s3dm1:");
+        let recovered = session_download_object_to_payload(&session, "rescue.txt", None)
+            .expect("offline recovery unseals s3dm1: in RAM");
+        assert_eq!(recovered.get_data(), plaintext.as_slice());
+    }
+
+    #[test]
+    fn legacy_gateway_without_blind_chunks_falls_back_only_for_unsealed_objects() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let srv = TestS3Server::start();
+        let bucket = "legacy-fb";
+        let tenant = "tenant-legacy-fb";
+        let master_key = [0x44u8; 32];
+        let plaintext = b"Legacy gateway compatibility check bytes".to_vec();
+
+        let (wire, bind_u, sealed_bare, _chunk_map, _raw_chunks) =
+            seal_payload_and_chunks(&master_key, bucket, "unsealed.bin", &plaintext);
+        let wire_hdr: &[u8; ENVELOPE_HEADER_LEN] = wire[..ENVELOPE_HEADER_LEN]
+            .try_into()
+            .expect("32-byte header");
+        let bind_s = derive_object_path_bind_tag_hex(&master_key, bucket, "sealed.bin", wire_hdr);
+        let unsealed_json =
+            crate::crypto_v3::open_tenant_sealed_datamap_v1(&master_key, &sealed_bare).unwrap();
+        let unsealed_uri = format!("autonomi://{}", unsealed_json.as_str());
+        let sealed_uri = format!("autonomi-sealed://{sealed_bare}");
+
+        srv.with_store(|st| {
+            st.blind_chunks_disabled = true;
+            let mut u = StoredMockObject::new("unsealed.bin", wire.clone(), unsealed_uri);
+            u.standalone = true;
+            u.s3n_bind = Some(bind_u);
+            st.put_object_record(bucket, u);
+
+            let mut s = StoredMockObject::new("sealed.bin", wire.clone(), sealed_uri);
+            s.standalone = true;
+            s.s3n_bind = Some(bind_s);
+            st.put_object_record(bucket, s);
+        });
+
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: tenant.into(),
+                bucket: bucket.into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            master_key,
+        );
+        session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+
+        let _proxy = PrivacyProxyGuard::enable();
+
+        // Unsealed autonomi:// falls back to GetObject when gateway returns 501 on /_s3nomi/chunks/.
+        let ok_unsealed = session_download_object_to_payload(&session, "unsealed.bin", None)
+            .expect("unsealed falls back to GetObject on 501");
+        assert_eq!(ok_unsealed.get_data(), plaintext.as_slice());
+
+        // Sealed s3dm1: NEVER falls back to GetObject!
+        let err_sealed = session_download_object_to_payload(&session, "sealed.bin", None)
+            .expect_err("s3dm1: must never fall back to GetObject");
+        assert!(err_sealed.message.contains("501"));
+        let sealed_get_calls = srv
+            .recorded_requests()
+            .into_iter()
+            .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/sealed.bin"))
+            .count();
+        assert_eq!(sealed_get_calls, 0);
+    }
+
+    #[test]
+    fn raw_ciphertext_download_and_stream_of_tenant_sealed_object_unseals_datamap_when_unlocked() {
+        use crate::transfer_engine::{
+            session_begin_streaming_download_mode, session_download_object_to_path_mode,
+            session_download_object_to_payload_mode,
+        };
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let srv = TestS3Server::start();
+        let bucket = "sealed-raw-dl";
+        let tenant = "tenant-sealed-raw-dl";
+        let master_key = [0x77u8; 32];
+        let plaintext = b"Raw ciphertext passthrough payload behind s3dm1 envelope!".to_vec();
+        let (wire, bind, sealed_bare, _chunk_map, raw_chunks) =
+            seal_payload_and_chunks(&master_key, bucket, "cipher.bin", &plaintext);
+        let sealed_uri = format!("autonomi-sealed://{sealed_bare}");
+
+        srv.with_store(|st| {
+            let mut obj = StoredMockObject::new("cipher.bin", wire.clone(), sealed_uri);
+            obj.standalone = true;
+            obj.s3n_bind = Some(bind);
+            st.put_object_record(bucket, obj);
+            for c in raw_chunks {
+                st.store_blind_chunk(c);
+            }
+        });
+
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: tenant.into(),
+                bucket: bucket.into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            master_key,
+        );
+        session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+
+        let _proxy = PrivacyProxyGuard::enable();
+
+        let raw_payload =
+            session_download_object_to_payload_mode(&session, "cipher.bin", None, true)
+                .expect("unlocked vault raw ciphertext payload download of s3dm1: succeeds");
+        assert_eq!(raw_payload.get_data(), wire.as_slice());
+
+        let core = session_begin_streaming_download_mode(&session, "cipher.bin", None, true)
+            .expect("unlocked vault raw ciphertext stream begin of s3dm1: succeeds");
+        let streamed_wire = core
+            .read_next_chunk()
+            .expect("read raw wire chunk")
+            .expect("raw wire bytes");
+        assert_eq!(streamed_wire, wire);
+        assert!(core.read_next_chunk().expect("stream eof").is_none());
+
+        let temp_target =
+            std::env::temp_dir().join(format!("s3nomi-raw-sealed-{}.bin", std::process::id()));
+        let _ = std::fs::remove_file(&temp_target);
+        let dl_path = session_download_object_to_path_mode(
+            &session,
+            "cipher.bin",
+            temp_target.to_str().unwrap(),
+            true,
+            None,
+            true,
+        )
+        .expect("unlocked vault raw ciphertext path download of s3dm1: succeeds");
+        let disk_wire = std::fs::read(&dl_path).expect("read downloaded raw ciphertext");
+        let _ = std::fs::remove_file(&temp_target);
+        assert_eq!(disk_wire, wire);
+
+        // Locked/keyless session fails closed with MissingVaultKey on s3dm1: raw download.
+        let locked_session = S3nomiSession::new(ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: tenant.into(),
+            bucket: bucket.into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        });
+        locked_session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+        let locked_err =
+            session_download_object_to_payload_mode(&locked_session, "cipher.bin", None, true)
+                .expect_err("keyless session must fail closed on s3dm1: raw download");
+        assert_eq!(locked_err.code, S3nomiErrorCode::MissingVaultKey);
+
+        let get_object_calls = srv
+            .recorded_requests()
+            .into_iter()
+            .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/cipher.bin"))
+            .count();
+        assert_eq!(get_object_calls, 0);
+    }
+
+    #[test]
+    fn uncached_tenant_sealed_object_discovers_via_head_and_streams_blind_chunks_without_proxy() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let srv = TestS3Server::start();
+        let bucket = "sealed-uncached";
+        let tenant = "tenant-sealed-uncached";
+        let master_key = [0x88u8; 32];
+        let plaintext = b"Uncached direct download discovered via HEAD metadata!".to_vec();
+        let (wire, bind, sealed_bare, _chunk_map, raw_chunks) =
+            seal_payload_and_chunks(&master_key, bucket, "direct.bin", &plaintext);
+        let sealed_uri = format!("autonomi-sealed://{sealed_bare}");
+
+        srv.with_store(|st| {
+            let mut obj = StoredMockObject::new("direct.bin", wire.clone(), sealed_uri);
+            obj.standalone = true;
+            obj.s3n_bind = Some(bind);
+            st.put_object_record(bucket, obj);
+            for c in raw_chunks {
+                st.store_blind_chunk(c);
+            }
+        });
+
+        let prev_proxy = explicit_privacy_proxy_read_global();
+        set_privacy_proxy_read_global(false);
+        struct RestoreProxy(bool);
+        impl Drop for RestoreProxy {
+            fn drop(&mut self) {
+                set_privacy_proxy_read_global(self.0);
+            }
+        }
+        let _restore_proxy = RestoreProxy(prev_proxy);
+
+        // Fresh unlocked session with empty catalog (no listing performed) and no privacy proxy.
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: tenant.into(),
+                bucket: bucket.into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            master_key,
+        );
+        session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+
+        let payload = session_download_object_to_payload(&session, "direct.bin", None)
+            .expect("uncached s3dm1: direct download discovers via HEAD and uses blind chunks");
+        assert_eq!(payload.get_data(), plaintext.as_slice());
+
+        let reqs = srv.recorded_requests();
+        assert!(
+            reqs.iter()
+                .any(|r| r.method == "HEAD" && r.path == format!("/{bucket}/direct.bin")),
+            "expected HEAD discovery probe for uncached object on v3 vault"
+        );
+        assert!(
+            reqs.iter()
+                .any(|r| r.method == "GET" && r.path.starts_with("/_s3nomi/chunks/")),
+            "expected blind /_s3nomi/chunks/ fetch"
+        );
+        assert_eq!(
+            reqs.iter()
+                .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/direct.bin"))
+                .count(),
+            0,
+            "uncached s3dm1: object must NEVER issue GetObject"
+        );
+    }
+
+    #[test]
+    fn sync_bucket_datamap_policy_rejects_spoofed_put_responses_and_matches_status_strictly() {
+        use crate::s3_client::{
+            cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+        };
+        use crate::session_core::vault_auth::sync_bucket_datamap_policy_remote_for_test;
+        use crate::test_support::mock_s3::MockHttpResponse;
+
+        let srv = TestS3Server::start();
+        let master_a = [0x91u8; 32];
+        let kp_a = derive_tenant_datamap_keypair_v1(&master_a).unwrap();
+        let client = S3HttpClient::new(srv.endpoint(), "AK_HRD".into(), "SK_HRD".into());
+
+        // 0. Invalid/zero master key fails closed instead of silently returning Ok(http_client).
+        let err_zero =
+            match sync_bucket_datamap_policy_remote_for_test(&client, "zero-key", &[0u8; 32], true)
+            {
+                Ok(_) => panic!("zero master key must fail closed"),
+                Err(f) => f,
+            };
+        assert_eq!(err_zero.error.code, S3nomiErrorCode::MissingVaultKey);
+
+        // 1. PUT returning unexpected mode (gateway_interop instead of tenant_sealed) fails closed and is not cached.
+        srv.create_bucket("bad-mode");
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "bad-mode",
+                    "mode": "unconfigured",
+                })
+                .to_string(),
+            ),
+        );
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "bad-mode",
+                    "mode": "gateway_interop",
+                })
+                .to_string(),
+            ),
+        );
+        let err_mode = match sync_bucket_datamap_policy_remote_for_test(
+            &client, "bad-mode", &master_a, true,
+        ) {
+            Ok(_) => panic!("unexpected PUT policy mode must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(err_mode.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(cached_bucket_datamap_policy(&srv.endpoint(), "AK_HRD", "bad-mode").is_none());
+
+        // 2. PUT returning mismatched fingerprint_hex fails closed and is not cached.
+        srv.create_bucket("bad-fp");
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "bad-fp",
+                    "mode": "unconfigured",
+                })
+                .to_string(),
+            ),
+        );
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "bad-fp",
+                    "mode": "tenant_sealed",
+                    "pubkey": kp_a.pubkey_b64().unwrap(),
+                    "fingerprint_hex": "00000000000000000000000000000000",
+                })
+                .to_string(),
+            ),
+        );
+        let err_fp =
+            match sync_bucket_datamap_policy_remote_for_test(&client, "bad-fp", &master_a, true) {
+                Ok(_) => panic!("mismatched PUT fingerprint must fail closed"),
+                Err(f) => f,
+            };
+        assert_eq!(err_fp.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(cached_bucket_datamap_policy(&srv.endpoint(), "AK_HRD", "bad-fp").is_none());
+
+        // 3. GET returning HTTP 500 with body containing "501" / "405" substrings is NOT treated as unsupported.
+        srv.create_bucket("fake-501-get");
+        srv.enqueue_response(
+            MockHttpResponse::status(500)
+                .with_json(r#"{"code":"Internal","error":"upstream timeout 5010ms code 4059"}"#),
+        );
+        let err_get_500 = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "fake-501-get",
+            &master_a,
+            true,
+        ) {
+            Ok(_) => panic!("500 containing 501/405 substring must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(err_get_500.error.code, S3nomiErrorCode::Internal);
+
+        // 4. PUT returning HTTP 500 with body containing "501" / "405" substrings is NOT swallowed.
+        srv.create_bucket("fake-501-put");
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "fake-501-put",
+                    "mode": "unconfigured",
+                })
+                .to_string(),
+            ),
+        );
+        srv.enqueue_response(
+            MockHttpResponse::status(500)
+                .with_json(r#"{"code":"Internal","error":"upstream timeout 5010ms code 4059"}"#),
+        );
+        let err_put_500 = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "fake-501-put",
+            &master_a,
+            true,
+        ) {
+            Ok(_) => panic!("PUT 500 containing 501/405 substring must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(err_put_500.error.code, S3nomiErrorCode::Internal);
+
+        // 5. Real HTTP 501 on GET still degrades gracefully on legacy gateways.
+        srv.create_bucket("legacy-501");
+        srv.enqueue_response(MockHttpResponse::status(501));
+        match sync_bucket_datamap_policy_remote_for_test(&client, "legacy-501", &master_a, true) {
+            Ok(updated) => assert_eq!(
+                updated.datamap_pubkey(),
+                Some(kp_a.pubkey_b64().unwrap().as_str())
+            ),
+            Err(f) => panic!("real 501 should degrade gracefully: {:?}", f.error),
+        }
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_HRD");
+    }
+
+    #[test]
+    fn sync_bucket_datamap_policy_rejects_downgrade_mismatched_pubkey_and_spoofed_409() {
+        use crate::crypto_v3::derive_tenant_datamap_keypair_v1;
+        use crate::s3_client::{
+            cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+            record_bucket_datamap_policy, BucketDataMapPolicyMode,
+        };
+        use crate::session_core::vault_auth::sync_bucket_datamap_policy_remote_for_test;
+        use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+        let srv = TestS3Server::start();
+        let client = S3HttpClient::new(srv.endpoint(), "AK_POL".into(), "SK_POL".into());
+        let master_a = [0xA1u8; 32];
+        let master_b = [0xB2u8; 32];
+        let kp_a = derive_tenant_datamap_keypair_v1(&master_a).unwrap();
+        let kp_b = derive_tenant_datamap_keypair_v1(&master_b).unwrap();
+
+        // 1. Silent TenantSealed -> GatewayInterop downgrade on GET is refused and clears the entry.
+        srv.create_bucket("no-downgrade");
+        record_bucket_datamap_policy(
+            &srv.endpoint(),
+            "AK_POL",
+            "no-downgrade",
+            BucketDataMapPolicyMode::TenantSealed,
+        );
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "no-downgrade",
+                    "mode": "gateway_interop",
+                })
+                .to_string(),
+            ),
+        );
+        let downgrade_err = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "no-downgrade",
+            &master_a,
+            true,
+        ) {
+            Ok(_) => panic!("silent downgrade to gateway_interop must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(downgrade_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(downgrade_err.invalidate_bucket_cache);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_POL", "no-downgrade"),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+
+        // 2. GET TenantSealed with mismatched fingerprint_hex fails closed and retains TenantSealed anchor.
+        srv.create_bucket("fp-clear");
+        record_bucket_datamap_policy(
+            &srv.endpoint(),
+            "AK_POL",
+            "fp-clear",
+            BucketDataMapPolicyMode::TenantSealed,
+        );
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "fp-clear",
+                    "mode": "tenant_sealed",
+                    "fingerprint_hex": kp_b.fingerprint_hex(),
+                })
+                .to_string(),
+            ),
+        );
+        let fp_err = match sync_bucket_datamap_policy_remote_for_test(
+            &client, "fp-clear", &master_a, true,
+        ) {
+            Ok(_) => panic!("mismatched GET fingerprint must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(fp_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(fp_err.invalidate_bucket_cache);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_POL", "fp-clear"),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+
+        // 3. GET TenantSealed with matching fingerprint_hex but mismatched pubkey fails closed and retains anchor.
+        srv.create_bucket("pk-mismatch");
+        record_bucket_datamap_policy(
+            &srv.endpoint(),
+            "AK_POL",
+            "pk-mismatch",
+            BucketDataMapPolicyMode::TenantSealed,
+        );
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "pk-mismatch",
+                    "mode": "tenant_sealed",
+                    "fingerprint_hex": kp_a.fingerprint_hex(),
+                    "pubkey": kp_b.pubkey_b64().unwrap(),
+                })
+                .to_string(),
+            ),
+        );
+        let pk_err = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "pk-mismatch",
+            &master_a,
+            true,
+        ) {
+            Ok(_) => panic!("mismatched GET pubkey must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(pk_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(pk_err.invalidate_bucket_cache);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_POL", "pk-mismatch"),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+
+        // 4. HTTP 409 Conflict whose JSON error literally contains "returned status 501" / "405" still fails closed as AlreadyExists.
+        srv.create_bucket("spoof-409-get");
+        srv.enqueue_response(
+            MockHttpResponse::status(409).with_json(
+                r#"{"code":"BucketDataMapPolicyConflict","error":"returned status 501 and returned status 405"}"#,
+            ),
+        );
+        let conflict_get = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "spoof-409-get",
+            &master_a,
+            true,
+        ) {
+            Ok(_) => panic!("409 containing 501/405 must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(conflict_get.error.code, S3nomiErrorCode::AlreadyExists);
+        assert!(conflict_get.invalidate_bucket_cache);
+
+        // 5. HTTP 409 Conflict on PUT with spoofed "returned status 501" / "405" still fails closed as AlreadyExists.
+        srv.create_bucket("spoof-409-put");
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "spoof-409-put",
+                    "mode": "unconfigured",
+                })
+                .to_string(),
+            ),
+        );
+        srv.enqueue_response(
+            MockHttpResponse::status(409).with_json(
+                r#"{"code":"BucketDataMapPolicyConflict","error":"returned status 501 and returned status 405"}"#,
+            ),
+        );
+        let conflict_put = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "spoof-409-put",
+            &master_a,
+            true,
+        ) {
+            Ok(_) => panic!("PUT 409 containing 501/405 must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(conflict_put.error.code, S3nomiErrorCode::AlreadyExists);
+        assert!(conflict_put.invalidate_bucket_cache);
+
+        // 6. Real HTTP 501/405 with JSON bodies still degrade gracefully on legacy gateways.
+        for (bucket, status) in [("legacy-json-501", 501u16), ("legacy-json-405", 405u16)] {
+            srv.create_bucket(bucket);
+            srv.enqueue_response(
+                MockHttpResponse::status(status)
+                    .with_json(r#"{"code":"NotImplemented","error":"endpoint absent"}"#),
+            );
+            let ok = match sync_bucket_datamap_policy_remote_for_test(
+                &client, bucket, &master_a, true,
+            ) {
+                Ok(c) => c,
+                Err(f) => panic!("real 501/405 should degrade gracefully: {:?}", f.error),
+            };
+            assert_eq!(
+                ok.datamap_pubkey(),
+                Some(kp_a.pubkey_b64().unwrap().as_str())
+            );
+        }
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_POL");
+    }
+
+    #[test]
+    fn vault_auth_rejects_all_zero_kdf_key_and_keeps_unkeyed_session_operational() {
+        use crate::api::client::config::ConnectionConfig;
+        use crate::session_core::vault_auth::VaultAuthState;
+        use zeroize::Zeroizing;
+
+        let cfg = ConnectionConfig {
+            endpoint: "https://example.test".to_string(),
+            access_key: "AK".to_string(),
+            secret_key: "SK".to_string(),
+            bucket: "bkt".to_string(),
+            tenant: "ten".to_string(),
+            passphrase: "correct horse battery staple".to_string(),
+        };
+        let mut auth = VaultAuthState::new(cfg.clone());
+        let zero_err = auth
+            .commit_derived_key_after_kdf(&cfg.passphrase, &cfg.tenant, Zeroizing::new([0u8; 32]))
+            .expect_err("all-zero derived key must fail closed");
+        assert_eq!(zero_err.code, S3nomiErrorCode::MissingVaultKey);
+        assert!(!auth.has_cached_vault_key());
+
+        // Unkeyed/cleartext session has no datamap_pubkey and no error.
+        let unkeyed = VaultAuthState::new(ConnectionConfig {
+            endpoint: cfg.endpoint.clone(),
+            access_key: cfg.access_key.clone(),
+            secret_key: cfg.secret_key.clone(),
+            bucket: cfg.bucket.clone(),
+            tenant: cfg.tenant.clone(),
+            passphrase: String::new(),
+        });
+        let client = unkeyed.clone_http_client();
+        assert!(client.datamap_pubkey().is_none());
+        assert!(client.datamap_pubkey_error.is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn try_derive_unseal_key_maps_missing_key_to_none_and_propagates_invalid_tenant() {
+        use crate::api::client::config::ConnectionConfig;
+        use crate::api::client::session::S3nomiSession;
+
+        let missing_cfg = ConnectionConfig {
+            endpoint: "https://example.test".to_string(),
+            access_key: "AK".to_string(),
+            secret_key: "SK".to_string(),
+            bucket: "bkt".to_string(),
+            tenant: "valid-tenant".to_string(),
+            passphrase: String::new(),
+        };
+        let missing_session = S3nomiSession::new(missing_cfg);
+        assert!(
+            super::single_transfer::try_derive_unseal_key(&missing_session)
+                .expect("MissingVaultKey should map to Ok(None)")
+                .is_none()
+        );
+
+        let bad_tenant_cfg = ConnectionConfig {
+            endpoint: "https://example.test".to_string(),
+            access_key: "AK".to_string(),
+            secret_key: "SK".to_string(),
+            bucket: "bkt".to_string(),
+            tenant: String::new(),
+            passphrase: "correct horse battery staple".to_string(),
+        };
+        let bad_tenant_session = S3nomiSession::new(bad_tenant_cfg);
+        let err = super::single_transfer::try_derive_unseal_key(&bad_tenant_session)
+            .expect_err("InvalidTenantName must propagate verbatim");
+        assert_eq!(err.code, S3nomiErrorCode::InvalidTenantName);
+    }
+
+    #[test]
+    fn datamap_policy_sync_fails_closed_on_mismatched_status_for_not_found_json_codes() {
+        use crate::s3_client::clear_bucket_datamap_policies_for_client;
+        use crate::session_core::vault_auth::sync_bucket_datamap_policy_remote_for_test;
+        use crate::test_support::mock_s3::MockHttpResponse;
+
+        let srv = TestS3Server::start();
+        let master = [0x63u8; 32];
+        let client = S3HttpClient::new(srv.endpoint(), "AK_MISMATCH".into(), "SK_MISMATCH".into());
+
+        // GET returning 500 or 403 with NotFound/NoSuchBucket JSON codes must fail closed.
+        for (idx, (status, json_code, expected_err)) in [
+            (500u16, "NoSuchBucket", S3nomiErrorCode::Internal),
+            (500u16, "NotFound", S3nomiErrorCode::Internal),
+            (403u16, "NoSuchBucket", S3nomiErrorCode::AuthFailed),
+            (403u16, "NotFound", S3nomiErrorCode::AuthFailed),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bucket = format!("get-mismatch-{idx}");
+            srv.create_bucket(&bucket);
+            srv.enqueue_response(
+                MockHttpResponse::status(status).with_json(
+                    serde_json::json!({
+                        "code": json_code,
+                        "error": "spoofed not-found code on non-404 status",
+                    })
+                    .to_string(),
+                ),
+            );
+            let err =
+                match sync_bucket_datamap_policy_remote_for_test(&client, &bucket, &master, true) {
+                    Ok(_) => panic!(
+                        "GET {status} with code {json_code} must fail closed instead of degrading"
+                    ),
+                    Err(f) => f,
+                };
+            assert_eq!(err.error.code, expected_err);
+        }
+
+        // PUT returning 500 or 403 with NotFound/NoSuchBucket JSON codes must fail closed.
+        for (idx, (status, json_code, expected_err)) in [
+            (500u16, "NoSuchBucket", S3nomiErrorCode::Internal),
+            (500u16, "NotFound", S3nomiErrorCode::Internal),
+            (403u16, "NoSuchBucket", S3nomiErrorCode::AuthFailed),
+            (403u16, "NotFound", S3nomiErrorCode::AuthFailed),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bucket = format!("put-mismatch-{idx}");
+            srv.create_bucket(&bucket);
+            srv.enqueue_response(
+                MockHttpResponse::status(200).with_json(
+                    serde_json::json!({
+                        "bucket": bucket,
+                        "mode": "unconfigured",
+                    })
+                    .to_string(),
+                ),
+            );
+            srv.enqueue_response(
+                MockHttpResponse::status(status).with_json(
+                    serde_json::json!({
+                        "code": json_code,
+                        "error": "spoofed not-found code on PUT non-404 status",
+                    })
+                    .to_string(),
+                ),
+            );
+            let err =
+                match sync_bucket_datamap_policy_remote_for_test(&client, &bucket, &master, true) {
+                    Ok(_) => panic!(
+                        "PUT {status} with code {json_code} must fail closed instead of degrading"
+                    ),
+                    Err(f) => f,
+                };
+            assert_eq!(err.error.code, expected_err);
+        }
+
+        // Real JSON redaction must happen only on parsed fields so secret values do not break JSON parsing.
+        let bucket = "redacted-json-409";
+        srv.create_bucket(bucket);
+        srv.enqueue_response(
+            MockHttpResponse::status(409).with_json(
+                serde_json::json!({
+                    "code": "BucketDataMapPolicyConflict",
+                    "error": "conflict near Authorization: Bearer sk_live_secret_token_value",
+                })
+                .to_string(),
+            ),
+        );
+        let conflict =
+            match sync_bucket_datamap_policy_remote_for_test(&client, bucket, &master, true) {
+                Ok(_) => panic!("409 BucketDataMapPolicyConflict must fail closed"),
+                Err(f) => f,
+            };
+        assert_eq!(conflict.error.code, S3nomiErrorCode::AlreadyExists);
+        assert!(
+            !conflict
+                .error
+                .message
+                .contains("sk_live_secret_token_value"),
+            "secret token must be redacted from parsed JSON error message: {}",
+            conflict.error.message
+        );
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_MISMATCH");
+    }
+
+    #[test]
+    fn sync_bucket_datamap_policy_refuses_silent_tenant_sealed_to_unconfigured_downgrade() {
+        use crate::s3_client::{
+            cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+            record_bucket_datamap_policy, BucketDataMapPolicyMode,
+        };
+        use crate::session_core::vault_auth::sync_bucket_datamap_policy_remote_for_test;
+        use crate::test_support::mock_s3::MockHttpResponse;
+
+        let srv = TestS3Server::start();
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AK_UNCFG_DN".to_string(),
+            "SK_UNCFG_DN".to_string(),
+        );
+        let master = [0x42u8; 32];
+
+        // 1. TenantSealed -> Unconfigured on GET must fail closed and clear cache.
+        record_bucket_datamap_policy(
+            &srv.endpoint(),
+            "AK_UNCFG_DN",
+            "sealed-to-uncfg",
+            BucketDataMapPolicyMode::TenantSealed,
+        );
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_json(r#"{"bucket":"sealed-to-uncfg","mode":"unconfigured"}"#.to_string()),
+        );
+        let err = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "sealed-to-uncfg",
+            &master,
+            true,
+        ) {
+            Ok(_) => panic!("silent downgrade from tenant_sealed to unconfigured must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(err.invalidate_bucket_cache);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_UNCFG_DN", "sealed-to-uncfg"),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+        // Retry after a rejected downgrade attempt must STILL fail closed because anchor is retained.
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_json(r#"{"bucket":"sealed-to-uncfg","mode":"unconfigured"}"#.to_string()),
+        );
+        let retry_err = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "sealed-to-uncfg",
+            &master,
+            true,
+        ) {
+            Ok(_) => panic!("retry after silent downgrade attempt must still fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(retry_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(retry_err.invalidate_bucket_cache);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_UNCFG_DN", "sealed-to-uncfg"),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+
+        // 2. TenantSealed -> InvalidBucketName on GET must also fail closed and retain anchor.
+        record_bucket_datamap_policy(
+            &srv.endpoint(),
+            "AK_UNCFG_DN",
+            "sealed_non_dns",
+            BucketDataMapPolicyMode::TenantSealed,
+        );
+        srv.enqueue_response(MockHttpResponse::status(400).with_json(
+            r#"{"code":"InvalidBucketName","error":"invalid dns bucket name"}"#.to_string(),
+        ));
+        let non_dns_err = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "sealed_non_dns",
+            &master,
+            true,
+        ) {
+            Ok(_) => {
+                panic!(
+                    "silent downgrade from tenant_sealed after InvalidBucketName must fail closed"
+                )
+            }
+            Err(f) => f,
+        };
+        assert_eq!(non_dns_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(non_dns_err.invalidate_bucket_cache);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_UNCFG_DN", "sealed_non_dns"),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+        srv.enqueue_response(MockHttpResponse::status(400).with_json(
+            r#"{"code":"InvalidBucketName","error":"invalid dns bucket name"}"#.to_string(),
+        ));
+        let non_dns_retry = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "sealed_non_dns",
+            &master,
+            true,
+        ) {
+            Ok(_) => panic!("retry after InvalidBucketName downgrade attempt must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(non_dns_retry.error.code, S3nomiErrorCode::AuthFailed);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_UNCFG_DN", "sealed_non_dns"),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_UNCFG_DN");
+    }
+
+    #[test]
+    fn sync_bucket_datamap_policy_handles_legacy_non_empty_unconfigured_conflict_and_rejects_spoofs(
+    ) {
+        use crate::s3_client::{
+            cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+            BucketDataMapPolicyMode,
+        };
+        use crate::session_core::vault_auth::{
+            sync_bucket_datamap_policy_remote_for_test,
+            sync_bucket_datamap_policy_remote_with_existing_objects_for_test,
+        };
+        use crate::test_support::mock_s3::MockHttpResponse;
+
+        let srv = TestS3Server::start();
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AK_LEGACY".to_string(),
+            "SK_LEGACY".to_string(),
+        );
+        let master = [0x51u8; 32];
+
+        // 1. Known non-empty unconfigured bucket omits datamap pubkey without issuing PUT.
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_json(r#"{"bucket":"legacy-nonempty","mode":"unconfigured"}"#.to_string()),
+        );
+        let reqs_before = srv.recorded_requests().len();
+        let known_client = match sync_bucket_datamap_policy_remote_with_existing_objects_for_test(
+            &client,
+            "legacy-nonempty",
+            &master,
+            true,
+            true,
+        ) {
+            Ok(c) => c,
+            Err(f) => panic!(
+                "known non-empty unconfigured bucket must succeed: {}",
+                f.error.message
+            ),
+        };
+        assert!(known_client.datamap_pubkey().is_none());
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_LEGACY", "legacy-nonempty"),
+            Some(BucketDataMapPolicyMode::Unconfigured)
+        );
+        assert_eq!(
+            srv.recorded_requests().len() - reqs_before,
+            1,
+            "must not send a doomed PUT for a known non-empty unconfigured bucket"
+        );
+
+        // 2. Empty listing whose PUT returns 409 non-empty BucketDataMapPolicyConflict and
+        //    follow-up GET confirms unconfigured caches Unconfigured and omits pubkey.
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_json(r#"{"bucket":"legacy-spool","mode":"unconfigured"}"#.to_string()),
+        );
+        srv.enqueue_response(MockHttpResponse::status(409).with_json(
+            r#"{"code":"BucketDataMapPolicyConflict","error":"Cannot enable TenantSealed policy on a non-empty bucket containing unsealed objects, active spools, or multipart uploads"}"#.to_string(),
+        ));
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_json(r#"{"bucket":"legacy-spool","mode":"unconfigured"}"#.to_string()),
+        );
+        let spool_client = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "legacy-spool",
+            &master,
+            true,
+        ) {
+            Ok(c) => c,
+            Err(f) => panic!(
+                "rechecked non-empty unconfigured bucket must fall back cleanly: {}",
+                f.error.message
+            ),
+        };
+        assert!(spool_client.datamap_pubkey().is_none());
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_LEGACY", "legacy-spool"),
+            Some(BucketDataMapPolicyMode::Unconfigured)
+        );
+        let attached = client
+            .clone()
+            .with_cached_datamap_pubkey_for_bucket("legacy-spool", &master)
+            .expect("cached unconfigured helper must succeed");
+        assert!(attached.datamap_pubkey().is_none());
+
+        // 3. Spoofed 409 without the non-empty conflict reason must fail closed.
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_json(r#"{"bucket":"spoof-409","mode":"unconfigured"}"#.to_string()),
+        );
+        srv.enqueue_response(MockHttpResponse::status(409).with_json(
+            r#"{"code":"BucketDataMapPolicyConflict","error":"spoof-409-put"}"#.to_string(),
+        ));
+        let spoof_err =
+            match sync_bucket_datamap_policy_remote_for_test(&client, "spoof-409", &master, true) {
+                Ok(_) => panic!("spoofed 409 must fail closed"),
+                Err(f) => f,
+            };
+        assert_eq!(spoof_err.error.code, S3nomiErrorCode::AlreadyExists);
+        assert!(spoof_err.invalidate_bucket_cache);
+        assert!(cached_bucket_datamap_policy(&srv.endpoint(), "AK_LEGACY", "spoof-409").is_none());
+
+        // 4. Follow-up GET returning tenant_sealed with mismatched key must fail closed.
+        let other_kp = crate::crypto_v3::derive_tenant_datamap_keypair_v1(&[0x99u8; 32]).unwrap();
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_json(r#"{"bucket":"race-mismatch","mode":"unconfigured"}"#.to_string()),
+        );
+        srv.enqueue_response(MockHttpResponse::status(409).with_json(
+            r#"{"code":"BucketDataMapPolicyConflict","error":"Cannot enable TenantSealed policy on a non-empty bucket containing unsealed objects"}"#.to_string(),
+        ));
+        srv.enqueue_response(
+            MockHttpResponse::status(200).with_json(
+                serde_json::json!({
+                    "bucket": "race-mismatch",
+                    "mode": "tenant_sealed",
+                    "pubkey": other_kp.pubkey_b64().unwrap(),
+                    "fingerprint_hex": other_kp.fingerprint_hex(),
+                })
+                .to_string(),
+            ),
+        );
+        let mismatch_err = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "race-mismatch",
+            &master,
+            true,
+        ) {
+            Ok(_) => panic!("rechecked tenant_sealed key mismatch must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(mismatch_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(mismatch_err.invalidate_bucket_cache);
+        assert!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_LEGACY", "race-mismatch").is_none()
+        );
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_LEGACY");
+    }
+
+    #[test]
+    fn sync_bucket_datamap_policy_caches_unconfigured_for_non_dns_bucket_names() {
+        use crate::s3_client::{
+            cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+            BucketDataMapPolicyMode,
+        };
+        use crate::session_core::vault_auth::sync_bucket_datamap_policy_remote_for_test;
+        use crate::test_support::mock_s3::MockHttpResponse;
+
+        let srv = TestS3Server::start();
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AK_NONDNS".to_string(),
+            "SK_NONDNS".to_string(),
+        );
+        let master = [0x63u8; 32];
+
+        for bucket in ["vault_primary", "mock_bucket", "a"] {
+            srv.enqueue_response(MockHttpResponse::status(400).with_json(
+                r#"{"code":"InvalidBucketName","error":"invalid dns bucket name"}"#.to_string(),
+            ));
+            let res_client =
+                match sync_bucket_datamap_policy_remote_for_test(&client, bucket, &master, true) {
+                    Ok(c) => c,
+                    Err(f) => panic!(
+                        "non-DNS bucket name should degrade to unconfigured: {}",
+                        f.error.message
+                    ),
+                };
+            assert!(res_client.datamap_pubkey().is_none());
+            assert_eq!(
+                cached_bucket_datamap_policy(&srv.endpoint(), "AK_NONDNS", bucket),
+                Some(BucketDataMapPolicyMode::Unconfigured)
+            );
+        }
+
+        // Valid DNS bucket name returning 400 InvalidBucketName must fail closed!
+        srv.enqueue_response(MockHttpResponse::status(400).with_json(
+            r#"{"code":"InvalidBucketName","error":"invalid dns bucket name"}"#.to_string(),
+        ));
+        let dns_err = match sync_bucket_datamap_policy_remote_for_test(
+            &client,
+            "vault-prod",
+            &master,
+            true,
+        ) {
+            Ok(_) => {
+                panic!("valid DNS bucket name returning 400 InvalidBucketName must fail closed")
+            }
+            Err(f) => f,
+        };
+        assert_eq!(dns_err.error.code, S3nomiErrorCode::InvalidBucketName);
+        assert!(dns_err.invalidate_bucket_cache);
+        assert!(cached_bucket_datamap_policy(&srv.endpoint(), "AK_NONDNS", "vault-prod").is_none());
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_NONDNS");
+    }
+
+    #[test]
+    fn pre_canary_tenant_sealed_bucket_verifies_via_datamap_policy_and_rejects_spoofed_403() {
+        use crate::api::client::config::BucketVaultStatus;
+        use crate::s3_client::{
+            cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+            BucketDataMapPolicyMode,
+        };
+        use crate::session_core::vault_auth::probe_or_init_bucket_vault_remote;
+        use crate::test_support::mock_s3::{MockBucketDataMapPolicy, StoredMockObject};
+
+        let srv = TestS3Server::start();
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AK_PRECAN".to_string(),
+            "SK_PRECAN".to_string(),
+        );
+        let right_master = [0x81u8; 32];
+        let wrong_master = [0x82u8; 32];
+        let right_kp = crate::crypto_v3::derive_tenant_datamap_keypair_v1(&right_master).unwrap();
+
+        // 1. Pre-canary TenantSealed bucket: GET returns 403 TenantSealedDataMap, authoritative
+        //    /_s3nomi/datamap-key returns TenantSealed matching right_master -> VerifiedExistingVault.
+        let sealed_bucket = "pre-canary-sealed";
+        srv.with_store(|st| {
+            st.bucket_datamap_policies.insert(
+                sealed_bucket.to_string(),
+                MockBucketDataMapPolicy::TenantSealed {
+                    pubkey: right_kp.pubkey_b64().unwrap(),
+                    fingerprint_hex: right_kp.fingerprint_hex(),
+                },
+            );
+            st.put_object_record(
+                sealed_bucket,
+                StoredMockObject::new(
+                    "existing.bin",
+                    vec![0u8; 64],
+                    "autonomi-sealed://s3dm1:placeholder".to_string(),
+                ),
+            );
+        });
+        let status = match probe_or_init_bucket_vault_remote(
+            &client,
+            sealed_bucket,
+            "tenant-precan",
+            right_master,
+            false,
+        ) {
+            Ok(s) => s,
+            Err(f) => panic!(
+                "pre-canary tenant-sealed bucket with matching key must verify: {}",
+                f.error.message
+            ),
+        };
+        assert_eq!(status, BucketVaultStatus::VerifiedExistingVault);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_PRECAN", sealed_bucket),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+
+        // Wrong master key must fail closed with AuthFailed and keep TenantSealed anchor.
+        let wrong_err = match probe_or_init_bucket_vault_remote(
+            &client,
+            sealed_bucket,
+            "tenant-precan",
+            wrong_master,
+            false,
+        ) {
+            Ok(_) => panic!("pre-canary tenant-sealed bucket with wrong key must fail closed"),
+            Err(f) => f,
+        };
+        assert_eq!(wrong_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_PRECAN", sealed_bucket),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+
+        // 2. Spoofed 403 TenantSealedDataMap on an Unconfigured bucket must fail closed with the 403 error.
+        let spoof_bucket = "pre-canary-spoof";
+        srv.with_store(|st| {
+            st.put_object_record(
+                spoof_bucket,
+                StoredMockObject::new(
+                    "existing.bin",
+                    vec![0u8; 64],
+                    "autonomi-sealed://s3dm1:spoofed".to_string(),
+                ),
+            );
+        });
+        let spoof_err = match probe_or_init_bucket_vault_remote(
+            &client,
+            spoof_bucket,
+            "tenant-precan",
+            right_master,
+            false,
+        ) {
+            Ok(_) => {
+                panic!("spoofed 403 TenantSealedDataMap on unconfigured bucket must fail closed")
+            }
+            Err(f) => f,
+        };
+        assert_eq!(spoof_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert!(spoof_err.error.message.contains("TenantSealedDataMap"));
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_PRECAN");
+    }
+
+    #[test]
+    fn pre_cached_tenant_sealed_bucket_fails_closed_on_404_or_501_with_wrong_master_key() {
+        use crate::s3_client::{
+            cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+            record_bucket_datamap_policy, BucketDataMapPolicyMode,
+        };
+        use crate::session_core::vault_auth::probe_or_init_bucket_vault_remote;
+        use crate::test_support::mock_s3::{MockHttpResponse, StoredMockObject};
+
+        let srv = TestS3Server::start();
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AK_SEAL404".to_string(),
+            "SK_SEAL404".to_string(),
+        );
+        let wrong_master = [0x93u8; 32];
+
+        for (bucket, status, json_body) in [
+            (
+                "sealed-downgrade-404",
+                404,
+                r#"{"code":"NoSuchBucket","error":"not found"}"#,
+            ),
+            (
+                "sealed-downgrade-501",
+                501,
+                r#"{"code":"NotImplemented","error":"unsupported"}"#,
+            ),
+        ] {
+            record_bucket_datamap_policy(
+                &srv.endpoint(),
+                "AK_SEAL404",
+                bucket,
+                BucketDataMapPolicyMode::TenantSealed,
+            );
+            srv.with_store(|st| {
+                st.put_object_record(
+                    bucket,
+                    StoredMockObject::new(
+                        "existing.bin",
+                        vec![0u8; 64],
+                        "autonomi-sealed://s3dm1:placeholder".to_string(),
+                    ),
+                );
+            });
+            srv.enqueue_response(MockHttpResponse::status(status).with_json(json_body.to_string()));
+            // Queue the policy response AFTER list + canary + range? Since TestS3Server pops
+            // queued_responses FIFO on every request, enqueue directly in a clean helper via
+            // sync_bucket_datamap_policy_remote_for_test first, then verify probe_or_init!
+            let sync_err =
+                match crate::session_core::vault_auth::sync_bucket_datamap_policy_remote_for_test(
+                    &client,
+                    bucket,
+                    &wrong_master,
+                    false,
+                ) {
+                    Ok(_) => panic!("cached TenantSealed must refuse {status} downgrade"),
+                    Err(f) => f,
+                };
+            assert_eq!(sync_err.error.code, S3nomiErrorCode::AuthFailed);
+            assert!(sync_err.invalidate_bucket_cache);
+            assert_eq!(
+                cached_bucket_datamap_policy(&srv.endpoint(), "AK_SEAL404", bucket),
+                Some(BucketDataMapPolicyMode::TenantSealed)
+            );
+        }
+
+        // Also confirm probe_or_init_bucket_vault_remote on a pre-cached TenantSealed bucket
+        // where GET /_s3nomi/datamap-key returns 404 (because bucket is absent from policy table,
+        // NOT queued on ListObjectsV2) fails closed instead of returning VerifiedExistingVault!
+        let live_404_bucket = "sealed-live-404";
+        record_bucket_datamap_policy(
+            &srv.endpoint(),
+            "AK_SEAL404",
+            live_404_bucket,
+            BucketDataMapPolicyMode::TenantSealed,
+        );
+        srv.with_store(|st| {
+            st.put_object_record(
+                live_404_bucket,
+                StoredMockObject::new(
+                    "existing.bin",
+                    vec![0u8; 64],
+                    "autonomi-sealed://s3dm1:placeholder".to_string(),
+                ),
+            );
+        });
+        let probe_err = match probe_or_init_bucket_vault_remote(
+            &client,
+            live_404_bucket,
+            "tenant-seal404",
+            wrong_master,
+            false,
+        ) {
+            Ok(_) => {
+                panic!("pre-cached TenantSealed bucket must fail closed when policy endpoint returns unconfigured/404")
+            }
+            Err(f) => f,
+        };
+        assert_eq!(probe_err.error.code, S3nomiErrorCode::AuthFailed);
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_SEAL404", live_404_bucket),
+            Some(BucketDataMapPolicyMode::TenantSealed)
+        );
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_SEAL404");
+    }
+
+    #[test]
+    fn direct_data_plane_put_falls_back_once_on_non_empty_unconfigured_409() {
+        use crate::s3_client::{
+            cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+            BucketDataMapPolicyMode, DATAMAP_PUBKEY_HEADER,
+        };
+        use crate::test_support::mock_s3::MockHttpResponse;
+
+        let srv = TestS3Server::start();
+        srv.create_bucket("direct-legacy");
+        let master = [0x74u8; 32];
+        let kp = crate::crypto_v3::derive_tenant_datamap_keypair_v1(&master).unwrap();
+        let client = S3HttpClient::new(
+            srv.endpoint(),
+            "AK_DIR409".to_string(),
+            "SK_DIR409".to_string(),
+        )
+        .with_datamap_pubkey(Some(kp.pubkey_b64().unwrap()));
+
+        srv.enqueue_response(MockHttpResponse::status(409).with_xml(
+            "<Error><Code>BucketDataMapPolicyConflict</Code><Message>Cannot enable TenantSealed policy on a non-empty bucket containing unsealed objects</Message></Error>".to_string(),
+        ));
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_json(r#"{"bucket":"direct-legacy","mode":"unconfigured"}"#.to_string()),
+        );
+
+        let res = client
+            .put_object(
+                "direct-legacy",
+                "file.bin",
+                b"hello-legacy".as_slice(),
+                false,
+            )
+            .expect("direct PUT should retry once without datamap pubkey");
+        assert_eq!(res.key, "file.bin");
+        assert_eq!(
+            cached_bucket_datamap_policy(&srv.endpoint(), "AK_DIR409", "direct-legacy"),
+            Some(BucketDataMapPolicyMode::Unconfigured)
+        );
+        let puts: Vec<_> = srv
+            .recorded_requests()
+            .into_iter()
+            .filter(|r| r.method == "PUT" && r.path == "/direct-legacy/file.bin")
+            .collect();
+        assert_eq!(puts.len(), 2);
+        assert!(puts[0].header(DATAMAP_PUBKEY_HEADER).is_some());
+        assert!(puts[1].header(DATAMAP_PUBKEY_HEADER).is_none());
+
+        // Pre-cloned client with baked-in datamap_pubkey must also automatically omit the header
+        // on subsequent uploads once Unconfigured is cached.
+        let follow_up = client
+            .put_object(
+                "direct-legacy",
+                "file-2.bin",
+                b"hello-legacy-2".as_slice(),
+                false,
+            )
+            .expect("follow-up PUT on cached unconfigured bucket should succeed");
+        assert_eq!(follow_up.key, "file-2.bin");
+        let puts_2: Vec<_> = srv
+            .recorded_requests()
+            .into_iter()
+            .filter(|r| r.method == "PUT" && r.path == "/direct-legacy/file-2.bin")
+            .collect();
+        assert_eq!(puts_2.len(), 1);
+        assert!(puts_2[0].header(DATAMAP_PUBKEY_HEADER).is_none());
+
+        clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_DIR409");
+    }
+
+    #[test]
+    fn cold_passphrase_session_discovers_uncached_sealed_object_via_head_without_get_object() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let srv = TestS3Server::start();
+        let bucket = "sealed-cold-pass";
+        let tenant = "tenant-sealed-cold-pass";
+        let passphrase = "cold-passphrase-sealed-head-discovery";
+        let master_key = crate::crypto_v3::derive_key_from_passphrase_sync(passphrase, tenant)
+            .expect("derive master key for cold passphrase test");
+        let plaintext = b"Cold-passphrase download discovered via HEAD metadata!".to_vec();
+        let (wire, bind, sealed_bare, _chunk_map, raw_chunks) =
+            seal_payload_and_chunks(&master_key, bucket, "cold.bin", &plaintext);
+        let sealed_uri = format!("autonomi-sealed://{sealed_bare}");
+
+        srv.with_store(|st| {
+            let mut obj = StoredMockObject::new("cold.bin", wire.clone(), sealed_uri);
+            obj.standalone = true;
+            obj.s3n_bind = Some(bind);
+            st.put_object_record(bucket, obj);
+            for c in raw_chunks {
+                st.store_blind_chunk(c);
+            }
+        });
+
+        crate::s3_client::clear_bucket_datamap_policy(&srv.endpoint(), "ak-cold", bucket);
+        let prev_proxy = explicit_privacy_proxy_read_global();
+        set_privacy_proxy_read_global(false);
+        struct RestoreProxy(bool);
+        impl Drop for RestoreProxy {
+            fn drop(&mut self) {
+                set_privacy_proxy_read_global(self.0);
+            }
+        }
+        let _restore_proxy = RestoreProxy(prev_proxy);
+
+        // Cold passphrase session with no cached vault key, empty object catalog,
+        // uncached bucket policy, and privacy_proxy_read == false.
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: srv.endpoint(),
+            tenant: tenant.into(),
+            bucket: bucket.into(),
+            access_key: "ak-cold".into(),
+            secret_key: "sk-cold".into(),
+            passphrase: passphrase.into(),
+        });
+        session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+        assert!(
+            !session.read_inner().vault_auth.has_cached_vault_key(),
+            "session must start with a cold (underived) vault key"
+        );
+        assert!(
+            session
+                .read_inner()
+                .vault_auth
+                .clone_http_client()
+                .datamap_pubkey()
+                .is_none(),
+            "cold session must not have datamap_pubkey attached before route resolution"
+        );
+
+        let payload = session_download_object_to_payload(&session, "cold.bin", None)
+            .expect("cold-key session discovers s3dm1: via HEAD and streams blind chunks");
+        assert_eq!(payload.get_data(), plaintext.as_slice());
+
+        let reqs = srv.recorded_requests();
+        assert!(
+            reqs.iter()
+                .any(|r| r.method == "HEAD" && r.path == format!("/{bucket}/cold.bin")),
+            "expected HEAD discovery probe for cold-key session"
+        );
+        assert!(
+            reqs.iter()
+                .any(|r| r.method == "GET" && r.path.starts_with("/_s3nomi/chunks/")),
+            "expected blind /_s3nomi/chunks/ fetch"
+        );
+        assert_eq!(
+            reqs.iter()
+                .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/cold.bin"))
+                .count(),
+            0,
+            "cold-key s3dm1: download must issue zero GetObject calls"
+        );
+    }
+
+    #[test]
+    fn tenant_sealed_policy_propagates_head_error_without_get_object_fallback() {
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let srv = TestS3Server::start();
+        let bucket = "sealed-head-err";
+        let tenant = "tenant-sealed-head-err";
+        let master_key = [0x57u8; 32];
+        srv.create_bucket(bucket);
+
+        crate::s3_client::record_bucket_datamap_policy(
+            &srv.endpoint(),
+            "ak-sealed-err",
+            bucket,
+            crate::s3_client::BucketDataMapPolicyMode::TenantSealed,
+        );
+        let prev_proxy = explicit_privacy_proxy_read_global();
+        set_privacy_proxy_read_global(false);
+        struct RestoreProxy(bool);
+        impl Drop for RestoreProxy {
+            fn drop(&mut self) {
+                set_privacy_proxy_read_global(self.0);
+            }
+        }
+        let _restore_proxy = RestoreProxy(prev_proxy);
+
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: tenant.into(),
+                bucket: bucket.into(),
+                access_key: "ak-sealed-err".into(),
+                secret_key: "sk-sealed-err".into(),
+                passphrase: String::new(),
+            },
+            master_key,
+        );
+        session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+
+        let err = session_download_object_to_payload(&session, "missing.bin", None)
+            .expect_err("TenantSealed HEAD 404 must propagate without GetObject fallback");
+        assert_eq!(err.code, S3nomiErrorCode::NotFound);
+
+        let reqs = srv.recorded_requests();
+        assert!(
+            reqs.iter()
+                .any(|r| r.method == "HEAD" && r.path == format!("/{bucket}/missing.bin")),
+            "expected HEAD probe for TenantSealed bucket"
+        );
+        assert_eq!(
+            reqs.iter()
+                .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/missing.bin"))
+                .count(),
+            0,
+            "TenantSealed HEAD error must never fall through to GetObject"
+        );
+
+        crate::s3_client::clear_bucket_datamap_policy(&srv.endpoint(), "ak-sealed-err", bucket);
+    }
+
+    #[test]
+    fn cold_remote_devnet_head_routes_sealed_datamap_to_blind_chunks_and_normalizes_cache() {
+        use crate::s3_client::clear_devnet_gateway_flag_for_endpoint;
+        use crate::s3_utils::normalize_etag;
+        use crate::test_support::mock_s3::MockHttpResponse;
+        use crate::transfer_engine::context::prepare_download_target_for_mode;
+        use crate::transfer_engine::oob_router::{
+            is_remote_devnet_without_seeds, resolve_remote_devnet_head_route,
+            WebObjectReadRouteKind,
+        };
+
+        let remote_ep = "https://devnet-cold.s3nomi.example";
+        clear_devnet_gateway_flag_for_endpoint(remote_ep);
+        assert!(
+            is_remote_devnet_without_seeds(true, remote_ep, &[]),
+            "remote gateway advertising x-s3nomi-devnet with no seeds must trigger devnet branch"
+        );
+        assert!(
+            !is_remote_devnet_without_seeds(false, remote_ep, &[]),
+            "non-devnet remote gateway must stay eligible for direct OOB"
+        );
+        assert!(
+            !is_remote_devnet_without_seeds(
+                true,
+                remote_ep,
+                &["/ip4/1.1.1.1/udp/10000/quic".to_string()],
+            ),
+            "custom seeds must bypass seedless remote devnet fallback"
+        );
+        assert!(
+            !is_remote_devnet_without_seeds(true, "http://127.0.0.1:9120", &[]),
+            "loopback endpoint must not match remote devnet predicate"
+        );
+
+        let srv = TestS3Server::start();
+        let bucket = "remote-devnet-cold";
+        let tenant = "tenant-remote-devnet";
+        let master_key = [0x61u8; 32];
+        let plaintext = b"Cold remote devnet s3dm1 payload".to_vec();
+        let (wire, bind, sealed_bare, _chunk_map, _raw_chunks) =
+            seal_payload_and_chunks(&master_key, bucket, "sealed.bin", &plaintext);
+        let expected_norm_dm = format!("autonomi-sealed://{sealed_bare}");
+
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: tenant.into(),
+                bucket: bucket.into(),
+                access_key: "ak-devnet-cold".into(),
+                secret_key: "sk-devnet-cold".into(),
+                passphrase: String::new(),
+            },
+            master_key,
+        );
+        session
+            .write_inner()
+            .vault_auth
+            .set_path_mode(ProfilePathMode::Cleartext);
+        let seeded_meta = crate::transfer_engine::tests::ObjectMetadata {
+            key: "sealed.bin".into(),
+            size_bytes: wire.len() as u64,
+            last_modified_epoch_ms: 1,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: wire.len() as u64,
+            is_standalone: true,
+            s3n_bind: None,
+        };
+        {
+            let mut inner = session.write_inner();
+            let inner = &mut *inner;
+            inner
+                .catalog
+                .upsert_objects(bucket, vec![seeded_meta.clone()], &mut inner.quota);
+        }
+
+        // 1. Cold HEAD returns `x-s3nomi-devnet: true` and bare `s3dm1:` datamap:
+        //    must route to BlindGatewayChunks (zero GetObject) and cache normalized URI.
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_header("etag", "\"etag-sealed-1\"")
+                .with_header("content-length", wire.len().to_string())
+                .with_header("x-s3nomi-devnet", "true")
+                .with_header("x-amz-meta-datamap", &sealed_bare)
+                .with_header("x-amz-meta-batch-offset", "0")
+                .with_header("x-amz-meta-file-length", wire.len().to_string())
+                .with_header("x-amz-meta-standalone", "1")
+                .with_header("x-amz-meta-s3n-bind", &bind),
+        );
+        let target = {
+            let inner = session.read_inner();
+            prepare_download_target_for_mode(
+                &inner.vault_auth,
+                &inner.catalog,
+                "sealed.bin",
+                None,
+                false,
+                false,
+            )
+            .expect("prepare download target")
+        };
+        let head = target
+            .http_client
+            .head_object(bucket, "sealed.bin")
+            .expect("cold HEAD succeeds");
+        assert!(head.is_devnet_gateway);
+        assert_eq!(head.data_map, sealed_bare);
+
+        let clean_etag = normalize_etag(&head.etag);
+        let resolved_etag = (!clean_etag.is_empty()).then(|| clean_etag.clone());
+        let head_bind = head.s3n_bind.as_deref().map(|s| s.to_ascii_lowercase());
+        let telemetry = Arc::clone(session.read_inner().oob_state.telemetry());
+        let (plan, kind) = resolve_remote_devnet_head_route(
+            &session,
+            target,
+            "sealed.bin".into(),
+            tenant.into(),
+            Some(&seeded_meta),
+            &head,
+            wire.len() as u64,
+            wire.len() as u64,
+            clean_etag,
+            resolved_etag,
+            head_bind,
+            telemetry.clone(),
+            true,
+        );
+        assert_eq!(kind, WebObjectReadRouteKind::GatewayUdpBlocked);
+        match plan {
+            ObjectReadRoutePlan::BlindGatewayChunks {
+                coords,
+                legacy_get_object_fallback,
+                ..
+            } => {
+                assert_eq!(coords.datamap, expected_norm_dm);
+                assert_eq!(coords.s3n_bind.as_deref(), Some(bind.as_str()));
+                assert!(
+                    legacy_get_object_fallback.is_none(),
+                    "sealed s3dm1: remote devnet route must never allow legacy GetObject fallback"
+                );
+            }
+            _ => panic!("expected BlindGatewayChunks for cold remote devnet s3dm1: object"),
+        }
+
+        let cached_coords = session
+            .read_inner()
+            .oob_state
+            .lookup_hydrated_coordinates(bucket, "sealed.bin")
+            .expect("normalized sealed coordinates must be cached in oob_state");
+        assert_eq!(cached_coords.data_map, expected_norm_dm);
+        assert_eq!(cached_coords.s3n_bind.as_deref(), Some(bind.as_str()));
+
+        let cached_meta = session
+            .read_inner()
+            .catalog
+            .objects_in_bucket(bucket)
+            .and_then(|objs| objs.iter().find(|o| o.key == "sealed.bin"))
+            .cloned()
+            .expect("normalized sealed coordinates must be cached in catalog");
+        assert_eq!(cached_meta.data_map, expected_norm_dm);
+
+        let reqs = srv.recorded_requests();
+        assert!(
+            reqs.iter()
+                .any(|r| r.method == "HEAD" && r.path == format!("/{bucket}/sealed.bin")),
+            "expected cold HEAD request"
+        );
+        assert_eq!(
+            reqs.iter()
+                .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/sealed.bin"))
+                .count(),
+            0,
+            "cold remote devnet s3dm1: route must issue zero GetObject calls"
+        );
+
+        // 2. Spooled object on a remote devnet gateway still falls back to HttpGatewayFallback.
+        srv.enqueue_response(
+            MockHttpResponse::status(200)
+                .with_header("etag", "\"etag-spooled-1\"")
+                .with_header("content-length", "128")
+                .with_header("x-s3nomi-devnet", "true")
+                .with_header("x-amz-meta-datamap", "spooled"),
+        );
+        let spooled_target = {
+            let inner = session.read_inner();
+            prepare_download_target_for_mode(
+                &inner.vault_auth,
+                &inner.catalog,
+                "spooled.bin",
+                None,
+                false,
+                false,
+            )
+            .expect("prepare spooled download target")
+        };
+        let spooled_head = spooled_target
+            .http_client
+            .head_object(bucket, "spooled.bin")
+            .expect("spooled HEAD succeeds");
+        assert!(spooled_head.is_devnet_gateway);
+        let spooled_etag = normalize_etag(&spooled_head.etag);
+        let (spooled_plan, spooled_kind) = resolve_remote_devnet_head_route(
+            &session,
+            spooled_target,
+            "spooled.bin".into(),
+            tenant.into(),
+            None,
+            &spooled_head,
+            128,
+            128,
+            spooled_etag.clone(),
+            Some(spooled_etag),
+            None,
+            telemetry,
+            true,
+        );
+        assert_eq!(spooled_kind, WebObjectReadRouteKind::GatewayUdpBlocked);
+        assert!(
+            matches!(
+                spooled_plan,
+                ObjectReadRoutePlan::HttpGatewayFallback { .. }
+            ),
+            "spooled remote devnet object must fall back to HttpGatewayFallback"
+        );
+
+        clear_devnet_gateway_flag_for_endpoint(&srv.endpoint());
+    }
+
+    #[test]
+    fn cold_privacy_proxy_session_propagates_head_errors_without_get_object_fallback() {
+        use crate::test_support::mock_s3::MockHttpResponse;
+
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let prev_proxy = explicit_privacy_proxy_read_global();
+        set_privacy_proxy_read_global(true);
+        struct RestoreProxy(bool);
+        impl Drop for RestoreProxy {
+            fn drop(&mut self) {
+                set_privacy_proxy_read_global(self.0);
+            }
+        }
+        let _restore_proxy = RestoreProxy(prev_proxy);
+
+        for (status, expected_code, enqueue_count) in [
+            (403u16, S3nomiErrorCode::AuthFailed, 1usize),
+            (503u16, S3nomiErrorCode::RateLimited, 4usize),
+        ] {
+            let srv = TestS3Server::start();
+            let bucket = "cold-pp-head-err";
+            let tenant = "tenant-cold-pp-head-err";
+            let master_key = [0x61u8; 32];
+            srv.create_bucket(bucket);
+            for _ in 0..enqueue_count {
+                srv.enqueue_response(
+                    MockHttpResponse::status(status).with_header("retry-after", "0"),
+                );
+            }
+
+            let session = S3nomiSession::with_derived_key(
+                ConnectionConfig {
+                    endpoint: srv.endpoint(),
+                    tenant: tenant.into(),
+                    bucket: bucket.into(),
+                    access_key: "ak-cold-pp-err".into(),
+                    secret_key: "sk-cold-pp-err".into(),
+                    passphrase: String::new(),
+                },
+                master_key,
+            );
+            session
+                .write_inner()
+                .vault_auth
+                .set_path_mode(ProfilePathMode::Cleartext);
+
+            let err = session_download_object_to_payload(&session, "sealed.bin", None)
+                .expect_err("cold privacy_proxy_read HEAD error must fail closed");
+            assert_eq!(err.code, expected_code);
+
+            let reqs = srv.recorded_requests();
+            assert!(
+                reqs.iter()
+                    .any(|r| r.method == "HEAD" && r.path == format!("/{bucket}/sealed.bin")),
+                "expected HEAD probe for cold privacy_proxy_read session (status {status})"
+            );
+            assert_eq!(
+                reqs.iter()
+                    .filter(|r| r.method == "GET" && r.path == format!("/{bucket}/sealed.bin"))
+                    .count(),
+                0,
+                "cold privacy_proxy_read HEAD error ({status}) must issue zero GetObject calls"
+            );
+        }
+    }
+
+    #[test]
+    fn cold_privacy_proxy_session_allows_legacy_fallback_on_unsupported_head_status() {
+        use crate::test_support::mock_s3::MockHttpResponse;
+
+        let _epoch_lock = crate::test_support::acquire_vault_epoch_global_test_lock();
+        let prev_proxy = explicit_privacy_proxy_read_global();
+        set_privacy_proxy_read_global(true);
+        struct RestoreProxy(bool);
+        impl Drop for RestoreProxy {
+            fn drop(&mut self) {
+                set_privacy_proxy_read_global(self.0);
+            }
+        }
+        let _restore_proxy = RestoreProxy(prev_proxy);
+
+        for status in [405u16, 501u16] {
+            let srv = TestS3Server::start();
+            let bucket = "cold-pp-head-legacy";
+            let tenant = "tenant-cold-pp-head-legacy";
+            let master_key = [0x62u8; 32];
+            srv.create_bucket(bucket);
+            srv.enqueue_response(MockHttpResponse::status(status));
+
+            let session = S3nomiSession::with_derived_key(
+                ConnectionConfig {
+                    endpoint: srv.endpoint(),
+                    tenant: tenant.into(),
+                    bucket: bucket.into(),
+                    access_key: "ak-cold-pp-legacy".into(),
+                    secret_key: "sk-cold-pp-legacy".into(),
+                    passphrase: String::new(),
+                },
+                master_key,
+            );
+            session
+                .write_inner()
+                .vault_auth
+                .set_path_mode(ProfilePathMode::Cleartext);
+
+            let plan = resolve_read_route_for_session(&session, "legacy.bin", None, false, false)
+                .expect(
+                    "HTTP 405/501 HEAD on uncached bucket should fall back to HttpGatewayFallback",
+                );
+            assert!(
+                matches!(plan, ObjectReadRoutePlan::HttpGatewayFallback { .. }),
+                "expected HttpGatewayFallback for unsupported HEAD status {status}"
+            );
         }
     }
 }

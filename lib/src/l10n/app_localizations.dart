@@ -992,11 +992,11 @@ abstract class AppLocalizations {
   /// **'[4096 bytes pseudo-random CSPRNG binary stream]'**
   String get randomPayloadPlaceholder;
 
-  /// Screen-reader announcement spoken after generating CSPRNG bytes and computing compliant Shannon entropy.
+  /// Screen-reader announcement spoken after generating CSPRNG bytes and sealing them in an S3N v3 envelope.
   ///
   /// In en, this message translates to:
-  /// **'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with s3nomi policy.'**
-  String generatedRandomPayloadAnnouncement(String entropy);
+  /// **'Generated 4096 bytes pseudo-random CSPRNG binary stream and sealed in S3N v3 envelope. Ready for upload.'**
+  String get generatedRandomPayloadAnnouncement;
 
   /// Error snackbar shown if Rust CSPRNG random payload generation fails.
   ///
@@ -1034,11 +1034,11 @@ abstract class AppLocalizations {
   /// **'Error reading file: {error}'**
   String errorReadingFile(String error);
 
-  /// Screen-reader announcement spoken after sealing a Payload Studio buffer with ChaCha20-Poly1305.
+  /// Screen-reader announcement spoken after sealing a Payload Studio buffer in an S3N v3 ChaCha20-Poly1305 envelope.
   ///
   /// In en, this message translates to:
-  /// **'Payload encrypted with ChaCha20-Poly1305 using fresh CSPRNG nonce. Shannon entropy updated to {entropy} bits per byte. Zero-knowledge requirements satisfied.'**
-  String payloadEncryptedAnnouncement(String entropy);
+  /// **'Payload encrypted with ChaCha20-Poly1305 S3N v3 envelope using fresh CSPRNG nonce. Ready for upload.'**
+  String get payloadEncryptedAnnouncement;
 
   /// Error snackbar shown when client-side ChaCha20-Poly1305 payload encryption fails.
   ///
@@ -1057,12 +1057,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Chunk slicing error: {error}'**
   String chunkSlicingError(String error);
-
-  /// Policy error snackbar shown when attempting to upload unencrypted data with Shannon entropy below 7.9.
-  ///
-  /// In en, this message translates to:
-  /// **'Cannot upload: s3nomi policy mandates Shannon entropy >= 7.9!'**
-  String get cannotUploadLowEntropySnackbar;
 
   /// Validation error snackbar shown in Payload Studio when the target S3 object key is invalid.
   ///
@@ -1112,7 +1106,7 @@ abstract class AppLocalizations {
   /// **'Object keys/paths (filenames) and bucket names are visible in cleartext to the S3 gateway — avoid sensitive PII/PHI in filenames.'**
   String get objectKeyMetadataWarningHelper;
 
-  /// Initial sample plaintext seeded in Cryptographic Payload Studio to demonstrate low-entropy policy blocking.
+  /// Initial sample plaintext seeded in Cryptographic Payload Studio for always-on S3N v3 envelope sealing.
   ///
   /// In en, this message translates to:
   /// **'This is plaintext company data that must never be sent in the clear.'**
@@ -1190,54 +1184,6 @@ abstract class AppLocalizations {
   /// **'File \"{fileName}\" ({sizeMb} MB) exceeds the {maxMb} MB Payload Studio in-memory limit. Use Upload File(s) in Storage Explorer for streaming uploads up to 80 GB.'**
   String payloadStudioFileTooLargeError(String fileName, int sizeMb, int maxMb);
 
-  /// Semantic clause stating the payload satisfies the s3nomi zero-knowledge Shannon entropy threshold.
-  ///
-  /// In en, this message translates to:
-  /// **'Payload is compliant with s3nomi zero-knowledge policy'**
-  String get entropyCompliantSemanticSuffix;
-
-  /// Semantic warning clause stating entropy is below 7.9 and will be rejected with HTTP 403 AccessDenied.
-  ///
-  /// In en, this message translates to:
-  /// **'Warning: Entropy is below 7.9. s3nomi will reject this payload with HTTP 403 AccessDenied'**
-  String get entropyWarningSemanticSuffix;
-
-  /// Live-region accessibility summary reporting exact Shannon entropy bits per byte and policy compliance.
-  ///
-  /// In en, this message translates to:
-  /// **'Shannon entropy inspection: {entropy} out of 8.0 bits per byte. {statusSuffix}'**
-  String entropyInspectionSemantic(String entropy, String statusSuffix);
-
-  /// Card heading for the live Shannon entropy gauge inside Cryptographic Payload Studio.
-  ///
-  /// In en, this message translates to:
-  /// **'Shannon Entropy Inspection:'**
-  String get shannonEntropyInspectionLabel;
-
-  /// Numeric readout displaying measured Shannon entropy out of 8.0000 bits per byte.
-  ///
-  /// In en, this message translates to:
-  /// **'{entropy} / 8.0000 bits/byte'**
-  String entropyBitsPerByteValue(String entropy);
-
-  /// Accessibility label for the linear progress meter visualizing Shannon entropy.
-  ///
-  /// In en, this message translates to:
-  /// **'Shannon entropy progress meter'**
-  String get entropyProgressMeterSemantic;
-
-  /// Inline warning message explaining that s3nomi rejects payloads with Shannon entropy below 7.9.
-  ///
-  /// In en, this message translates to:
-  /// **'Entropy is below 7.9! s3nomi will reject this payload with HTTP 403 AccessDenied.'**
-  String get entropyBelowThresholdWarning;
-
-  /// Inline success message confirming that payload Shannon entropy is at least 7.9 bits per byte.
-  ///
-  /// In en, this message translates to:
-  /// **'Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.'**
-  String get entropyCompliantSuccess;
-
   /// Accessibility label for the button that encrypts the studio buffer in Rust with ChaCha20-Poly1305.
   ///
   /// In en, this message translates to:
@@ -1298,17 +1244,11 @@ abstract class AppLocalizations {
   /// **'Cancel'**
   String get cancelButton;
 
-  /// Accessibility label for the enabled Commit Upload button when entropy policy is satisfied.
+  /// Accessibility label for the enabled Commit Upload button when a payload is ready to seal and upload.
   ///
   /// In en, this message translates to:
   /// **'Commit upload to s3nomi gateway'**
   String get commitUploadSemantic;
-
-  /// Accessibility label explaining why the Commit Upload button is disabled when entropy is below 7.9.
-  ///
-  /// In en, this message translates to:
-  /// **'Cannot upload: Shannon entropy below 7.9'**
-  String get cannotUploadEntropyBelowThresholdSemantic;
 
   /// Primary submit button caption in Payload Studio that commits the encrypted object to s3nomi.
   ///
@@ -1692,10 +1632,10 @@ abstract class AppLocalizations {
   /// **'Cryptographic Payload Studio'**
   String get payloadStudioOptionTitle;
 
-  /// Option subtitle highlighting live Shannon entropy inspection, ChaCha20 encryption, and chunk slicing.
+  /// Option subtitle highlighting S3N v3 ChaCha20-Poly1305 encryption, BLAKE3 hashing, and chunk slicing.
   ///
   /// In en, this message translates to:
-  /// **'Live Shannon entropy gauge, ChaCha20 encryption & slicing'**
+  /// **'S3N v3 ChaCha20-Poly1305 sealing, BLAKE3 hashing & chunk slicing'**
   String get payloadStudioOptionSubtitle;
 
   /// Confirmation snackbar shown after downloading and decrypting a single S3 object to local storage.
@@ -2772,7 +2712,7 @@ abstract class AppLocalizations {
   /// **'Object Autonomi DataMap or batch range coordinates are invalid or out of bounds'**
   String get errorOutOfBandCoordinateInvalid;
 
-  /// Localized summary for S3nomiErrorCode.nonV3BespokeCiphertext when an object lacks the S3N\x03 magic header and must be downloaded as raw ciphertext.
+  /// Localized summary for S3nomiErrorCode.nonV3BespokeCiphertext when an object lacks the S3N v3 magic header and must be downloaded as raw ciphertext.
   ///
   /// In en, this message translates to:
   /// **'Object uses bespoke external pre-encryption instead of an s3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file'**
@@ -2934,13 +2874,13 @@ abstract class AppLocalizations {
   /// **'s3nomi daemon active on port {port} (PID {pid})'**
   String localServerDaemonActiveDetail(String port, String pid);
 
-  /// Context-menu action on files and folders allowing explicit raw ciphertext download without S3N\x03 v3 decryption.
+  /// Context-menu action on files and folders allowing explicit raw ciphertext download without S3N v3 decryption.
   ///
   /// In en, this message translates to:
   /// **'Download Raw Ciphertext'**
   String get downloadRawCiphertextAction;
 
-  /// Title of confirmation dialog shown when a default vault download encounters an object lacking the S3N\x03 v3 header.
+  /// Title of confirmation dialog shown when a default vault download encounters an object lacking the S3N v3 header.
   ///
   /// In en, this message translates to:
   /// **'Non-v3 Ciphertext Detected'**
@@ -2949,7 +2889,7 @@ abstract class AppLocalizations {
   /// Explanation in the Non-v3 Ciphertext confirmation dialog offering to force-download unwrapped S3 ciphertext bytes.
   ///
   /// In en, this message translates to:
-  /// **'\"{targetName}\" does not carry an S3N\\x03 Vault v3 AEAD envelope (for example, external .age, .gpg, rclone, restic, or SDK pre-encryption). Download the raw encrypted bytes directly from Autonomi to decrypt externally?'**
+  /// **'\"{targetName}\" does not carry an S3N v3 Vault AEAD envelope (for example, external .age, .gpg, rclone, restic, or SDK pre-encryption). Download the raw encrypted bytes directly from Autonomi to decrypt externally?'**
   String forceRawCiphertextDialogBody(String targetName);
 
   /// Primary confirmation button in the Non-v3 Ciphertext dialog that retries the transfer in raw ciphertext mode.
@@ -3036,7 +2976,7 @@ abstract class AppLocalizations {
   /// **'Archive committed Autonomi DataMap coordinates so you can recover files directly from Autonomi even if the S3 gateway is offline.'**
   String get recoveryManifestSectionHelper;
 
-  /// Button in SettingsVaultSecuritySection exporting an S3N\x03 encrypted bucket coordinate manifest.
+  /// Button in SettingsVaultSecuritySection exporting an S3N v3 encrypted bucket coordinate manifest.
   ///
   /// In en, this message translates to:
   /// **'Export Sealed Manifest (.s3nomi-manifest.v3)'**
@@ -3111,7 +3051,7 @@ abstract class AppLocalizations {
   /// Helper subtitle beneath the passphrase-free Raw Ciphertext Mode toggle in the Offline Recovery dialog.
   ///
   /// In en, this message translates to:
-  /// **'For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N\\x03 vault passphrase.'**
+  /// **'For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N v3 vault passphrase.'**
   String get offlineRecoveryRawOnlyToggleSubtitle;
 
   /// Screen-reader announcement and snackbar shown when an offline recovery manifest mounts successfully.
@@ -3348,13 +3288,13 @@ abstract class AppLocalizations {
   /// **'Share link copied to clipboard'**
   String get shareLinkCopiedAnnouncement;
 
-  /// Status badge identifying a share link minted in Raw Ciphertext mode for non-S3N\x03 objects.
+  /// Status badge identifying a share link minted in Raw Ciphertext mode for non-S3N v3 objects.
   ///
   /// In en, this message translates to:
   /// **'Raw Ciphertext Share Link'**
   String get shareRawCiphertextBadge;
 
-  /// Confirmation dialog title shown when creating a share link for an external non-S3N\x03 pre-encrypted object.
+  /// Confirmation dialog title shown when creating a share link for an external non-S3N v3 pre-encrypted object.
   ///
   /// In en, this message translates to:
   /// **'Raw Ciphertext Share Link'**
@@ -3363,10 +3303,10 @@ abstract class AppLocalizations {
   /// Confirmation dialog message warning that a Raw Ciphertext share link grants access to un-unwrapped external ciphertext.
   ///
   /// In en, this message translates to:
-  /// **'\"{targetName}\" lacks an S3N\\x03 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?'**
+  /// **'\"{targetName}\" lacks an S3N v3 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?'**
   String rawCiphertextShareDialogBody(String targetName);
 
-  /// Confirmation button approving creation of a Raw Ciphertext share link for a non-S3N\x03 object.
+  /// Confirmation button approving creation of a Raw Ciphertext share link for a non-S3N v3 object.
   ///
   /// In en, this message translates to:
   /// **'Create Raw Ciphertext Link'**
@@ -3480,13 +3420,13 @@ abstract class AppLocalizations {
   /// **'Save As…'**
   String get openShareSaveAsButton;
 
-  /// Badge shown when an opened share capsule uses a verified per-object S3N\x03 decryption subkey.
+  /// Badge shown when an opened share capsule uses a verified per-object S3N v3 decryption subkey.
   ///
   /// In en, this message translates to:
-  /// **'Decrypted (S3N\\x03 Subkey)'**
+  /// **'Decrypted (S3N v3 Subkey)'**
   String get openShareVerifiedV3ModeBadge;
 
-  /// Warning badge shown when an opened share capsule delivers raw external ciphertext instead of S3N\x03 plaintext.
+  /// Warning badge shown when an opened share capsule delivers raw external ciphertext instead of S3N v3 plaintext.
   ///
   /// In en, this message translates to:
   /// **'Raw Ciphertext (External Pre-Encrypted)'**
@@ -4086,7 +4026,7 @@ abstract class AppLocalizations {
   /// **'Select Guardian Share Files (.s3nomi-guardian)'**
   String get pickColdGuardianSharesButton;
 
-  /// Text field label for pasting two or more S3NOMI://GUARDIAN/V1 share URIs or guardian kit JSON.
+  /// Text field label for pasting two or more scheme-free Base32 guardian share tokens, legacy S3NOMI://GUARDIAN/V1 share URIs, or guardian kit JSON.
   ///
   /// In en, this message translates to:
   /// **'Guardian Share URIs or Kit JSON'**
@@ -4095,7 +4035,7 @@ abstract class AppLocalizations {
   /// Hint text inside the Cold Recovery posture guardian shares input field.
   ///
   /// In en, this message translates to:
-  /// **'Paste 2+ S3NOMI://GUARDIAN/V1/... lines'**
+  /// **'Paste 2+ A-Z2-7 QR codes (legacy sheets accepted)'**
   String get coldGuardianSharesInputHint;
 
   /// Action button label combining a quorum of Guardian shares to unlock the vault in RAM.
@@ -4358,11 +4298,17 @@ abstract class AppLocalizations {
   /// **'Load Safety Card File (.s3nomi-guardian / SVG)'**
   String get guardianLoadSafetyCardFileButton;
 
-  /// Text field label for manually pasting a S3NOMI://GUARDIAN/V1/... safety card URI.
+  /// Text field label for manually pasting a scheme-free Base32 safety card token or legacy guardian URI.
   ///
   /// In en, this message translates to:
   /// **'Or Paste Safety Card URI'**
   String get guardianManualShareUriLabel;
+
+  /// Input hint showing an example scheme-free uppercase Base32 guardian QR token while noting legacy URIs remain accepted.
+  ///
+  /// In en, this message translates to:
+  /// **'ABCD2345... (legacy URIs accepted)'**
+  String get guardianManualShareUriHint;
 
   /// Action button label staging a pasted Guardian safety card URI into local recovery memory.
   ///
@@ -4579,6 +4525,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save Printable Fridge Safety Sheet (.svg)'**
   String get guardianExportPrintableFridgeSvgButton;
+
+  /// Switch title in the Guardian setup wizard toggling export of an unbranded plain-matrix SVG sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Wall Art / Plain Matrix (.svg)'**
+  String get guardianPlainMatrixToggleTitle;
+
+  /// Switch subtitle explaining that plain-matrix SVG export removes all text labels, titles, and brand identifiers.
+  ///
+  /// In en, this message translates to:
+  /// **'Exports an unbranded black-on-white QR matrix sheet with no titles, labels, or app identifiers (still scans cleanly inside the app).'**
+  String get guardianPlainMatrixToggleSubtitle;
+
+  /// Export button label saving Share #1 as an unbranded black-on-white plain-matrix SVG sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Plain Matrix QR Sheet (.svg)'**
+  String get guardianExportPlainMatrixSvgButton;
 
   /// Export button label saving a numbered Guardian helper card as a .s3nomi-guardian file.
   ///
@@ -5130,6 +5094,96 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Offline manifest recovery is active. You can seal a local profile for faster future unlocks or exit recovery.'**
   String get activeManifestRecoverySessionSubtitle;
+
+  /// Heading of the persistent non-dismissible scheduled Zulu maintenance banner shown on Connection and Bucket Explorer views.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled Maintenance'**
+  String get scheduledMaintenanceBannerTitle;
+
+  /// Displays the scheduled gateway downtime start and end timestamps in UTC Zulu ISO-8601 format.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled window (UTC/Zulu): {startsAtZulu} – {endsAtZulu}'**
+  String scheduledMaintenanceWindowRange(
+    String startsAtZulu,
+    String endsAtZulu,
+  );
+
+  /// Mandatory reminder inside the scheduled maintenance banner urging users to export and store offline manifest backups.
+  ///
+  /// In en, this message translates to:
+  /// **'Back up your bucket coordinate manifests (.s3nomi-manifest.v3 / .ndjson) in a safe offline place so your files remain recoverable from Autonomi P2P while the gateway is offline.'**
+  String get scheduledMaintenanceBackupReminder;
+
+  /// Explains why the scheduled maintenance banner has no dismiss button until explicit server all_clear.
+  ///
+  /// In en, this message translates to:
+  /// **'This notice remains visible until the server confirms all clear.'**
+  String get scheduledMaintenancePersistentNote;
+
+  /// Call-to-action button label on the unlocked scheduled maintenance banner that exports the active bucket recovery manifest.
+  ///
+  /// In en, this message translates to:
+  /// **'Back Up Manifest'**
+  String get scheduledMaintenanceBackupManifestButton;
+
+  /// Accessibility label announced for the persistent scheduled maintenance banner.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled maintenance alert, {startsAtZulu} to {endsAtZulu} UTC/Zulu. Back up your bucket manifests safely offline. Active until the server confirms all clear.'**
+  String scheduledMaintenanceBannerSemanticLabel(
+    String startsAtZulu,
+    String endsAtZulu,
+  );
+
+  /// Section header in Settings for the active bucket's DataMap encryption posture.
+  ///
+  /// In en, this message translates to:
+  /// **'Bucket DataMap Encryption'**
+  String get datamapEncryptionSectionTitle;
+
+  /// Posture title indicating object DataMaps are sealed locally to the tenant's X25519 + ML-KEM-768 key.
+  ///
+  /// In en, this message translates to:
+  /// **'Hybrid-PQ Client-Sealed (s3dm1:)'**
+  String get datamapEncryptionTenantSealedTitle;
+
+  /// Explanation of client-sealed s3dm1: DataMaps in Settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Object DataMaps are sealed locally to your X25519 + ML-KEM-768 tenant key. The gateway cannot read committed DataMaps at rest or during proxy reads.'**
+  String get datamapEncryptionTenantSealedSubtitle;
+
+  /// Displays the short public key fingerprint for the tenant's DataMap sealing key.
+  ///
+  /// In en, this message translates to:
+  /// **'DataMap key fingerprint: {fingerprint}'**
+  String datamapEncryptionFingerprintLabel(String fingerprint);
+
+  /// Posture title indicating object DataMaps remain unsealed on the gateway for external S3 clients.
+  ///
+  /// In en, this message translates to:
+  /// **'Gateway Interop Mode (Unsealed)'**
+  String get datamapEncryptionGatewayInteropTitle;
+
+  /// Explanation of gateway-interop DataMap policy in Settings.
+  ///
+  /// In en, this message translates to:
+  /// **'DataMaps remain unsealed on the gateway so external S3 clients (rclone, restic, kopia) can read committed objects via GetObject. Payload bytes stay client-side encrypted.'**
+  String get datamapEncryptionGatewayInteropSubtitle;
+
+  /// Helper message shown when a keyed vault bucket has no cached DataMap encryption policy yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Bucket DataMap policy has not been synced yet. Keyed vault uploads auto-register Hybrid-PQ client sealing (s3dm1:).'**
+  String get datamapEncryptionUnconfiguredSubtitle;
+
+  /// Helper message shown when the vault is locked and no DataMap encryption key is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock your vault passphrase or recovery kit to activate Hybrid-PQ client-sealed DataMaps (s3dm1:).'**
+  String get datamapEncryptionUnkeyedSubtitle;
 }
 
 class _AppLocalizationsDelegate

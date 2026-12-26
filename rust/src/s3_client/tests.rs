@@ -7079,3 +7079,1749 @@ fn read_only_and_fixed_timestamp_sigv4_requests_omit_injected_invocation_id() {
         Some("custom-caller-id-123")
     );
 }
+
+#[test]
+fn bucket_datamap_policy_round_trips_detects_conflicts_and_respects_gateway_interop() {
+    use crate::crypto_v3::derive_tenant_datamap_keypair_v1;
+    use crate::errors::S3nomiErrorCode;
+    use crate::s3_client::BucketDataMapPolicyMode;
+    use crate::test_support::mock_s3::TestS3Server;
+
+    let srv = TestS3Server::start();
+    srv.create_bucket("sealed-vault");
+    srv.create_bucket("interop-vault");
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK_DM".into(), "SK_DM".into());
+    let kp_a = derive_tenant_datamap_keypair_v1(&[0x1Au8; 32]).unwrap();
+    let kp_b = derive_tenant_datamap_keypair_v1(&[0x2Bu8; 32]).unwrap();
+    let pk_a = kp_a.pubkey_b64().unwrap();
+    let fp_a = kp_a.fingerprint_hex();
+    let pk_b = kp_b.pubkey_b64().unwrap();
+    let fp_b = kp_b.fingerprint_hex();
+
+    // Initially unconfigured.
+    let initial = client.get_bucket_datamap_policy("sealed-vault").unwrap();
+    assert_eq!(initial.mode, BucketDataMapPolicyMode::Unconfigured);
+
+    // Register tenant-sealed public key and verify round-trip.
+    let registered = client
+        .put_bucket_datamap_pubkey("sealed-vault", &pk_a, Some(&fp_a))
+        .unwrap();
+    assert_eq!(registered.mode, BucketDataMapPolicyMode::TenantSealed);
+    assert_eq!(registered.fingerprint_hex.as_deref(), Some(fp_a.as_str()));
+
+    let fetched = client.get_bucket_datamap_policy("sealed-vault").unwrap();
+    assert_eq!(fetched.mode, BucketDataMapPolicyMode::TenantSealed);
+    assert_eq!(fetched.pubkey.as_deref(), Some(pk_a.as_str()));
+
+    // Registering a conflicting fingerprint on the same bucket must fail closed with 409.
+    let conflict = client
+        .put_bucket_datamap_pubkey("sealed-vault", &pk_b, Some(&fp_b))
+        .expect_err("conflicting fingerprint must fail closed");
+    assert_eq!(conflict.code, S3nomiErrorCode::AlreadyExists);
+    assert!(conflict.message.contains("409"));
+
+    // Explicit gateway_interop succeeds on an empty bucket and rejects inline pubkey header override.
+    let interop = client
+        .put_bucket_datamap_policy(
+            "interop-vault",
+            BucketDataMapPolicyMode::GatewayInterop,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(interop.mode, BucketDataMapPolicyMode::GatewayInterop);
+
+    let header_conflict = client
+        .clone()
+        .with_datamap_pubkey(Some(pk_a.clone()))
+        .put_object(
+            "interop-vault",
+            "test.bin",
+            bytes::Bytes::from_static(&[0x42; 64]),
+            true,
+        )
+        .expect_err("inline pubkey header must not override explicit gateway_interop");
+    assert_eq!(header_conflict.code, S3nomiErrorCode::AlreadyExists);
+
+    // Downgrading a bucket holding an s3dm1: object to gateway_interop fails closed with 409.
+    let sealed_dm =
+        crate::crypto_v3::seal_tenant_datamap_v1(kp_a.pubkey(), r#"{"chunk_identifiers":[]}"#)
+            .unwrap();
+    srv.put_object(
+        "sealed-vault",
+        "obj.bin",
+        vec![0xAA; 48],
+        sealed_dm.as_str(),
+    );
+    let downgrade_err = client
+        .put_bucket_datamap_policy(
+            "sealed-vault",
+            BucketDataMapPolicyMode::GatewayInterop,
+            None,
+            None,
+        )
+        .expect_err("downgrading bucket with s3dm1: objects must fail closed");
+    assert_eq!(downgrade_err.code, S3nomiErrorCode::AlreadyExists);
+}
+
+#[test]
+fn put_object_and_multipart_attach_datamap_pubkey_header_when_configured() {
+    use crate::crypto_v3::derive_tenant_datamap_keypair_v1;
+    use crate::test_support::mock_s3::TestS3Server;
+
+    let srv = TestS3Server::start();
+    srv.create_bucket("hdr-bucket");
+
+    let kp = derive_tenant_datamap_keypair_v1(&[0x3Cu8; 32]).unwrap();
+    let pk_b64 = kp.pubkey_b64().unwrap();
+    let client = S3HttpClient::new(srv.endpoint(), "AK_HDR".into(), "SK_HDR".into())
+        .with_datamap_pubkey(Some(pk_b64.clone()));
+
+    client
+        .put_object(
+            "hdr-bucket",
+            "single.bin",
+            bytes::Bytes::from_static(&[0x55; 64]),
+            true,
+        )
+        .expect("single put succeeds");
+    let _uid = client
+        .create_multipart_upload("hdr-bucket", "multi.bin")
+        .expect("multipart initiate succeeds");
+
+    let reqs = srv.recorded_requests();
+    let put_req = reqs
+        .iter()
+        .find(|r| r.method == "PUT" && r.path == "/hdr-bucket/single.bin")
+        .expect("single put recorded");
+    assert_eq!(
+        put_req.header("x-s3nomi-datamap-pubkey"),
+        Some(pk_b64.as_str())
+    );
+    let mpu_req = reqs
+        .iter()
+        .find(|r| r.method == "POST" && r.path == "/hdr-bucket/multi.bin")
+        .expect("multipart initiate recorded");
+    assert_eq!(
+        mpu_req.header("x-s3nomi-datamap-pubkey"),
+        Some(pk_b64.as_str())
+    );
+
+    // Without datamap_pubkey configured, header is omitted.
+    let plain_client = S3HttpClient::new(srv.endpoint(), "AK_HDR".into(), "SK_HDR".into());
+    plain_client
+        .put_object(
+            "hdr-bucket",
+            "plain.bin",
+            bytes::Bytes::from_static(&[0x55; 64]),
+            true,
+        )
+        .expect("plain put succeeds");
+    let plain_req = srv
+        .recorded_requests()
+        .into_iter()
+        .find(|r| r.method == "PUT" && r.path == "/hdr-bucket/plain.bin")
+        .expect("plain put recorded");
+    assert!(plain_req.header("x-s3nomi-datamap-pubkey").is_none());
+}
+
+#[test]
+fn fetch_encrypted_autonomi_chunk_verifies_content_hash_and_rejects_tampering() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::test_support::mock_s3::TestS3Server;
+
+    let srv = TestS3Server::start();
+    let payload = b"encrypted-autonomi-chunk-bytes-verified".to_vec();
+    let expected_addr = srv.with_store(|st| st.store_blind_chunk(payload.clone()));
+    let valid_hex = hex::encode(expected_addr);
+
+    let tampered_payload = b"TAMPERED-autonomi-chunk-bytes-corrupt!".to_vec();
+    let fake_addr = [0x9Eu8; 32];
+    let fake_hex = hex::encode(fake_addr);
+    srv.with_store(|st| {
+        st.blind_chunks.insert(fake_hex.clone(), tampered_payload);
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK_CHK".into(), "SK_CHK".into());
+
+    // Valid chunk passes content-hash verification (uppercase hex accepted and lowercased on wire).
+    let got = client
+        .fetch_encrypted_autonomi_chunk(&valid_hex.to_ascii_uppercase())
+        .expect("valid chunk fetch succeeds");
+    assert_eq!(got, payload);
+
+    // Tampered chunk fails closed with ServerFakeCommitDetected.
+    let tamper_err = client
+        .fetch_encrypted_autonomi_chunk(&fake_hex)
+        .expect_err("tampered chunk must fail content-hash verification");
+    assert_eq!(tamper_err.code, S3nomiErrorCode::ServerFakeCommitDetected);
+
+    // Missing chunk returns NotFound with ChunkNotFound.
+    let missing_hex = hex::encode([0x44u8; 32]);
+    let missing_err = client
+        .fetch_encrypted_autonomi_chunk(&missing_hex)
+        .expect_err("missing chunk must return NotFound");
+    assert_eq!(missing_err.code, S3nomiErrorCode::NotFound);
+    assert!(missing_err.message.contains("ChunkNotFound"));
+
+    // Malformed xornames fail closed before issuing any HTTP request.
+    let before = srv.recorded_requests().len();
+    for bad in ["", "abcd", "../secret", "zz".repeat(32).as_str()] {
+        let err = client
+            .fetch_encrypted_autonomi_chunk(bad)
+            .expect_err("malformed xorname must fail client-side");
+        assert_eq!(err.code, S3nomiErrorCode::OutOfBandCoordinateInvalid);
+    }
+    assert_eq!(srv.recorded_requests().len(), before);
+}
+
+#[test]
+fn put_bucket_datamap_policy_rejects_mismatched_response_pubkey_and_fingerprint_without_caching() {
+    use crate::crypto_v3::derive_tenant_datamap_keypair_v1;
+    use crate::errors::S3nomiErrorCode;
+    use crate::s3_client::{
+        cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+        BucketDataMapPolicyMode,
+    };
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    let srv = TestS3Server::start();
+    srv.create_bucket("verify-put-fp");
+    srv.create_bucket("verify-put-pk");
+    srv.create_bucket("verify-put-bad-pk");
+    srv.create_bucket("verify-put-no-fp");
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK_PUTV".into(), "SK_PUTV".into());
+    let kp_a = derive_tenant_datamap_keypair_v1(&[0x51u8; 32]).unwrap();
+    let kp_b = derive_tenant_datamap_keypair_v1(&[0x62u8; 32]).unwrap();
+    let pk_a = kp_a.pubkey_b64().unwrap();
+    let fp_a = kp_a.fingerprint_hex();
+    let pk_b = kp_b.pubkey_b64().unwrap();
+    let fp_b = kp_b.fingerprint_hex();
+
+    // Caller-supplied fingerprint mismatch fails closed before sending HTTP.
+    let before = srv.recorded_requests().len();
+    let caller_mismatch = client
+        .put_bucket_datamap_pubkey("verify-put-fp", &pk_a, Some(&fp_b))
+        .expect_err("caller fingerprint mismatch must fail closed");
+    assert_eq!(caller_mismatch.code, S3nomiErrorCode::AuthFailed);
+    assert_eq!(srv.recorded_requests().len(), before);
+
+    // Server returning mismatched fingerprint_hex fails closed without caching (even when caller omitted fingerprint_hex).
+    srv.enqueue_response(
+        MockHttpResponse::status(200).with_json(
+            serde_json::json!({
+                "bucket": "verify-put-no-fp",
+                "mode": "tenant_sealed",
+                "pubkey": pk_a,
+                "fingerprint_hex": fp_b,
+            })
+            .to_string(),
+        ),
+    );
+    let resp_fp_err = client
+        .put_bucket_datamap_pubkey("verify-put-no-fp", &pk_a, None)
+        .expect_err("server fingerprint mismatch must fail closed");
+    assert_eq!(resp_fp_err.code, S3nomiErrorCode::AuthFailed);
+    assert!(cached_bucket_datamap_policy(&srv.endpoint(), "AK_PUTV", "verify-put-no-fp").is_none());
+
+    // Server returning mismatched pubkey alongside matching fingerprint_hex fails closed without caching.
+    srv.enqueue_response(
+        MockHttpResponse::status(200).with_json(
+            serde_json::json!({
+                "bucket": "verify-put-pk",
+                "mode": "tenant_sealed",
+                "pubkey": pk_b,
+                "fingerprint_hex": fp_a,
+            })
+            .to_string(),
+        ),
+    );
+    let resp_pk_err = client
+        .put_bucket_datamap_pubkey("verify-put-pk", &pk_a, Some(&fp_a))
+        .expect_err("server pubkey mismatch must fail closed");
+    assert_eq!(resp_pk_err.code, S3nomiErrorCode::AuthFailed);
+    assert!(cached_bucket_datamap_policy(&srv.endpoint(), "AK_PUTV", "verify-put-pk").is_none());
+
+    // Server returning unparseable pubkey fails closed without caching.
+    srv.enqueue_response(
+        MockHttpResponse::status(200).with_json(
+            serde_json::json!({
+                "bucket": "verify-put-bad-pk",
+                "mode": "tenant_sealed",
+                "pubkey": "!!!not-base64!!!",
+                "fingerprint_hex": fp_a,
+            })
+            .to_string(),
+        ),
+    );
+    let resp_bad_pk_err = client
+        .put_bucket_datamap_pubkey("verify-put-bad-pk", &pk_a, Some(&fp_a))
+        .expect_err("malformed server pubkey must fail closed");
+    assert_eq!(resp_bad_pk_err.code, S3nomiErrorCode::AuthFailed);
+    assert!(
+        cached_bucket_datamap_policy(&srv.endpoint(), "AK_PUTV", "verify-put-bad-pk").is_none()
+    );
+
+    // Valid round-trip caches TenantSealed.
+    let ok = client
+        .put_bucket_datamap_pubkey("verify-put-fp", &pk_a, None)
+        .expect("matching server response succeeds");
+    assert_eq!(ok.mode, BucketDataMapPolicyMode::TenantSealed);
+    assert_eq!(
+        cached_bucket_datamap_policy(&srv.endpoint(), "AK_PUTV", "verify-put-fp"),
+        Some(BucketDataMapPolicyMode::TenantSealed)
+    );
+
+    clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_PUTV");
+}
+
+#[test]
+fn get_bucket_datamap_policy_does_not_populate_unverified_global_cache() {
+    use crate::crypto_v3::derive_tenant_datamap_keypair_v1;
+    use crate::s3_client::{
+        cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+        BucketDataMapPolicyMode,
+    };
+    use crate::test_support::mock_s3::TestS3Server;
+
+    let srv = TestS3Server::start();
+    srv.create_bucket("unverified-get-sealed");
+    srv.create_bucket("unverified-get-interop");
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK_GETC".into(), "SK_GETC".into());
+    let kp = derive_tenant_datamap_keypair_v1(&[0x73u8; 32]).unwrap();
+    let pk = kp.pubkey_b64().unwrap();
+    let fp = kp.fingerprint_hex();
+
+    // Seed bucket policies directly on the mock server without calling PUT via this client.
+    let seeder = S3HttpClient::new(srv.endpoint(), "AK_SEED".into(), "SK_SEED".into());
+    seeder
+        .put_bucket_datamap_pubkey("unverified-get-sealed", &pk, Some(&fp))
+        .unwrap();
+    seeder
+        .put_bucket_datamap_policy(
+            "unverified-get-interop",
+            BucketDataMapPolicyMode::GatewayInterop,
+            None,
+            None,
+        )
+        .unwrap();
+
+    // Raw GET must return the server response without polluting the client's global cache.
+    assert_eq!(
+        client
+            .get_bucket_datamap_policy("unverified-get-sealed")
+            .unwrap()
+            .mode,
+        BucketDataMapPolicyMode::TenantSealed
+    );
+    assert_eq!(
+        client
+            .get_bucket_datamap_policy("unverified-get-interop")
+            .unwrap()
+            .mode,
+        BucketDataMapPolicyMode::GatewayInterop
+    );
+    assert!(
+        cached_bucket_datamap_policy(&srv.endpoint(), "AK_GETC", "unverified-get-sealed").is_none()
+    );
+    assert!(
+        cached_bucket_datamap_policy(&srv.endpoint(), "AK_GETC", "unverified-get-interop")
+            .is_none()
+    );
+
+    clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_SEED");
+    clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_GETC");
+}
+
+fn datamap_cache_saturation_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[test]
+fn record_bucket_datamap_policy_evicts_gateway_interop_before_tenant_sealed_at_capacity() {
+    let _guard = datamap_cache_saturation_test_lock();
+    use crate::s3_client::{
+        cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+        record_bucket_datamap_policy, BucketDataMapPolicyMode,
+    };
+
+    let ep = "https://evict-policy.test";
+    let ak = "AK_EVICT_UNIQUE";
+    clear_bucket_datamap_policies_for_client(ep, ak);
+
+    record_bucket_datamap_policy(
+        ep,
+        ak,
+        "sealed-anchor",
+        BucketDataMapPolicyMode::TenantSealed,
+    );
+    record_bucket_datamap_policy(
+        ep,
+        ak,
+        "interop-victim",
+        BucketDataMapPolicyMode::GatewayInterop,
+    );
+    for i in 0..4_100usize {
+        let name = format!("sealed-fill-{i}");
+        record_bucket_datamap_policy(ep, ak, &name, BucketDataMapPolicyMode::TenantSealed);
+    }
+
+    assert_eq!(
+        cached_bucket_datamap_policy(ep, ak, "interop-victim"),
+        None,
+        "gateway_interop entry must be evicted before tenant_sealed entries at capacity"
+    );
+    assert_eq!(
+        cached_bucket_datamap_policy(ep, ak, "sealed-anchor"),
+        Some(BucketDataMapPolicyMode::TenantSealed),
+        "tenant_sealed anchor must survive bounded eviction without clearing the entire cache"
+    );
+
+    clear_bucket_datamap_policies_for_client(ep, ak);
+}
+
+#[test]
+fn record_bucket_datamap_policy_retains_all_tenant_sealed_anchors_and_refuses_overwrite() {
+    let _guard = datamap_cache_saturation_test_lock();
+    use crate::s3_client::{
+        cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+        record_bucket_datamap_policy, BucketDataMapPolicyMode,
+    };
+
+    let ep = "https://sealed-retain.test";
+    let ak = "AK_SEALED_RETAIN";
+    clear_bucket_datamap_policies_for_client(ep, ak);
+
+    assert!(record_bucket_datamap_policy(
+        ep,
+        ak,
+        "anchor-0",
+        BucketDataMapPolicyMode::TenantSealed,
+    ));
+    assert!(record_bucket_datamap_policy(
+        ep,
+        ak,
+        "non-sealed-drop",
+        BucketDataMapPolicyMode::Unconfigured,
+    ));
+    for i in 1..4_101usize {
+        let name = format!("anchor-{i}");
+        assert!(record_bucket_datamap_policy(
+            ep,
+            ak,
+            &name,
+            BucketDataMapPolicyMode::TenantSealed,
+        ));
+    }
+    assert_eq!(
+        cached_bucket_datamap_policy(ep, ak, "non-sealed-drop"),
+        None
+    );
+    for i in 0..4_101usize {
+        let name = format!("anchor-{i}");
+        assert_eq!(
+            cached_bucket_datamap_policy(ep, ak, &name),
+            Some(BucketDataMapPolicyMode::TenantSealed),
+            "anchor-{i} must never be evicted under cache pressure"
+        );
+    }
+    // Attempting to overwrite a pinned TenantSealed anchor or insert non-sealed when saturated fails.
+    assert!(!record_bucket_datamap_policy(
+        ep,
+        ak,
+        "anchor-0",
+        BucketDataMapPolicyMode::GatewayInterop,
+    ));
+    assert!(!record_bucket_datamap_policy(
+        ep,
+        ak,
+        "anchor-0",
+        BucketDataMapPolicyMode::Unconfigured,
+    ));
+    assert_eq!(
+        cached_bucket_datamap_policy(ep, ak, "anchor-0"),
+        Some(BucketDataMapPolicyMode::TenantSealed)
+    );
+    assert!(!record_bucket_datamap_policy(
+        ep,
+        ak,
+        "overflow-unconfigured",
+        BucketDataMapPolicyMode::Unconfigured,
+    ));
+    assert_eq!(
+        cached_bucket_datamap_policy(ep, ak, "overflow-unconfigured"),
+        None
+    );
+
+    clear_bucket_datamap_policies_for_client(ep, ak);
+}
+
+#[test]
+fn record_and_clear_unconfigured_keeps_non_sealed_order_in_sync() {
+    let _guard = datamap_cache_saturation_test_lock();
+    use crate::s3_client::control_plane::datamap_policy_non_sealed_counts_for_test;
+    use crate::s3_client::{
+        cached_bucket_datamap_policy, clear_bucket_datamap_policies_for_client,
+        clear_bucket_datamap_policy, record_bucket_datamap_policy, BucketDataMapPolicyMode,
+    };
+
+    let ep = "https://non-sealed-order.test";
+    let ak = "AK_ORDER_SYNC";
+    clear_bucket_datamap_policies_for_client(ep, ak);
+
+    // Churn one bucket key repeatedly with record -> clear; stale queue entries must not pile up.
+    for _ in 0..500usize {
+        assert!(record_bucket_datamap_policy(
+            ep,
+            ak,
+            "churn-bucket",
+            BucketDataMapPolicyMode::Unconfigured,
+        ));
+        clear_bucket_datamap_policy(ep, ak, "churn-bucket");
+    }
+    assert_eq!(datamap_policy_non_sealed_counts_for_test(ep, ak), (0, 0));
+
+    // Promote Unconfigured -> TenantSealed and confirm non_sealed_order is pruned atomically.
+    assert!(record_bucket_datamap_policy(
+        ep,
+        ak,
+        "promote-bucket",
+        BucketDataMapPolicyMode::Unconfigured,
+    ));
+    assert_eq!(datamap_policy_non_sealed_counts_for_test(ep, ak), (1, 1));
+    assert!(record_bucket_datamap_policy(
+        ep,
+        ak,
+        "promote-bucket",
+        BucketDataMapPolicyMode::TenantSealed,
+    ));
+    assert_eq!(datamap_policy_non_sealed_counts_for_test(ep, ak), (0, 0));
+
+    // Confirm clear_bucket_datamap_policy never removes a TenantSealed anchor.
+    clear_bucket_datamap_policy(ep, ak, "promote-bucket");
+    assert_eq!(
+        cached_bucket_datamap_policy(ep, ak, "promote-bucket"),
+        Some(BucketDataMapPolicyMode::TenantSealed)
+    );
+
+    clear_bucket_datamap_policies_for_client(ep, ak);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn policy_aware_client_omits_datamap_pubkey_after_gateway_interop_is_cached() {
+    use crate::s3_client::{
+        clear_bucket_datamap_policies_for_client, record_bucket_datamap_policy,
+        BucketDataMapPolicyMode,
+    };
+    use crate::test_support::mock_s3::{MockBucketDataMapPolicy, TestS3Server};
+
+    let srv = TestS3Server::start();
+    srv.create_bucket("interop-late");
+    srv.with_store(|st| {
+        st.bucket_datamap_policies.insert(
+            "interop-late".to_string(),
+            MockBucketDataMapPolicy::GatewayInterop,
+        );
+    });
+    let master_key = [0x86u8; 32];
+    // Construct policy-aware client BEFORE GatewayInterop is recorded in the local cache.
+    let client = S3HttpClient::new(srv.endpoint(), "AK_LATE_INT".into(), "SK_LATE_INT".into())
+        .with_cached_datamap_pubkey_for_bucket("interop-late", &master_key)
+        .expect("policy-aware client construction");
+    assert!(client.datamap_pubkey().is_some());
+
+    // Now record GatewayInterop into the cache after cloning/constructing the client.
+    assert!(record_bucket_datamap_policy(
+        &srv.endpoint(),
+        "AK_LATE_INT",
+        "interop-late",
+        BucketDataMapPolicyMode::GatewayInterop,
+    ));
+
+    client
+        .put_object(
+            "interop-late",
+            "obj.bin",
+            b"unsealed-body".as_slice(),
+            false,
+        )
+        .expect("put_object must omit pubkey once GatewayInterop is cached");
+    let upload_id = client
+        .create_multipart_upload("interop-late", "mp.bin")
+        .expect("create_multipart_upload must omit pubkey once GatewayInterop is cached");
+    assert!(!upload_id.is_empty());
+    client
+        .copy_object(
+            "interop-late",
+            "obj.bin",
+            "interop-late",
+            "obj-copy.bin",
+            master_key,
+        )
+        .expect("unsealed copy_object must omit pubkey once GatewayInterop is cached");
+
+    let reqs = srv.recorded_requests();
+    let put_req = reqs
+        .iter()
+        .find(|r| r.method == "PUT" && r.path == "/interop-late/obj.bin")
+        .expect("PUT recorded");
+    let mp_req = reqs
+        .iter()
+        .find(|r| r.method == "POST" && r.path == "/interop-late/mp.bin")
+        .expect("CreateMultipartUpload recorded");
+    let cp_req = reqs
+        .iter()
+        .find(|r| r.method == "PUT" && r.path == "/interop-late/obj-copy.bin")
+        .expect("CopyObject recorded");
+    assert!(put_req.header(DATAMAP_PUBKEY_HEADER).is_none());
+    assert!(mp_req.header(DATAMAP_PUBKEY_HEADER).is_none());
+    assert!(cp_req.header(DATAMAP_PUBKEY_HEADER).is_none());
+
+    clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_LATE_INT");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn copy_object_on_tenant_sealed_source_fails_closed_on_409_without_stripping_pubkey() {
+    use crate::crypto_v3::{
+        derive_object_path_bind_tag_hex, derive_tenant_datamap_keypair_v1,
+        seal_single_chunk_v3_in_place, seal_tenant_datamap_v1, ENVELOPE_HEADER_LEN,
+    };
+    use crate::test_support::mock_s3::{MockBucketDataMapPolicy, TestS3Server};
+
+    let srv = TestS3Server::start();
+    srv.create_bucket("sealed-cp409-src");
+    srv.create_bucket("sealed-cp409-dst");
+
+    let master_key = [0x85u8; 32];
+    let kp = derive_tenant_datamap_keypair_v1(&master_key).unwrap();
+    let pk_b64 = kp.pubkey_b64().unwrap();
+
+    let mut wire_bytes = b"tenant-sealed copy_object 409 regression payload".to_vec();
+    seal_single_chunk_v3_in_place(&mut wire_bytes, master_key).unwrap();
+    let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+    hdr32.copy_from_slice(&wire_bytes[..ENVELOPE_HEADER_LEN]);
+    let src_bind =
+        derive_object_path_bind_tag_hex(&master_key, "sealed-cp409-src", "src.bin", &hdr32);
+    let (dm, chunks) =
+        self_encryption::encrypt(bytes::Bytes::from(wire_bytes.clone())).expect("self_encrypt");
+    let dm_json = serde_json::to_string(&dm).unwrap();
+    let sealed_dm = seal_tenant_datamap_v1(kp.pubkey(), &dm_json).unwrap();
+    let sealed_uri = format!("autonomi-sealed://{}", sealed_dm.as_str());
+
+    srv.with_store(|st| {
+        for chunk in chunks {
+            let addr = self_encryption::hash::content_hash(&chunk.content).0;
+            st.blind_chunks
+                .insert(hex::encode(addr), chunk.content.to_vec());
+        }
+        let mut obj = crate::test_support::mock_s3::StoredMockObject::new(
+            "src.bin",
+            wire_bytes.clone(),
+            sealed_uri,
+        );
+        obj.standalone = true;
+        obj.s3n_bind = Some(src_bind);
+        st.objects
+            .insert(("sealed-cp409-src".to_string(), "src.bin".to_string()), obj);
+        // Existing destination bucket has an incompatible policy / triggers 409 conflict on COPY.
+        st.bucket_datamap_policies.insert(
+            "sealed-cp409-dst".to_string(),
+            MockBucketDataMapPolicy::GatewayInterop,
+        );
+    });
+    let client = S3HttpClient::new(srv.endpoint(), "AK_CP409".into(), "SK_CP409".into())
+        .with_datamap_pubkey(Some(pk_b64));
+
+    let err = client
+        .copy_object(
+            "sealed-cp409-src",
+            "src.bin",
+            "sealed-cp409-dst",
+            "dst.bin",
+            master_key,
+        )
+        .expect_err("copy_object from sealed source into incompatible dst must fail closed");
+    assert_eq!(err.code, crate::errors::S3nomiErrorCode::AlreadyExists);
+
+    let puts: Vec<_> = srv
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.method == "PUT" && r.path == "/sealed-cp409-dst/dst.bin")
+        .collect();
+    assert_eq!(
+        puts.len(),
+        1,
+        "sealed copy_object must NOT retry without x-s3nomi-datamap-pubkey"
+    );
+    assert!(puts[0].header(DATAMAP_PUBKEY_HEADER).is_some());
+    assert_eq!(
+        cached_bucket_datamap_policy(&srv.endpoint(), "AK_CP409", "sealed-cp409-dst"),
+        None
+    );
+
+    clear_bucket_datamap_policies_for_client(&srv.endpoint(), "AK_CP409");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn copy_object_on_tenant_sealed_source_unseals_via_blind_chunks_and_attaches_destination_pubkey() {
+    use crate::crypto_v3::{
+        derive_object_path_bind_tag_hex, derive_tenant_datamap_keypair_v1,
+        seal_single_chunk_v3_in_place, seal_tenant_datamap_v1, ENVELOPE_HEADER_LEN,
+    };
+    use crate::test_support::mock_s3::TestS3Server;
+
+    let srv = TestS3Server::start();
+    srv.create_bucket("sealed-copy-src");
+    srv.create_bucket("sealed-copy-dst");
+
+    let master_key = [0x84u8; 32];
+    let kp = derive_tenant_datamap_keypair_v1(&master_key).unwrap();
+    let pk_b64 = kp.pubkey_b64().unwrap();
+
+    // Build a valid S3N\x03 ciphertext object and self-encrypt it into blind chunks.
+    let mut wire_bytes = b"tenant-sealed copy_object payload".to_vec();
+    seal_single_chunk_v3_in_place(&mut wire_bytes, master_key).unwrap();
+    let mut hdr32 = [0u8; ENVELOPE_HEADER_LEN];
+    hdr32.copy_from_slice(&wire_bytes[..ENVELOPE_HEADER_LEN]);
+    let src_bind =
+        derive_object_path_bind_tag_hex(&master_key, "sealed-copy-src", "src.bin", &hdr32);
+    let expected_dst_bind =
+        derive_object_path_bind_tag_hex(&master_key, "sealed-copy-dst", "dst.bin", &hdr32);
+
+    let (dm, chunks) =
+        self_encryption::encrypt(bytes::Bytes::from(wire_bytes.clone())).expect("self_encrypt");
+    let dm_json = serde_json::to_string(&dm).unwrap();
+    let sealed_dm = seal_tenant_datamap_v1(kp.pubkey(), &dm_json).unwrap();
+    let sealed_uri = format!("autonomi-sealed://{}", sealed_dm.as_str());
+
+    srv.with_store(|st| {
+        for chunk in chunks {
+            let addr = self_encryption::hash::content_hash(&chunk.content).0;
+            st.blind_chunks
+                .insert(hex::encode(addr), chunk.content.to_vec());
+        }
+        let mut obj = crate::test_support::mock_s3::StoredMockObject::new(
+            "src.bin",
+            wire_bytes.clone(),
+            sealed_uri,
+        );
+        obj.standalone = true;
+        obj.s3n_bind = Some(src_bind.clone());
+        obj.user_metadata
+            .insert("x-amz-meta-custom".to_string(), "keep-me".to_string());
+        st.objects
+            .insert(("sealed-copy-src".to_string(), "src.bin".to_string()), obj);
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK_CP".into(), "SK_CP".into())
+        .with_datamap_pubkey(Some(pk_b64.clone()));
+    let copied = client
+        .copy_object(
+            "sealed-copy-src",
+            "src.bin",
+            "sealed-copy-dst",
+            "dst.bin",
+            master_key,
+        )
+        .expect("copy_object on tenant_sealed source succeeds via blind chunks");
+    assert_eq!(copied.s3n_bind.as_deref(), Some(expected_dst_bind.as_str()));
+
+    let reqs = srv.recorded_requests();
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| r.method == "GET" && r.path == "/sealed-copy-src/src.bin"),
+        "copy_object must NOT call GetObject on a tenant_sealed source"
+    );
+    assert!(
+        reqs.iter()
+            .any(|r| r.method == "GET" && r.path.starts_with("/_s3nomi/chunks/")),
+        "copy_object must read the S3N\\x03 header via blind /_s3nomi/chunks"
+    );
+    let put_req = reqs
+        .iter()
+        .find(|r| r.method == "PUT" && r.path == "/sealed-copy-dst/dst.bin")
+        .expect("PUT CopyObject request recorded");
+    assert_eq!(
+        put_req.header(DATAMAP_PUBKEY_HEADER),
+        Some(pk_b64.as_str()),
+        "CopyObject PUT must carry x-s3nomi-datamap-pubkey"
+    );
+    assert_eq!(
+        put_req.header("x-amz-meta-s3n-bind"),
+        Some(expected_dst_bind.as_str())
+    );
+}
+
+#[test]
+fn codeless_json_not_found_error_omits_empty_code_parens_and_parses_none() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::oob_read::is_blind_chunks_endpoint_unsupported;
+    use crate::s3_client::parse_structured_http_error_prefix;
+    use crate::session_core::vault_auth::is_datamap_policy_bucket_not_found_404;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
+    let srv = TestS3Server::start();
+    let client = S3HttpClient::new(srv.endpoint(), "AK_CODELESS".into(), "SK_CODELESS".into());
+    let xorname_hex = hex::encode([0x55u8; 32]);
+
+    // 1. Codeless JSON 404 (e.g. reverse proxy or gateway returning {"error":"not found"})
+    //    must omit empty "()" so the prefix parses as Some((404, None)).
+    srv.enqueue_response(MockHttpResponse::status(404).with_json(r#"{"error":"not found"}"#));
+    let codeless_err = client
+        .fetch_encrypted_autonomi_chunk(&xorname_hex)
+        .expect_err("codeless JSON 404 must fail with NotFound");
+    assert_eq!(codeless_err.code, S3nomiErrorCode::NotFound);
+    assert!(
+        !codeless_err.message.contains("()"),
+        "codeless JSON error must not emit empty parens: {}",
+        codeless_err.message
+    );
+    assert_eq!(
+        parse_structured_http_error_prefix(&codeless_err.message),
+        Some((404, None))
+    );
+    assert!(is_blind_chunks_endpoint_unsupported(&codeless_err));
+    assert!(is_datamap_policy_bucket_not_found_404(&codeless_err));
+
+    // 2. Structured JSON 404 with {"code":"ChunkNotFound",...} must preserve the code and be
+    //    rejected by both endpoint-unsupported and bucket-not-found helpers.
+    srv.enqueue_response(
+        MockHttpResponse::status(404)
+            .with_json(r#"{"code":"ChunkNotFound","error":"chunk absent"}"#),
+    );
+    let coded_err = client
+        .fetch_encrypted_autonomi_chunk(&xorname_hex)
+        .expect_err("ChunkNotFound JSON 404 must fail with NotFound");
+    assert_eq!(coded_err.code, S3nomiErrorCode::NotFound);
+    assert_eq!(
+        parse_structured_http_error_prefix(&coded_err.message),
+        Some((404, Some("ChunkNotFound")))
+    );
+    assert!(!is_blind_chunks_endpoint_unsupported(&coded_err));
+    assert!(!is_datamap_policy_bucket_not_found_404(&coded_err));
+}
+
+#[test]
+fn parses_valid_active_and_all_clear_maintenance_headers() {
+    use crate::api::client::config::MaintenanceWindowState;
+
+    let active = parse_maintenance_header_value(
+        "active;id=maint-2026-01;rev=3;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z;backup_manifests=true",
+    )
+    .expect("valid active maintenance header must parse");
+    assert_eq!(active.state, MaintenanceWindowState::Active);
+    assert_eq!(active.notice_id, "maint-2026-01");
+    assert_eq!(active.revision, 3);
+    assert_eq!(active.starts_at_zulu, "2026-05-01T02:00:00Z");
+    assert_eq!(active.ends_at_zulu, "2026-05-01T04:00:00Z");
+    assert!(active.backup_manifests_reminder);
+    assert!(active.summary.contains("2026-05-01T02:00:00Z"));
+    assert!(active.summary.contains("2026-05-01T04:00:00Z"));
+    assert!(active
+        .manifest_backup_guidance
+        .contains(".s3nomi-manifest.v3"));
+
+    let cleared = parse_maintenance_header_value(
+        "all_clear;id=maint-2026-01;rev=4;cleared=2026-05-01T04:12:30Z",
+    )
+    .expect("valid all_clear maintenance header must parse");
+    assert_eq!(cleared.state, MaintenanceWindowState::AllClear);
+    assert_eq!(cleared.notice_id, "maint-2026-01");
+    assert_eq!(cleared.revision, 4);
+    assert_eq!(
+        cleared.cleared_at_zulu.as_deref(),
+        Some("2026-05-01T04:12:30Z")
+    );
+    assert!(!cleared.backup_manifests_reminder);
+}
+
+#[test]
+fn rejects_malformed_non_zulu_and_control_char_maintenance_headers() {
+    let invalid_headers = [
+        "",
+        "pending;id=m1;rev=1;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z",
+        "active;id=m1;rev=0;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z",
+        "active;id=m1;rev=1;start=2026-05-01T02:00:00+00:00;end=2026-05-01T04:00:00Z",
+        "active;id=m1;rev=1;start=2026-05-01T02:00:00.000Z;end=2026-05-01T04:00:00Z",
+        "active;id=m1;rev=1;start=2026-02-30T02:00:00Z;end=2026-03-01T04:00:00Z",
+        "active;id=m1;rev=1;start=2026-05-01T04:00:00Z;end=2026-05-01T04:00:00Z",
+        "active;id=m1;rev=1;start=2026-05-01T05:00:00Z;end=2026-05-01T04:00:00Z",
+        "active;id=bad/id;rev=1;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z",
+        "active;id=m1;rev=1;rev=2;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z",
+        "active;id=m1;rev=1;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z;backup_manifests=maybe",
+        "active;id=m1\x1b[31m;rev=1;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z",
+        "all_clear;id=m1;rev=2;cleared=2026-05-01T04:00:00+02:00",
+        "all_clear;id=m1;rev=2;cleared=not-a-timestamp",
+        "active;id=m1;rev=1;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z;\u{202e}",
+    ];
+    for raw in invalid_headers {
+        assert!(
+            parse_maintenance_header_value(raw).is_none(),
+            "expected header to be rejected: {raw:?}"
+        );
+    }
+    let oversized = format!(
+        "active;id={};rev=1;start=2026-05-01T02:00:00Z;end=2026-05-01T04:00:00Z",
+        "a".repeat(600)
+    );
+    assert!(parse_maintenance_header_value(&oversized).is_none());
+}
+
+#[test]
+fn sanitizes_control_and_bidi_characters_in_maintenance_json_payload() {
+    use crate::api::client::config::{MaintenanceWindowState, MaintenanceWindowStatus};
+
+    let dirty = MaintenanceWindowStatus {
+        state: MaintenanceWindowState::Active,
+        notice_id: "maint_clean_1".to_string(),
+        revision: 2,
+        starts_at_zulu: "2026-06-01T00:00:00Z".to_string(),
+        ends_at_zulu: "2026-06-01T02:00:00Z".to_string(),
+        announced_at_zulu: "2026-05-31T12:00:00Z".to_string(),
+        cleared_at_zulu: Some("2026-06-01T02:30:00Z".to_string()),
+        reason_code: "os_kernel_upgrade\x1b[31m\n".to_string(),
+        operator_note: Some("Kernel\u{202e}reboot\r\nnow".to_string()),
+        summary: "Window\x1b]0;evil\x07 summary".to_string(),
+        backup_manifests_reminder: false,
+        manifest_backup_guidance: String::new(),
+    };
+
+    let clean = sanitize_maintenance_status(dirty).expect("valid sanitized status");
+    assert_eq!(clean.state, MaintenanceWindowState::Active);
+    assert_eq!(clean.cleared_at_zulu, None);
+    assert!(clean.backup_manifests_reminder);
+    assert!(!clean.reason_code.contains('\x1b'));
+    assert!(!clean.reason_code.contains('\n'));
+    assert!(clean
+        .operator_note
+        .as_deref()
+        .is_some_and(|n| !n.contains('\u{202e}') && !n.contains('\r') && !n.contains('\n')));
+    assert!(!clean.summary.contains('\x1b'));
+    assert!(!clean.summary.contains('\x07'));
+    assert!(clean
+        .manifest_backup_guidance
+        .contains(".s3nomi-manifest.v3"));
+}
+
+#[test]
+fn endpoint_origin_normalization_shares_maintenance_state_across_paths_and_default_ports() {
+    let ep_a = "https://maint-origin-a.example.test:443/bucket/path?query=1";
+    let ep_b = "HTTPS://MAINT-ORIGIN-A.EXAMPLE.TEST/";
+    let ep_c = "https://maint-origin-a.example.test";
+    clear_maintenance_status_for_endpoint(ep_c);
+
+    assert_eq!(
+        normalize_maintenance_endpoint_origin(ep_a).as_deref(),
+        Some("https://maint-origin-a.example.test")
+    );
+    assert_eq!(
+        normalize_maintenance_endpoint_origin(ep_b).as_deref(),
+        Some("https://maint-origin-a.example.test")
+    );
+
+    let mut hdrs = http::HeaderMap::new();
+    hdrs.insert(
+        MAINTENANCE_HEADER,
+        http::HeaderValue::from_static(
+            "active;id=norm-1;rev=1;start=2026-06-01T00:00:00Z;end=2026-06-01T02:00:00Z;backup_manifests=true",
+        ),
+    );
+    assert!(record_maintenance_header_for_endpoint(ep_a, &hdrs));
+    let observed = get_maintenance_status_for_endpoint(ep_b)
+        .expect("normalized origin must share maintenance state");
+    assert_eq!(observed.notice_id, "norm-1");
+    clear_maintenance_status_for_endpoint(ep_c);
+}
+
+#[test]
+fn passive_maintenance_header_updates_cache_and_preserves_rich_json_fields() {
+    use crate::api::client::config::MaintenanceWindowState;
+
+    let endpoint = "https://maint-merge.example.test";
+    clear_maintenance_status_for_endpoint(endpoint);
+
+    // 1. Passive header arrives first and populates synthesized summary immediately.
+    let mut hdrs = http::HeaderMap::new();
+    hdrs.insert(
+        MAINTENANCE_HEADER,
+        http::HeaderValue::from_static(
+            "active;id=merge-1;rev=1;start=2026-06-01T01:00:00Z;end=2026-06-01T03:00:00Z;backup_manifests=true",
+        ),
+    );
+    assert!(record_maintenance_header_for_endpoint(endpoint, &hdrs));
+    let from_hdr = get_maintenance_status_for_endpoint(endpoint).expect("cached from header");
+    assert_eq!(from_hdr.state, MaintenanceWindowState::Active);
+    assert_eq!(from_hdr.operator_note, None);
+
+    // 2. Full JSON at the same (notice_id, revision) enriches the cached entry.
+    let json_bytes = serde_json::json!({
+        "maintenance": {
+            "state": "active",
+            "notice_id": "merge-1",
+            "revision": 1,
+            "starts_at_zulu": "2026-06-01T01:00:00Z",
+            "ends_at_zulu": "2026-06-01T03:00:00Z",
+            "announced_at_zulu": "2026-05-31T20:00:00Z",
+            "cleared_at_zulu": null,
+            "reason_code": "os_kernel_upgrade",
+            "operator_note": "Scheduled kernel security reboot",
+            "backup_manifests_reminder": true,
+            "summary": "Scheduled OS kernel upgrade window",
+            "manifest_backup_guidance": "Export .s3nomi-manifest.v3 offline before reboot."
+        }
+    })
+    .to_string()
+    .into_bytes();
+    let parsed = parse_maintenance_json_response(&json_bytes)
+        .expect("parse json")
+        .expect("active json");
+    assert!(record_maintenance_status_for_endpoint(endpoint, parsed));
+
+    // 3. Subsequent terse passive header at the same revision preserves rich JSON metadata.
+    assert!(record_maintenance_header_for_endpoint(endpoint, &hdrs));
+    let preserved = get_maintenance_status_for_endpoint(endpoint).expect("cached rich json");
+    assert_eq!(preserved.reason_code, "os_kernel_upgrade");
+    assert_eq!(
+        preserved.operator_note.as_deref(),
+        Some("Scheduled kernel security reboot")
+    );
+    assert_eq!(preserved.summary, "Scheduled OS kernel upgrade window");
+    assert_eq!(preserved.announced_at_zulu, "2026-05-31T20:00:00Z");
+
+    clear_maintenance_status_for_endpoint(endpoint);
+}
+
+#[test]
+fn active_maintenance_survives_clock_overrun_proxy_outages_null_json_and_ack_until_all_clear() {
+    use crate::api::client::config::MaintenanceWindowState;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    let mode = std::sync::Arc::new(std::sync::Mutex::new("active_header"));
+    let mode_h = mode.clone();
+    let srv = TestS3Server::with_hook(move |req, _| {
+        let cur = *mode_h.lock().expect("mode lock");
+        if req.method == "GET" && req.path == "/_s3nomi/maintenance" {
+            return match cur {
+                "null_json" => HookAction::Respond(
+                    MockHttpResponse::status(200).with_json(r#"{"maintenance": null}"#),
+                ),
+                "outage_502" => HookAction::Respond(
+                    MockHttpResponse::status(502)
+                        .with_header("Content-Type", "text/html")
+                        .with_body(b"<html>502 Bad Gateway</html>".to_vec()),
+                ),
+                "all_clear_json" => HookAction::Respond(
+                    MockHttpResponse::status(200).with_json(
+                        serde_json::json!({
+                            "maintenance": {
+                                "state": "all_clear",
+                                "notice_id": "sticky-1",
+                                "revision": 3,
+                                "starts_at_zulu": "2020-01-01T00:00:00Z",
+                                "ends_at_zulu": "2020-01-01T02:00:00Z",
+                                "announced_at_zulu": "2019-12-31T12:00:00Z",
+                                "cleared_at_zulu": "2020-01-01T02:15:00Z",
+                                "reason_code": "scheduled_maintenance",
+                                "backup_manifests_reminder": false,
+                                "summary": "Maintenance complete",
+                                "manifest_backup_guidance": ""
+                            }
+                        })
+                        .to_string(),
+                    ),
+                ),
+                _ => HookAction::Respond(MockHttpResponse::status(404).with_text("not found")),
+            };
+        }
+        if req.method == "POST" && req.path == "/_s3nomi/notices/sticky-1/ack" {
+            return HookAction::Respond(
+                MockHttpResponse::status(200).with_json(r#"{"status":"ok"}"#),
+            );
+        }
+        if req.method == "GET" && req.path == "/" {
+            return match cur {
+                "active_header" => HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_body(
+                            b"<ListAllMyBucketsResult><Owner><ID>t1</ID></Owner><Buckets/></ListAllMyBucketsResult>"
+                                .to_vec(),
+                        )
+                        .with_header(
+                            MAINTENANCE_HEADER,
+                            "active;id=sticky-1;rev=2;start=2020-01-01T00:00:00Z;end=2020-01-01T02:00:00Z;backup_manifests=true",
+                        ),
+                ),
+                "outage_502" => HookAction::Respond(
+                    MockHttpResponse::status(502)
+                        .with_header("Content-Type", "text/html")
+                        .with_body(b"<html>Bad Gateway</html>".to_vec()),
+                ),
+                "stale_all_clear_lower_rev" => HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_body(
+                            b"<ListAllMyBucketsResult><Owner><ID>t1</ID></Owner><Buckets/></ListAllMyBucketsResult>"
+                                .to_vec(),
+                        )
+                        .with_header(
+                            MAINTENANCE_HEADER,
+                            "all_clear;id=sticky-1;rev=1;cleared=2020-01-01T01:00:00Z",
+                        ),
+                ),
+                "mismatched_all_clear_same_rev" => HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_body(
+                            b"<ListAllMyBucketsResult><Owner><ID>t1</ID></Owner><Buckets/></ListAllMyBucketsResult>"
+                                .to_vec(),
+                        )
+                        .with_header(
+                            MAINTENANCE_HEADER,
+                            "all_clear;id=other-notice;rev=2;cleared=2020-01-01T02:10:00Z",
+                        ),
+                ),
+                "stale_active_after_clear" => HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_body(
+                            b"<ListAllMyBucketsResult><Owner><ID>t1</ID></Owner><Buckets/></ListAllMyBucketsResult>"
+                                .to_vec(),
+                        )
+                        .with_header(
+                            MAINTENANCE_HEADER,
+                            "active;id=sticky-1;rev=2;start=2020-01-01T00:00:00Z;end=2020-01-01T02:00:00Z;backup_manifests=true",
+                        ),
+                ),
+                "reannounced_active" => HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_body(
+                            b"<ListAllMyBucketsResult><Owner><ID>t1</ID></Owner><Buckets/></ListAllMyBucketsResult>"
+                                .to_vec(),
+                        )
+                        .with_header(
+                            MAINTENANCE_HEADER,
+                            "active;id=sticky-2;rev=4;start=2026-07-01T00:00:00Z;end=2026-07-01T01:00:00Z;backup_manifests=true",
+                        ),
+                ),
+                _ => HookAction::Delegate,
+            };
+        }
+        HookAction::Delegate
+    });
+
+    let client = S3HttpClient::new(srv.endpoint(), "AK_ST".into(), "SK_ST".into());
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+
+    // Initial passive header uses a 2020 past window (proves clock overrun never auto-expires).
+    client.list_buckets().expect("initial list_buckets");
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    // Proxy 502 HTML page with missing header must keep Active intact.
+    *mode.lock().expect("mode lock") = "outage_502";
+    assert!(client.list_buckets().is_err());
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    // Explicit null JSON payload must NOT clear an already-Active maintenance window.
+    *mode.lock().expect("mode lock") = "null_json";
+    assert!(client
+        .fetch_maintenance_status()
+        .expect("null ok")
+        .is_none());
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    // Tenant ack with matching maintenance notice_id must NOT clear Active.
+    client
+        .acknowledge_account_notice("sticky-1")
+        .expect("ack succeeds");
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    // Stale lower-revision all_clear must be ignored.
+    *mode.lock().expect("mode lock") = "stale_all_clear_lower_rev";
+    client.list_buckets().expect("stale lower rev");
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    // Equal-revision all_clear with mismatched notice_id must be ignored.
+    *mode.lock().expect("mode lock") = "mismatched_all_clear_same_rev";
+    client.list_buckets().expect("mismatched notice_id");
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    // Explicit all_clear at revision >= cached clears deterministically.
+    *mode.lock().expect("mode lock") = "all_clear_json";
+    let cleared = client
+        .fetch_maintenance_status()
+        .expect("fetch all_clear")
+        .expect("all_clear payload");
+    assert_eq!(cleared.state, MaintenanceWindowState::AllClear);
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::AllClear)
+    );
+
+    // Stale lower-revision active header must NOT reopen AllClear.
+    *mode.lock().expect("mode lock") = "stale_active_after_clear";
+    client.list_buckets().expect("stale active");
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::AllClear)
+    );
+
+    // Newer revision active header transitions cleanly back to Active.
+    *mode.lock().expect("mode lock") = "reannounced_active";
+    client.list_buckets().expect("reannounced active");
+    let reopened = client.maintenance_window_status().expect("reopened");
+    assert_eq!(reopened.state, MaintenanceWindowState::Active);
+    assert_eq!(reopened.notice_id, "sticky-2");
+    assert_eq!(reopened.revision, 4);
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+}
+
+#[test]
+fn gateway_error_503_falls_back_to_unauthenticated_maintenance_endpoint() {
+    use crate::api::client::config::MaintenanceWindowState;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    let srv = TestS3Server::with_hook(|req, _| {
+        if req.method == "GET" && req.path == "/_s3nomi/maintenance" {
+            return HookAction::Respond(
+                MockHttpResponse::status(200).with_json(
+                    serde_json::json!({
+                        "maintenance": {
+                            "state": "active",
+                            "notice_id": "caddy-static-1",
+                            "revision": 5,
+                            "starts_at_zulu": "2026-08-01T01:00:00Z",
+                            "ends_at_zulu": "2026-08-01T02:00:00Z",
+                            "announced_at_zulu": "2026-07-31T23:00:00Z",
+                            "cleared_at_zulu": null,
+                            "reason_code": "emergency_maintenance",
+                            "backup_manifests_reminder": true,
+                            "summary": "Gateway restarting for emergency security patch",
+                            "manifest_backup_guidance": "Use offline manifest backups during downtime."
+                        }
+                    })
+                    .to_string(),
+                ),
+            );
+        }
+        if req.method == "GET" && req.path == "/" {
+            return HookAction::Respond(
+                MockHttpResponse::status(503)
+                    .with_header("Content-Type", "text/html")
+                    .with_body(b"<html>Service Unavailable</html>".to_vec()),
+            );
+        }
+        HookAction::Delegate
+    });
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+    let client = S3HttpClient::new(srv.endpoint(), "AK_FB".into(), "SK_FB".into());
+    assert!(client.list_buckets().is_err());
+
+    let cached = client
+        .maintenance_window_status()
+        .expect("503 fallback must populate active maintenance status");
+    assert_eq!(cached.state, MaintenanceWindowState::Active);
+    assert_eq!(cached.notice_id, "caddy-static-1");
+    assert_eq!(cached.revision, 5);
+
+    let reqs = srv.recorded_requests();
+    let maint_req = reqs
+        .iter()
+        .find(|r| r.path == "/_s3nomi/maintenance")
+        .expect("expected fallback GET /_s3nomi/maintenance request");
+    assert_eq!(
+        maint_req.header("cache-control"),
+        Some("no-store"),
+        "maintenance probe must bypass caches"
+    );
+    assert!(
+        maint_req.header("authorization").is_none(),
+        "maintenance probe must remain unauthenticated"
+    );
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+}
+
+#[test]
+fn public_maintenance_fetch_handles_legacy_404_blocks_redirects_and_caps_oversized_bodies() {
+    use crate::api::client::config::MaintenanceWindowState;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    let mode = std::sync::Arc::new(std::sync::Mutex::new("legacy_404"));
+    let mode_h = mode.clone();
+    let srv = TestS3Server::with_hook(move |req, _| {
+        if req.method == "GET" && req.path == "/_s3nomi/maintenance" {
+            return match *mode_h.lock().expect("mode lock") {
+                "legacy_404" => {
+                    HookAction::Respond(MockHttpResponse::status(404).with_text("nope"))
+                }
+                "legacy_405" => HookAction::Respond(
+                    MockHttpResponse::status(405).with_text("method not allowed"),
+                ),
+                "redirect_302" => HookAction::Respond(
+                    MockHttpResponse::status(302)
+                        .with_header("Location", "http://127.0.0.1:9/evil")
+                        .with_header(
+                            MAINTENANCE_HEADER,
+                            "all_clear;id=cap-1;rev=99;cleared=2026-08-01T02:00:00Z",
+                        ),
+                ),
+                "oversized" => HookAction::Respond(
+                    MockHttpResponse::status(200)
+                        .with_header("Content-Type", "application/json")
+                        .with_body(vec![b'a'; (MAX_MAINTENANCE_RESPONSE_BYTES as usize) + 64]),
+                ),
+                _ => HookAction::Delegate,
+            };
+        }
+        if req.method == "GET"
+            && req.path == "/"
+            && *mode_h.lock().expect("mode lock") == "redirect_302"
+        {
+            return HookAction::Respond(
+                MockHttpResponse::status(302)
+                    .with_header("Location", "http://127.0.0.1:9/evil")
+                    .with_header(
+                        MAINTENANCE_HEADER,
+                        "all_clear;id=cap-1;rev=99;cleared=2026-08-01T02:00:00Z",
+                    ),
+            );
+        }
+        HookAction::Delegate
+    });
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+    let client = S3HttpClient::new(srv.endpoint(), "AK_CAP".into(), "SK_CAP".into());
+
+    // Pre-seed Active and verify 404 and 405 return Ok(None) without clearing it.
+    let mut hdrs = http::HeaderMap::new();
+    hdrs.insert(
+        MAINTENANCE_HEADER,
+        http::HeaderValue::from_static(
+            "active;id=cap-1;rev=1;start=2026-08-01T00:00:00Z;end=2026-08-01T01:00:00Z;backup_manifests=true",
+        ),
+    );
+    assert!(record_maintenance_header_for_endpoint(
+        &srv.endpoint(),
+        &hdrs
+    ));
+    assert!(client.fetch_maintenance_status().expect("404 ok").is_none());
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    *mode.lock().expect("mode lock") = "legacy_405";
+    assert!(client.fetch_maintenance_status().expect("405 ok").is_none());
+    assert_eq!(
+        client.maintenance_window_status().map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    use crate::errors::S3nomiErrorCode;
+    *mode.lock().expect("mode lock") = "redirect_302";
+    let redir_err = client
+        .fetch_maintenance_status()
+        .expect_err("redirect must be blocked");
+    assert_eq!(redir_err.code, S3nomiErrorCode::InvalidEndpoint);
+    let after_maint_redir = client
+        .maintenance_window_status()
+        .expect("redirect header must not clear active state");
+    assert_eq!(after_maint_redir.state, MaintenanceWindowState::Active);
+    assert_eq!(after_maint_redir.notice_id, "cap-1");
+    assert_eq!(after_maint_redir.revision, 1);
+
+    // Rejected 302 redirect on an S3 request through execute_with_retry must also ignore header.
+    assert!(client.list_buckets().is_err());
+    let after_s3_redir = client
+        .maintenance_window_status()
+        .expect("S3 redirect header must not clear active state");
+    assert_eq!(after_s3_redir.state, MaintenanceWindowState::Active);
+    assert_eq!(after_s3_redir.notice_id, "cap-1");
+    assert_eq!(after_s3_redir.revision, 1);
+
+    *mode.lock().expect("mode lock") = "oversized";
+    let cap_err = client
+        .fetch_maintenance_status()
+        .expect_err("oversized body must fail");
+    assert_eq!(cap_err.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+}
+
+#[test]
+fn duplicate_maintenance_headers_fail_closed_and_preserve_cached_active_state() {
+    use crate::api::client::config::MaintenanceWindowState;
+
+    let endpoint = "https://maint-dup.example.test";
+    clear_maintenance_status_for_endpoint(endpoint);
+
+    let mut seed_hdrs = http::HeaderMap::new();
+    seed_hdrs.insert(
+        MAINTENANCE_HEADER,
+        http::HeaderValue::from_static(
+            "active;id=dup-1;rev=1;start=2026-08-01T00:00:00Z;end=2026-08-01T01:00:00Z;backup_manifests=true",
+        ),
+    );
+    assert!(record_maintenance_header_for_endpoint(endpoint, &seed_hdrs));
+
+    let mut dup_hdrs = http::HeaderMap::new();
+    dup_hdrs.append(
+        MAINTENANCE_HEADER,
+        http::HeaderValue::from_static("all_clear;id=dup-1;rev=99;cleared=2026-08-01T02:00:00Z"),
+    );
+    dup_hdrs.append(
+        MAINTENANCE_HEADER,
+        http::HeaderValue::from_static(
+            "active;id=dup-2;rev=1;start=2026-08-01T00:00:00Z;end=2026-08-01T01:00:00Z;backup_manifests=true",
+        ),
+    );
+    assert!(
+        !record_maintenance_header_for_endpoint(endpoint, &dup_hdrs),
+        "duplicate maintenance headers must fail closed"
+    );
+    let preserved = get_maintenance_status_for_endpoint(endpoint).expect("active state preserved");
+    assert_eq!(preserved.state, MaintenanceWindowState::Active);
+    assert_eq!(preserved.notice_id, "dup-1");
+    assert_eq!(preserved.revision, 1);
+
+    let empty_endpoint = "https://maint-dup-empty.example.test";
+    clear_maintenance_status_for_endpoint(empty_endpoint);
+    assert!(!record_maintenance_header_for_endpoint(
+        empty_endpoint,
+        &dup_hdrs
+    ));
+    assert!(get_maintenance_status_for_endpoint(empty_endpoint).is_none());
+
+    clear_maintenance_status_for_endpoint(endpoint);
+    clear_maintenance_status_for_endpoint(empty_endpoint);
+}
+
+#[test]
+fn gateway_error_502_falls_back_to_maintenance_endpoint_with_per_origin_cooldown() {
+    use crate::api::client::config::MaintenanceWindowState;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    let srv = TestS3Server::with_hook(|req, _| {
+        if req.method == "GET" && req.path == "/_s3nomi/maintenance" {
+            return HookAction::Respond(
+                MockHttpResponse::status(200).with_json(
+                    serde_json::json!({
+                        "maintenance": {
+                            "state": "active",
+                            "notice_id": "proxy-502-1",
+                            "revision": 2,
+                            "starts_at_zulu": "2026-08-02T01:00:00Z",
+                            "ends_at_zulu": "2026-08-02T02:00:00Z",
+                            "announced_at_zulu": "2026-08-01T23:00:00Z",
+                            "cleared_at_zulu": null,
+                            "reason_code": "scheduled_maintenance",
+                            "backup_manifests_reminder": true,
+                            "summary": "Gateway restarting",
+                            "manifest_backup_guidance": "Export manifests offline."
+                        }
+                    })
+                    .to_string(),
+                ),
+            );
+        }
+        if req.method == "GET" && req.path == "/" {
+            return HookAction::Respond(
+                MockHttpResponse::status(502)
+                    .with_header("Content-Type", "text/html")
+                    .with_body(b"<html>502 Bad Gateway</html>".to_vec()),
+            );
+        }
+        HookAction::Delegate
+    });
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+    let client = S3HttpClient::new(srv.endpoint(), "AK_502".into(), "SK_502".into());
+    assert!(client.list_buckets().is_err());
+
+    let cached = client
+        .maintenance_window_status()
+        .expect("502 fallback must populate active maintenance status");
+    assert_eq!(cached.state, MaintenanceWindowState::Active);
+    assert_eq!(cached.notice_id, "proxy-502-1");
+    assert_eq!(cached.revision, 2);
+
+    // Immediate second 502 must be throttled by the per-origin probe cooldown.
+    assert!(client.list_buckets().is_err());
+    let probe_count = srv
+        .recorded_requests()
+        .iter()
+        .filter(|r| r.path == "/_s3nomi/maintenance")
+        .count();
+    assert_eq!(
+        probe_count, 1,
+        "cooldown must suppress redundant 502 fallback probes within the window"
+    );
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+}
+
+#[test]
+fn metrics_request_rejects_redirect_maintenance_header_and_falls_back_on_unheadered_502() {
+    use crate::api::client::config::MaintenanceWindowState;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    let mode = std::sync::Arc::new(std::sync::Mutex::new("redirect_302"));
+    let mode_h = mode.clone();
+    let srv = TestS3Server::with_hook(move |req, _| {
+        if req.method == "GET" && req.path == "/metrics" {
+            return match *mode_h.lock().expect("mode lock") {
+                "redirect_302" => HookAction::Respond(
+                    MockHttpResponse::status(302)
+                        .with_header("Location", "http://127.0.0.1:9/evil")
+                        .with_header(
+                            MAINTENANCE_HEADER,
+                            "all_clear;id=metrics-1;rev=99;cleared=2026-08-01T02:00:00Z",
+                        ),
+                ),
+                "outage_502" => HookAction::Respond(
+                    MockHttpResponse::status(502)
+                        .with_header("Content-Type", "text/html")
+                        .with_body(b"<html>502 Bad Gateway</html>".to_vec()),
+                ),
+                _ => HookAction::Delegate,
+            };
+        }
+        if req.method == "GET" && req.path == "/_s3nomi/maintenance" {
+            return HookAction::Respond(
+                MockHttpResponse::status(200).with_json(
+                    serde_json::json!({
+                        "maintenance": {
+                            "state": "active",
+                            "notice_id": "metrics-502",
+                            "revision": 3,
+                            "starts_at_zulu": "2026-08-03T01:00:00Z",
+                            "ends_at_zulu": "2026-08-03T02:00:00Z",
+                            "announced_at_zulu": "2026-08-02T22:00:00Z",
+                            "cleared_at_zulu": null,
+                            "reason_code": "scheduled_maintenance",
+                            "backup_manifests_reminder": true,
+                            "summary": "Scheduled metrics restart",
+                            "manifest_backup_guidance": "Export manifests offline."
+                        }
+                    })
+                    .to_string(),
+                ),
+            );
+        }
+        HookAction::Delegate
+    });
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+    let client = S3HttpClient::new(srv.endpoint(), "AK_M".into(), "SK_M".into());
+
+    let mut hdrs = http::HeaderMap::new();
+    hdrs.insert(
+        MAINTENANCE_HEADER,
+        http::HeaderValue::from_static(
+            "active;id=metrics-1;rev=1;start=2026-08-01T00:00:00Z;end=2026-08-01T01:00:00Z;backup_manifests=true",
+        ),
+    );
+    assert!(record_maintenance_header_for_endpoint(
+        &srv.endpoint(),
+        &hdrs
+    ));
+
+    let (status, _) = client.fetch_metrics(None).expect("metrics 302 returned");
+    assert_eq!(status, 302);
+    let after_redir = client
+        .maintenance_window_status()
+        .expect("metrics redirect header must not clear active state");
+    assert_eq!(after_redir.state, MaintenanceWindowState::Active);
+    assert_eq!(after_redir.notice_id, "metrics-1");
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+    *mode.lock().expect("mode lock") = "outage_502";
+    let (status_502, _) = client.fetch_metrics(None).expect("metrics 502 returned");
+    assert_eq!(status_502, 502);
+    let after_502 = client
+        .maintenance_window_status()
+        .expect("metrics 502 must trigger fallback probe");
+    assert_eq!(after_502.state, MaintenanceWindowState::Active);
+    assert_eq!(after_502.notice_id, "metrics-502");
+    assert_eq!(after_502.revision, 3);
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+}
+
+#[test]
+fn maintenance_cache_evicts_all_clear_before_active_and_oldest_seq_at_capacity() {
+    use crate::api::client::config::MaintenanceWindowState;
+
+    let mut map = std::collections::HashMap::new();
+    let active_for = |id: &str| {
+        parse_maintenance_header_value(&format!(
+            "active;id={id};rev=1;start=2026-08-01T00:00:00Z;end=2026-08-01T01:00:00Z;backup_manifests=true"
+        ))
+        .expect("valid active header")
+    };
+    let all_clear_for = |id: &str| {
+        parse_maintenance_header_value(&format!(
+            "all_clear;id={id};rev=2;cleared=2026-08-01T02:00:00Z"
+        ))
+        .expect("valid all_clear header")
+    };
+
+    // Fill 127 Active entries (seq 1..=127) and 1 newer AllClear entry (seq 500).
+    for i in 1..MAX_MAINTENANCE_CACHE_ENTRIES {
+        let origin = format!("https://active-{i}.example.test");
+        assert!(store_maintenance_entry_in_map(
+            &mut map,
+            origin,
+            active_for(&format!("a-{i}")),
+            true,
+            i as u64,
+        ));
+    }
+    let cleared_origin = "https://cleared-newest.example.test".to_string();
+    assert!(store_maintenance_entry_in_map(
+        &mut map,
+        cleared_origin.clone(),
+        all_clear_for("c-newest"),
+        true,
+        500,
+    ));
+    assert_eq!(map.len(), MAX_MAINTENANCE_CACHE_ENTRIES);
+
+    // Inserting entry 129 must evict the newer AllClear entry before the oldest Active entry.
+    let overflow_1 = "https://overflow-1.example.test".to_string();
+    assert!(store_maintenance_entry_in_map(
+        &mut map,
+        overflow_1.clone(),
+        active_for("ov-1"),
+        true,
+        501,
+    ));
+    assert_eq!(map.len(), MAX_MAINTENANCE_CACHE_ENTRIES);
+    assert!(
+        !map.contains_key(&cleared_origin),
+        "AllClear entry must be evicted before Active entries"
+    );
+    assert!(
+        map.contains_key("https://active-1.example.test"),
+        "oldest Active entry must be retained when an AllClear entry exists"
+    );
+    assert_eq!(
+        map.get(&overflow_1).map(|e| e.status.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    // With all 128 entries Active, inserting another must evict the oldest seq (active-1).
+    let overflow_2 = "https://overflow-2.example.test".to_string();
+    assert!(store_maintenance_entry_in_map(
+        &mut map,
+        overflow_2.clone(),
+        active_for("ov-2"),
+        true,
+        502,
+    ));
+    assert_eq!(map.len(), MAX_MAINTENANCE_CACHE_ENTRIES);
+    assert!(
+        !map.contains_key("https://active-1.example.test"),
+        "oldest Active entry by seq must be evicted once all entries are Active"
+    );
+    assert!(map.contains_key("https://active-2.example.test"));
+    assert!(map.contains_key(&overflow_2));
+}
+
+#[test]
+fn notices_list_endpoint_ingests_embedded_maintenance_record_and_session_exposes_it() {
+    use crate::api::client::config::{ConnectionConfig, MaintenanceWindowState};
+    use crate::api::client::session::S3nomiSession;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+
+    let srv = TestS3Server::with_hook(|req, _| {
+        if req.method == "GET" && req.path == "/_s3nomi/notices" {
+            return HookAction::Respond(
+                MockHttpResponse::status(200).with_json(
+                    serde_json::json!({
+                        "pending_notices": 1,
+                        "notices": [
+                            {
+                                "notice_id": "ntc-embed-1",
+                                "created_at_ms": 1_700_000_000_000u64,
+                                "kind": "account_status",
+                                "acknowledged": false
+                            }
+                        ],
+                        "maintenance": {
+                            "state": "active",
+                            "notice_id": "maint-embed-1",
+                            "revision": 2,
+                            "starts_at_zulu": "2026-09-01T03:00:00Z",
+                            "ends_at_zulu": "2026-09-01T05:00:00Z",
+                            "announced_at_zulu": "2026-08-31T18:00:00Z",
+                            "cleared_at_zulu": null,
+                            "reason_code": "gateway_release",
+                            "backup_manifests_reminder": true,
+                            "summary": "Gateway release maintenance window",
+                            "manifest_backup_guidance": "Export bucket coordinate manifests offline."
+                        }
+                    })
+                    .to_string(),
+                ),
+            );
+        }
+        if req.method == "GET" && req.path == "/_s3nomi/maintenance" {
+            return HookAction::Respond(MockHttpResponse::status(404).with_text("not found"));
+        }
+        HookAction::Delegate
+    });
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+    let client = S3HttpClient::new(srv.endpoint(), "AK_NTC".into(), "SK_NTC".into());
+    let notices = client.list_account_notices().expect("list notices");
+    assert_eq!(notices.len(), 1);
+
+    let mut cfg = ConnectionConfig::default();
+    cfg.endpoint = srv.endpoint();
+    cfg.access_key = "AK_NTC".into();
+    cfg.secret_key = "SK_NTC".into();
+    let session = S3nomiSession::new(cfg);
+    let current = session
+        .current_maintenance_window()
+        .expect("session current_maintenance_window");
+    assert_eq!(current.state, MaintenanceWindowState::Active);
+    assert_eq!(current.notice_id, "maint-embed-1");
+    assert_eq!(current.reason_code, "gateway_release");
+
+    let by_ep = S3nomiSession::maintenance_window_for_endpoint(srv.endpoint())
+        .expect("static endpoint lookup");
+    assert_eq!(by_ep.notice_id, "maint-embed-1");
+
+    let probed = session
+        .probe_maintenance_window(Some(srv.endpoint()))
+        .expect("probe returns sticky active status even when /_s3nomi/maintenance is 404");
+    assert_eq!(probed.state, MaintenanceWindowState::Active);
+
+    clear_maintenance_status_for_endpoint(&srv.endpoint());
+}

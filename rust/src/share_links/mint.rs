@@ -308,8 +308,11 @@ pub fn mint_share_capsule_from_header_probe_with_id_token(
     ttl_secs: Option<u64>,
     explicit_id_token: Option<&[u8; SHARE_ID_TOKEN_LEN]>,
 ) -> Result<MintedShareCapsule, S3nomiError> {
-    let normalized_dm =
+    let mut normalized_dm =
         validate_standalone_share_eligibility(coords, Some(unwrapped_root_file_size))?;
+    let mut unsealed_dm =
+        crate::s3_utils::unseal_datamap_uri_if_sealed(&normalized_dm, master_key)?;
+    normalized_dm.zeroize();
     if ttl_secs == Some(0) {
         return Err(S3nomiError::share_capsule_invalid(
             "Share link ttl_secs must be strictly positive when specified",
@@ -330,7 +333,7 @@ pub fn mint_share_capsule_from_header_probe_with_id_token(
     };
     let resolved_root_digest = match datamap_root_blake3 {
         Some(d) => d,
-        None => compute_datamap_root_blake3_for_uri(&normalized_dm, coords.file_length)?,
+        None => compute_datamap_root_blake3_for_uri(&unsealed_dm, coords.file_length)?,
     };
     let expected_prefix_len = coords.file_length.min(ENVELOPE_HEADER_LEN as u64) as usize;
     if leading_wire_bytes.len() < expected_prefix_len {
@@ -414,7 +417,7 @@ pub fn mint_share_capsule_from_header_probe_with_id_token(
     };
     let share_id = derive_share_id_from_token(&capsule_id_token)?;
     let capsule = ShareCapsuleV1 {
-        data_map: normalized_dm,
+        data_map: std::mem::take(&mut *unsealed_dm),
         file_length: coords.file_length,
         expires_at_unix_ms,
         datamap_root_blake3: resolved_root_digest,
@@ -505,9 +508,25 @@ pub async fn probe_share_header_oob_async<'a>(
     policy: OobRangeRetryPolicy,
     cancel_flag: Option<&'a AtomicBool>,
 ) -> Result<OobShareHeaderProbe, S3nomiError> {
+    probe_share_header_oob_with_key_async(fetcher, coords, None, policy, cancel_flag).await
+}
+
+/// Variant of [`probe_share_header_oob_async`] that unseals tenant-sealed `s3dm1:` /
+/// `autonomi-sealed://s3dm1:` DataMaps strictly in client RAM using the owner's `master_key`
+/// prior to unwrapping Child DataMaps and probing the leading `<= 32 B` wire header.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn probe_share_header_oob_with_key_async<'a>(
+    fetcher: &'a dyn ChunkFetcher,
+    coords: &'a ShareMintCoordinates,
+    master_key: Option<&'a [u8; 32]>,
+    policy: OobRangeRetryPolicy,
+    cancel_flag: Option<&'a AtomicBool>,
+) -> Result<OobShareHeaderProbe, S3nomiError> {
     const MAX_SHARE_SERIALIZED_DATAMAP_BYTES: u64 = 16 * 1024 * 1024;
     let normalized_dm = validate_standalone_share_eligibility(coords, None)?;
-    let mut current_dm = parse_autonomi_datamap_uri(&normalized_dm)?;
+    let unsealed_dm = crate::s3_utils::unseal_datamap_uri_if_sealed(&normalized_dm, master_key)?;
+    let mut current_dm = parse_autonomi_datamap_uri(&unsealed_dm)?;
+    drop(unsealed_dm);
     // Commit the domain-separated Child-DataMap digest uniformly across OOB and HTTPS mint paths
     // so openers can verify the commitment BEFORE fetching wrapper chunks.
     let child_digest = if current_dm.is_child() {
@@ -643,9 +662,27 @@ pub fn probe_share_header_oob_with_fetcher(
     ))
 }
 
+/// Synchronous wrapper executing [`probe_share_header_oob_with_key_async`] on the shared OOB Tokio runtime.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn probe_share_header_oob_with_key_and_fetcher(
+    fetcher: &dyn ChunkFetcher,
+    coords: &ShareMintCoordinates,
+    master_key: Option<&[u8; 32]>,
+    policy: OobRangeRetryPolicy,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<OobShareHeaderProbe, S3nomiError> {
+    block_on_oob(probe_share_header_oob_with_key_async(
+        fetcher,
+        coords,
+        master_key,
+        policy,
+        cancel_flag,
+    ))
+}
+
 /// Native async out-of-band share capsule minter (`35.1`, `35.2`):
 /// Probes the unwrapped root `DataMap` and leading `<= 32 B` header via
-/// [`probe_share_header_oob_async`], then delegates to [`mint_share_capsule_from_header_probe`].
+/// [`probe_share_header_oob_with_key_async`], then delegates to [`mint_share_capsule_from_header_probe`].
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub async fn mint_share_capsule_oob_async<'a>(
@@ -659,7 +696,8 @@ pub async fn mint_share_capsule_oob_async<'a>(
     cancel_flag: Option<&'a AtomicBool>,
 ) -> Result<MintedShareCapsule, S3nomiError> {
     let (root_file_size, root_digest, leading) =
-        probe_share_header_oob_async(fetcher, coords, policy, cancel_flag).await?;
+        probe_share_header_oob_with_key_async(fetcher, coords, master_key, policy, cancel_flag)
+            .await?;
 
     mint_share_capsule_from_header_probe(
         coords,

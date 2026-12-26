@@ -7,6 +7,7 @@ import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/widgets/pulsing_progress_bar.dart';
 
@@ -93,7 +94,7 @@ void main() {
       );
 
       expect(meta.key, equals('documents/'));
-      expect(meta.dataMap, startsWith('autonomi://'));
+      expect(s3IsCommittedDatamap(meta.dataMap), isTrue, reason: meta.dataMap);
       expect(meta.dataMap, isNot(startsWith('autonomi://datamap/')));
       expect(meta.dataMap, isNot(startsWith('autonomi://folder-marker/')));
       expect(session.listObjects().any((o) => o.key == 'documents/'), isTrue);

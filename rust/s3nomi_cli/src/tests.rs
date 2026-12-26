@@ -3,8 +3,8 @@ use crate::auth::{
     parse_ttl_secs, strip_single_trailing_newline,
 };
 use crate::cli::{
-    AuditSurfaceArg, GlobalArgs, ManifestCommands, ShareCommands, VersioningArg,
-    VersioningCommands, DEFAULT_SHARE_ORIGIN, DEFAULT_WEB_ORIGIN,
+    AuditSurfaceArg, DataMapModeArg, DatamapEncryptionCommands, GlobalArgs, ManifestCommands,
+    ShareCommands, VersioningArg, VersioningCommands, DEFAULT_SHARE_ORIGIN, DEFAULT_WEB_ORIGIN,
 };
 use crate::release_cmds::{
     audit_web_targets_with_root, audit_web_with_root, resolve_audit_targets,
@@ -158,9 +158,16 @@ struct MockStore {
     buckets: Vec<String>,
     objects: BTreeMap<(String, String), Vec<StoredObj>>,
     versioning: BTreeMap<String, BucketVersioningMode>,
+    datamap_policies: BTreeMap<String, (String, Option<String>, Option<String>)>,
+    datamap_key_status_override: Option<u16>,
+    datamap_key_error_override: Option<(u16, String, String)>,
+    override_datamap_fingerprint_hex: Option<String>,
+    seal_datamap_when_pubkey_present: bool,
     notices: Vec<AccountNoticeItem>,
     shares: BTreeMap<String, StoredShare>,
     deactivation_reason: Option<String>,
+    maintenance_header: Option<String>,
+    maintenance_json: Option<serde_json::Value>,
     full_get_count: usize,
     requests: Vec<(String, String, String, BTreeMap<String, String>)>,
     static_routes: BTreeMap<String, (u16, String, Vec<u8>)>,
@@ -362,6 +369,18 @@ fn route_mock_request(
     if let Some(ref reason) = store.deactivation_reason {
         base_hdrs.push(("x-s3nomi-deactivation-reason".into(), reason.clone()));
     }
+    if let Some(ref maint_hdr) = store.maintenance_header {
+        base_hdrs.push(("x-s3nomi-maintenance".into(), maint_hdr.clone()));
+    }
+
+    if method == "GET" && path == "/_s3nomi/maintenance" {
+        let payload = serde_json::json!({
+            "maintenance": store.maintenance_json,
+        })
+        .to_string();
+        base_hdrs.push(("Content-Type".into(), "application/json".into()));
+        return (200, base_hdrs, payload.into_bytes());
+    }
 
     if method == "GET" && path == "/metrics" {
         let text = "s3nomi_spool_used_bytes 1024\ns3nomi_spool_max_bytes 1048576\ns3nomi_pending_uploads 0\ns3nomi_tenant_used_bytes{tenant=\"cli-test-tenant\"} 4096\ns3nomi_tenant_quota_bytes{tenant=\"cli-test-tenant\"} 1073741824\ns3nomi_tenant_monthly_used_bytes{tenant=\"cli-test-tenant\"} 2048\ns3nomi_tenant_monthly_quota_bytes{tenant=\"cli-test-tenant\"} 2147483648\n";
@@ -392,6 +411,7 @@ fn route_mock_request(
         let payload = serde_json::json!({
             "pending_notices": pending,
             "notices": store.notices,
+            "maintenance": store.maintenance_json,
         })
         .to_string();
         base_hdrs.push(("Content-Type".into(), "application/json".into()));
@@ -412,6 +432,9 @@ fn route_mock_request(
             ];
             if let Some(ref reason) = store.deactivation_reason {
                 hdrs.push(("x-s3nomi-deactivation-reason".into(), reason.clone()));
+            }
+            if let Some(ref maint_hdr) = store.maintenance_header {
+                hdrs.push(("x-s3nomi-maintenance".into(), maint_hdr.clone()));
             }
             let body = serde_json::json!({
                 "status": "acknowledged",
@@ -623,6 +646,150 @@ fn route_mock_request(
         }
     }
 
+    if let Some(raw_bucket) = path.strip_prefix("/_s3nomi/datamap-key/") {
+        let bucket = percent_decode(raw_bucket.trim_matches('/'));
+        base_hdrs.push(("Content-Type".into(), "application/json".into()));
+        if let Some((code, ref err_code, ref err_msg)) = store.datamap_key_error_override {
+            let err_body = serde_json::json!({
+                "error": err_msg,
+                "code": err_code
+            })
+            .to_string();
+            return (code, base_hdrs, err_body.into_bytes());
+        }
+        if let Some(code) = store.datamap_key_status_override {
+            let err_body = serde_json::json!({
+                "error": format!("Status {code}"),
+                "code": if code == 501 { "NotImplemented" } else { "NotFound" }
+            })
+            .to_string();
+            return (code, base_hdrs, err_body.into_bytes());
+        }
+        if method == "GET" {
+            let resp = match store.datamap_policies.get(&bucket) {
+                Some((mode, pubkey, fp)) if mode == "tenant_sealed" => {
+                    let effective_fp = store
+                        .override_datamap_fingerprint_hex
+                        .clone()
+                        .or_else(|| fp.clone());
+                    serde_json::json!({
+                        "bucket": bucket,
+                        "mode": "tenant_sealed",
+                        "pubkey": pubkey,
+                        "fingerprint_hex": effective_fp,
+                    })
+                }
+                Some((mode, _, _)) if mode == "gateway_interop" => serde_json::json!({
+                    "bucket": bucket,
+                    "mode": "gateway_interop",
+                }),
+                _ => serde_json::json!({
+                    "bucket": bucket,
+                    "mode": "unconfigured",
+                }),
+            };
+            return (200, base_hdrs, resp.to_string().into_bytes());
+        }
+        if method == "PUT" {
+            let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) else {
+                return (
+                    400,
+                    base_hdrs,
+                    br#"{"code":"InvalidRequest","error":"Invalid JSON"}"#.to_vec(),
+                );
+            };
+            let mode = parsed.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            match mode {
+                "gateway_interop" => {
+                    let has_objects = store.objects.keys().any(|(b, _)| b == &bucket);
+                    if has_objects
+                        && store
+                            .datamap_policies
+                            .get(&bucket)
+                            .is_some_and(|(m, _, _)| m == "tenant_sealed")
+                    {
+                        return (
+                            409,
+                            base_hdrs,
+                            br#"{"code":"BucketDataMapPolicyConflict","error":"Cannot downgrade non-empty tenant_sealed bucket"}"#
+                                .to_vec(),
+                        );
+                    }
+                    store
+                        .datamap_policies
+                        .insert(bucket.clone(), ("gateway_interop".to_string(), None, None));
+                    let resp = serde_json::json!({
+                        "bucket": bucket,
+                        "mode": "gateway_interop",
+                    });
+                    return (200, base_hdrs, resp.to_string().into_bytes());
+                }
+                "tenant_sealed" => {
+                    let Some(pk_b64) = parsed.get("pubkey").and_then(|v| v.as_str()) else {
+                        return (
+                            400,
+                            base_hdrs,
+                            br#"{"code":"InvalidRequest","error":"Missing pubkey"}"#.to_vec(),
+                        );
+                    };
+                    let Ok(pk_bytes) =
+                        rust_lib_s3nomi_app::crypto_v3::decode_tenant_datamap_pubkey_b64(pk_b64)
+                    else {
+                        return (
+                            400,
+                            base_hdrs,
+                            br#"{"code":"InvalidRequest","error":"Invalid pubkey"}"#.to_vec(),
+                        );
+                    };
+                    let fp_hex =
+                        rust_lib_s3nomi_app::crypto_v3::tenant_datamap_pubkey_fingerprint_hex(
+                            &pk_bytes,
+                        );
+                    if let Some((existing_mode, existing_pk, _)) =
+                        store.datamap_policies.get(&bucket)
+                    {
+                        if existing_mode == "tenant_sealed"
+                            && existing_pk.as_deref() != Some(pk_b64)
+                        {
+                            return (
+                                409,
+                                base_hdrs,
+                                br#"{"code":"BucketDataMapPolicyConflict","error":"Conflicting tenant DataMap pubkey"}"#
+                                    .to_vec(),
+                            );
+                        }
+                    }
+                    store.datamap_policies.insert(
+                        bucket.clone(),
+                        (
+                            "tenant_sealed".to_string(),
+                            Some(pk_b64.to_string()),
+                            Some(fp_hex.clone()),
+                        ),
+                    );
+                    let effective_fp = store
+                        .override_datamap_fingerprint_hex
+                        .clone()
+                        .unwrap_or(fp_hex);
+                    let resp = serde_json::json!({
+                        "bucket": bucket,
+                        "mode": "tenant_sealed",
+                        "pubkey": pk_b64,
+                        "fingerprint_hex": effective_fp,
+                    });
+                    return (200, base_hdrs, resp.to_string().into_bytes());
+                }
+                _ => {
+                    return (
+                        400,
+                        base_hdrs,
+                        br#"{"code":"InvalidRequest","error":"Invalid mode"}"#.to_vec(),
+                    );
+                }
+            }
+        }
+    }
+
     if let Some(raw_bucket) = path.strip_prefix("/_s3nomi/manifest/") {
         let bucket = percent_decode(raw_bucket.trim_matches('/'));
         let prefix = query_param(query, "prefix").unwrap_or_default();
@@ -816,9 +983,53 @@ fn route_mock_request(
                 let h0 = hex::encode(blake3::hash(b"c0").as_bytes());
                 let h1 = hex::encode(blake3::hash(b"c1").as_bytes());
                 let h2 = hex::encode(blake3::hash(b"c2").as_bytes());
-                format!(
-                    "autonomi://{{\"chunk_identifiers\":[{{\"index\":0,\"dst_hash\":\"{h0}\",\"src_hash\":\"{etag}\",\"src_size\":{c0}}},{{\"index\":1,\"dst_hash\":\"{h1}\",\"src_hash\":\"{etag}\",\"src_size\":{c1}}},{{\"index\":2,\"dst_hash\":\"{h2}\",\"src_hash\":\"{etag}\",\"src_size\":{c2}}}],\"child\":null}}"
-                )
+                let plain_json = format!(
+                    "{{\"chunk_identifiers\":[{{\"index\":0,\"dst_hash\":\"{h0}\",\"src_hash\":\"{etag}\",\"src_size\":{c0}}},{{\"index\":1,\"dst_hash\":\"{h1}\",\"src_hash\":\"{etag}\",\"src_size\":{c1}}},{{\"index\":2,\"dst_hash\":\"{h2}\",\"src_hash\":\"{etag}\",\"src_size\":{c2}}}],\"child\":null}}"
+                );
+                let inline_pk = headers
+                    .get("x-s3nomi-datamap-pubkey")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let sealed_pk = match store.datamap_policies.get(&bucket) {
+                    Some((mode, pk, _)) if mode == "tenant_sealed" => pk.clone(),
+                    Some((mode, _, _)) if mode == "gateway_interop" => None,
+                    _ => {
+                        if let Some(ref pk_b64) = inline_pk {
+                            if let Ok(pk_bytes) =
+                                rust_lib_s3nomi_app::crypto_v3::decode_tenant_datamap_pubkey_b64(
+                                    pk_b64,
+                                )
+                            {
+                                let fp =
+                                    rust_lib_s3nomi_app::crypto_v3::tenant_datamap_pubkey_fingerprint_hex(&pk_bytes);
+                                store.datamap_policies.insert(
+                                    bucket.clone(),
+                                    ("tenant_sealed".to_string(), Some(pk_b64.clone()), Some(fp)),
+                                );
+                            }
+                        }
+                        inline_pk
+                    }
+                };
+                if store.seal_datamap_when_pubkey_present {
+                    if let Some(pk_b64) = sealed_pk {
+                        let pk_bytes =
+                            rust_lib_s3nomi_app::crypto_v3::decode_tenant_datamap_pubkey_b64(
+                                &pk_b64,
+                            )
+                            .expect("valid pubkey for mock seal");
+                        let token = rust_lib_s3nomi_app::crypto_v3::seal_tenant_datamap_v1(
+                            &pk_bytes,
+                            &plain_json,
+                        )
+                        .expect("mock seal datamap");
+                        format!("autonomi-sealed://{}", *token)
+                    } else {
+                        format!("autonomi://{plain_json}")
+                    }
+                } else {
+                    format!("autonomi://{plain_json}")
+                }
             } else {
                 "spooled".to_string()
             };
@@ -1737,6 +1948,7 @@ fn test_cli_vault_lifecycle_put_ls_cp_get_versioning_notices_status_share_rm_syn
             sync: true,
             verify_on_commit: false,
             overwrite: false,
+            datamap_mode: None,
         },
         &state,
     )
@@ -2645,6 +2857,7 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
             sync: false,
             verify_on_commit: false,
             overwrite: false,
+            datamap_mode: None,
         },
         &state,
     )
@@ -2730,6 +2943,7 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
             manifest: Some(manifest_path),
             out_dir: guardian_dir.clone(),
             overwrite: false,
+            plain_matrix: false,
         },
         &state,
     )
@@ -2961,6 +3175,7 @@ fn test_guardian_mint_combine_and_rescue_live_gateway_and_offline_manifest() {
             manifest: None,
             out_dir: clear_guard_dir.clone(),
             overwrite: false,
+            plain_matrix: false,
         },
         &state,
     )
@@ -3789,6 +4004,7 @@ fn test_cli_siv_path_mode_interop_put_ls_cp_sync_manifest_share_rm_get() {
             sync: true,
             verify_on_commit: false,
             overwrite: false,
+            datamap_mode: None,
         },
         &state,
     )
@@ -3996,6 +4212,7 @@ fn sync_download_preflight_rejects_nfc_nfd_and_case_collisions_before_get() {
         sync: false,
         verify_on_commit: false,
         overwrite: false,
+        datamap_mode: None,
     };
 
     // 1. Unicode NFC vs NFD colliding object keys under `nfc_prefix/`.
@@ -4293,6 +4510,7 @@ fn cli_guardian_key_domains_separate_keyless_vk_from_master_key() {
             manifest: None,
             out_dir: out_dir.clone(),
             overwrite: false,
+            plain_matrix: false,
         },
         &state,
     )
@@ -4315,6 +4533,7 @@ fn cli_guardian_key_domains_separate_keyless_vk_from_master_key() {
             manifest: None,
             out_dir: out_dir.clone(),
             overwrite: false,
+            plain_matrix: false,
         },
         &state,
     )
@@ -4391,6 +4610,7 @@ fn sync_download_delete_preserves_case_folded_and_nfd_local_files() {
         sync: false,
         verify_on_commit: false,
         overwrite: false,
+        datamap_mode: None,
     };
     crate::vault_cmds::cmd_put(
         &args,
@@ -4493,6 +4713,7 @@ fn sync_upload_delete_cascade_revokes_active_share_links() {
             sync: true,
             verify_on_commit: false,
             overwrite: false,
+            datamap_mode: None,
         },
         &state,
     )
@@ -4578,6 +4799,7 @@ fn share_create_raw_ciphertext_reupload_standalone_preserves_verified_s3n_bind_a
             sync: false,
             verify_on_commit: false,
             overwrite: false,
+            datamap_mode: None,
         },
         &state,
     )
@@ -4757,6 +4979,7 @@ fn share_create_raw_ciphertext_reupload_standalone_rejects_locked_vault_for_v3_e
             sync: false,
             verify_on_commit: false,
             overwrite: false,
+            datamap_mode: None,
         },
         &state,
     )
@@ -4944,6 +5167,7 @@ fn guardian_combine_and_rescue_decode_printable_fridge_card_svg() {
             manifest: None,
             out_dir: out_dir.clone(),
             overwrite: false,
+            plain_matrix: false,
         },
         &state,
     )
@@ -5054,6 +5278,7 @@ fn passphrase_cli_defaults_to_siv_path_mode_supports_unkeyed_raw_ciphertext_and_
             sync: true,
             verify_on_commit: false,
             overwrite: false,
+            datamap_mode: None,
         },
         &state,
     )
@@ -5133,6 +5358,7 @@ fn passphrase_cli_defaults_to_siv_path_mode_supports_unkeyed_raw_ciphertext_and_
             sync: true,
             verify_on_commit: false,
             overwrite: false,
+            datamap_mode: None,
         },
         &state,
     )
@@ -5142,4 +5368,912 @@ fn passphrase_cli_defaults_to_siv_path_mode_supports_unkeyed_raw_ciphertext_and_
         "explicit-clear-bkt".to_string(),
         "finance/2026/ledger.csv".to_string()
     )));
+}
+
+#[test]
+fn datamap_encryption_status_handles_unconfigured_and_legacy_unsupported_gateways() {
+    let tmp = TempDirGuard::new("cli_dm_status_legacy");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["fresh-vault".to_string()],
+        ..Default::default()
+    });
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_DM_AK",
+            "secret_key": "CLI_DM_SK"
+        })
+        .to_string(),
+    );
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.credentials_file = Some(creds_file);
+    args.bucket = Some("fresh-vault".to_string());
+    args.json = true;
+
+    crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Status { bucket: None },
+        Some(&state),
+    )
+    .expect("status on unconfigured bucket succeeds without vault key");
+
+    srv.store.lock().expect("lock").datamap_key_status_override = Some(501);
+    crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Status {
+            bucket: Some("fresh-vault".to_string()),
+        },
+        Some(&state),
+    )
+    .expect("status gracefully handles legacy 501 NotImplemented gateway");
+
+    srv.store.lock().expect("lock").datamap_key_status_override = Some(404);
+    crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Status {
+            bucket: Some("fresh-vault".to_string()),
+        },
+        Some(&state),
+    )
+    .expect("status gracefully handles 404 unconfigured bucket");
+}
+
+#[test]
+fn datamap_encryption_enable_verifies_keypair_and_rejects_mismatched_server_fingerprint() {
+    let tmp = TempDirGuard::new("cli_dm_enable_verify");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["sealed-bkt".to_string()],
+        ..Default::default()
+    });
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_DM_EN_AK",
+            "secret_key": "CLI_DM_EN_SK"
+        })
+        .to_string(),
+    );
+    let pass_file = tmp.path().join("pass.txt");
+    write_test_secret_file(&pass_file, "TenantSealedEnablePass!2026\n");
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.credentials_file = Some(creds_file);
+    args.passphrase_file = Some(pass_file);
+    args.bucket = Some("sealed-bkt".to_string());
+
+    crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Enable { bucket: None },
+        Some(&state),
+    )
+    .expect("enable registers hybrid-PQ tenant pubkey");
+
+    {
+        let store = srv.store.lock().expect("lock");
+        let (mode, pk, fp) = store
+            .datamap_policies
+            .get("sealed-bkt")
+            .expect("policy recorded");
+        assert_eq!(mode, "tenant_sealed");
+        assert!(pk.as_ref().is_some_and(|s| !s.is_empty()));
+        assert!(fp.as_ref().is_some_and(|s| s.len() == 32));
+    }
+
+    // Status with matching local vault key verifies cleanly.
+    crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Status { bucket: None },
+        Some(&state),
+    )
+    .expect("status verifies matching local keypair");
+
+    // Conflicting server fingerprint must fail closed.
+    srv.store
+        .lock()
+        .expect("lock")
+        .override_datamap_fingerprint_hex = Some("00000000000000000000000000000000".to_string());
+    let mismatch_err = crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Status { bucket: None },
+        Some(&state),
+    )
+    .expect_err("mismatched fingerprint must fail closed");
+    assert_eq!(
+        mismatch_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::AuthFailed
+    );
+}
+
+#[test]
+fn mb_and_put_datamap_mode_configure_tenant_sealed_and_gateway_interop_headers() {
+    let tmp = TempDirGuard::new("cli_dm_mb_put");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["sealed-put-bkt".to_string(), "interop-put-bkt".to_string()],
+        seal_datamap_when_pubkey_present: true,
+        ..Default::default()
+    });
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_DM_PUT_AK",
+            "secret_key": "CLI_DM_PUT_SK"
+        })
+        .to_string(),
+    );
+    let pass_file = tmp.path().join("pass.txt");
+    write_test_secret_file(&pass_file, "MbAndPutDatamapModePass!2026\n");
+    let src_file = tmp.path().join("sample.bin");
+    std::fs::write(&src_file, b"hello-datamap-mode-payload").expect("write sample");
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.credentials_file = Some(creds_file.clone());
+    args.passphrase_file = Some(pass_file.clone());
+
+    // 1. mb --datamap-mode tenant-sealed fails closed without vault key material.
+    let mut no_key_args = args.clone();
+    no_key_args.passphrase_file = None;
+    no_key_args.passphrase_env = Some("S3NOMI_UNSET_TEST_PASS_FOR_MISSING_KEY".to_string());
+    let err = crate::vault_cmds::cmd_mb_with_state(
+        &no_key_args,
+        "s3://no-key-sealed",
+        Some(DataMapModeArg::TenantSealed),
+        Some(&state),
+    )
+    .expect_err("mb --datamap-mode tenant-sealed must fail without vault key");
+    assert_eq!(
+        err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::MissingVaultKey
+    );
+
+    // 2. mb with default mode on a keyed vault enables tenant_sealed; put seals datamap as s3dm1:.
+    crate::vault_cmds::cmd_mb_with_state(&args, "s3://sealed-put-bkt", None, Some(&state))
+        .expect("mb defaults keyed vault to tenant_sealed");
+    crate::vault_cmds::cmd_put(
+        &args,
+        &src_file,
+        "s3://sealed-put-bkt/docs/secret.bin",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+            datamap_mode: Some(DataMapModeArg::TenantSealed),
+        },
+        &state,
+    )
+    .expect("put with tenant-sealed");
+
+    {
+        let store = srv.store.lock().expect("lock");
+        let sealed_put_req = store
+            .requests
+            .iter()
+            .find(|(m, p, _, _)| {
+                m == "PUT"
+                    && p.starts_with("/sealed-put-bkt/")
+                    && !p.contains(".s3nomi-")
+                    && !p.contains("canary")
+            })
+            .expect("sealed put request recorded");
+        assert!(
+            sealed_put_req.3.contains_key("x-s3nomi-datamap-pubkey"),
+            "tenant-sealed put must send x-s3nomi-datamap-pubkey"
+        );
+        let obj = store
+            .objects
+            .iter()
+            .find(|((b, k), _)| {
+                b == "sealed-put-bkt" && !k.starts_with(".s3nomi-") && !k.contains("canary")
+            })
+            .and_then(|(_, vers)| vers.last())
+            .expect("sealed object stored");
+        assert!(
+            obj.datamap.starts_with("autonomi-sealed://s3dm1:"),
+            "expected sealed s3dm1: datamap, got {}",
+            obj.datamap
+        );
+    }
+
+    // 3. Downgrading non-empty tenant_sealed bucket to gateway-interop returns 409 conflict.
+    let conflict_err = crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::GatewayInterop {
+            bucket: Some("sealed-put-bkt".to_string()),
+        },
+        Some(&state),
+    )
+    .expect_err("downgrading non-empty tenant_sealed bucket must reject with 409");
+    assert_eq!(
+        conflict_err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::AlreadyExists
+    );
+
+    // 4. put --datamap-mode gateway-interop omits x-s3nomi-datamap-pubkey and commits unsealed autonomi://.
+    crate::vault_cmds::cmd_put(
+        &args,
+        &src_file,
+        "s3://interop-put-bkt/docs/shared.bin",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+            datamap_mode: Some(DataMapModeArg::GatewayInterop),
+        },
+        &state,
+    )
+    .expect("put with gateway-interop");
+
+    {
+        let store = srv.store.lock().expect("lock");
+        let (mode, _, _) = store
+            .datamap_policies
+            .get("interop-put-bkt")
+            .expect("interop policy recorded");
+        assert_eq!(mode, "gateway_interop");
+        let interop_put_req = store
+            .requests
+            .iter()
+            .find(|(m, p, _, _)| {
+                m == "PUT"
+                    && p.starts_with("/interop-put-bkt/")
+                    && !p.contains(".s3nomi-")
+                    && !p.contains("canary")
+            })
+            .expect("interop put request recorded");
+        assert!(
+            !interop_put_req.3.contains_key("x-s3nomi-datamap-pubkey"),
+            "gateway-interop put must omit x-s3nomi-datamap-pubkey"
+        );
+        let obj = store
+            .objects
+            .iter()
+            .find(|((b, k), _)| {
+                b == "interop-put-bkt" && !k.starts_with(".s3nomi-") && !k.contains("canary")
+            })
+            .and_then(|(_, vers)| vers.last())
+            .expect("interop object stored");
+        assert!(
+            obj.datamap.starts_with("autonomi://{"),
+            "expected unsealed autonomi:// datamap, got {}",
+            obj.datamap
+        );
+    }
+}
+
+#[test]
+fn datamap_encryption_gateway_interop_cli_keeps_json_stdout_pure_and_warns_on_stderr() {
+    let tmp = TempDirGuard::new("cli_dm_interop_stdio");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["interop-stdio-bkt".to_string()],
+        ..Default::default()
+    });
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_STDIO_AK",
+            "secret_key": "CLI_STDIO_SK"
+        })
+        .to_string(),
+    );
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.credentials_file = Some(creds_file);
+    args.bucket = Some("interop-stdio-bkt".to_string());
+    args.json = true;
+
+    let (stdout_str, stderr_opt) = crate::vault_cmds::run_datamap_encryption_captured(
+        &args,
+        &DatamapEncryptionCommands::GatewayInterop {
+            bucket: Some("interop-stdio-bkt".to_string()),
+        },
+        Some(&state),
+    )
+    .expect("gateway-interop succeeds");
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout_str).expect("stdout must be pure valid JSON");
+    assert_eq!(parsed["bucket"], "interop-stdio-bkt");
+    assert_eq!(parsed["mode"], "gateway_interop");
+    let stderr_str = stderr_opt.expect("stderr must emit OpSec guidance for gateway-interop");
+    assert!(
+        stderr_str.contains("gateway-interop")
+            && stderr_str.contains("rclone")
+            && stderr_str.contains("restic")
+            && stderr_str.contains("kopia"),
+        "stderr must emit OpSec guidance for gateway-interop, got: {stderr_str}"
+    );
+}
+
+#[test]
+fn put_datamap_mode_gateway_interop_rejects_existing_object_without_mutating_sealed_policy() {
+    let tmp = TempDirGuard::new("cli_dm_no_overwrite");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["sealed-existing-bkt".to_string()],
+        seal_datamap_when_pubkey_present: true,
+        ..Default::default()
+    });
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_DM_NO_OV_AK",
+            "secret_key": "CLI_DM_NO_OV_SK"
+        })
+        .to_string(),
+    );
+    let pass_file = tmp.path().join("pass.txt");
+    write_test_secret_file(&pass_file, "NoOverwriteSealedPass!2026\n");
+    let src_file = tmp.path().join("doc.bin");
+    std::fs::write(&src_file, b"original-sealed-object").expect("write sample");
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.credentials_file = Some(creds_file);
+    args.passphrase_file = Some(pass_file);
+
+    crate::vault_cmds::cmd_put(
+        &args,
+        &src_file,
+        "s3://sealed-existing-bkt/docs/item.bin",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+            datamap_mode: Some(DataMapModeArg::TenantSealed),
+        },
+        &state,
+    )
+    .expect("initial tenant-sealed upload succeeds");
+
+    let puts_before = srv
+        .store
+        .lock()
+        .expect("lock")
+        .requests
+        .iter()
+        .filter(|(m, p, _, _)| m == "PUT" && p == "/_s3nomi/datamap-key/sealed-existing-bkt")
+        .count();
+
+    let err = crate::vault_cmds::cmd_put(
+        &args,
+        &src_file,
+        "s3://sealed-existing-bkt/docs/item.bin",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+            datamap_mode: Some(DataMapModeArg::GatewayInterop),
+        },
+        &state,
+    )
+    .expect_err("non-overwrite put over existing object must reject");
+    assert_eq!(
+        err.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::AlreadyExists
+    );
+
+    let store = srv.store.lock().expect("lock");
+    let puts_after = store
+        .requests
+        .iter()
+        .filter(|(m, p, _, _)| m == "PUT" && p == "/_s3nomi/datamap-key/sealed-existing-bkt")
+        .count();
+    assert_eq!(
+        puts_after, puts_before,
+        "rejected non-overwrite put must issue 0 PUT /_s3nomi/datamap-key calls"
+    );
+    let (mode, _, _) = store
+        .datamap_policies
+        .get("sealed-existing-bkt")
+        .expect("sealed policy preserved");
+    assert_eq!(mode, "tenant_sealed");
+}
+
+#[test]
+fn put_datamap_mode_with_wrong_passphrase_fails_canary_before_mutating_policy() {
+    let tmp = TempDirGuard::new("cli_dm_wrong_pass");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["canary-guard-bkt".to_string()],
+        seal_datamap_when_pubkey_present: true,
+        ..Default::default()
+    });
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_DM_WP_AK",
+            "secret_key": "CLI_DM_WP_SK"
+        })
+        .to_string(),
+    );
+    let good_pass = tmp.path().join("good_pass.txt");
+    write_test_secret_file(&good_pass, "CorrectVaultPass!2026\n");
+    let bad_pass = tmp.path().join("bad_pass.txt");
+    write_test_secret_file(&bad_pass, "WrongVaultPass!2026\n");
+    let src_file = tmp.path().join("payload.bin");
+    std::fs::write(&src_file, b"canary-protected-data").expect("write payload");
+
+    let mut good_args = test_global_args(&srv.url(), &state_dir);
+    good_args.credentials_file = Some(creds_file.clone());
+    good_args.passphrase_file = Some(good_pass);
+    crate::vault_cmds::cmd_put(
+        &good_args,
+        &src_file,
+        "s3://canary-guard-bkt/docs/initial.bin",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+            datamap_mode: Some(DataMapModeArg::TenantSealed),
+        },
+        &state,
+    )
+    .expect("initial upload creates vault canary");
+
+    let puts_before = srv
+        .store
+        .lock()
+        .expect("lock")
+        .requests
+        .iter()
+        .filter(|(m, p, _, _)| m == "PUT" && p == "/_s3nomi/datamap-key/canary-guard-bkt")
+        .count();
+
+    let mut bad_args = test_global_args(&srv.url(), &state_dir);
+    bad_args.credentials_file = Some(creds_file);
+    bad_args.passphrase_file = Some(bad_pass);
+
+    for mode in [DataMapModeArg::TenantSealed, DataMapModeArg::GatewayInterop] {
+        let err = crate::vault_cmds::cmd_put(
+            &bad_args,
+            &src_file,
+            "s3://canary-guard-bkt/docs/new-item.bin",
+            crate::vault_cmds::PutOptions {
+                standalone: false,
+                sync: true,
+                verify_on_commit: false,
+                overwrite: false,
+                datamap_mode: Some(mode),
+            },
+            &state,
+        )
+        .expect_err("wrong passphrase must fail canary verification before policy mutation");
+        assert!(
+            matches!(
+                err.code,
+                rust_lib_s3nomi_app::errors::S3nomiErrorCode::VaultPassphraseMismatch
+                    | rust_lib_s3nomi_app::errors::S3nomiErrorCode::VaultTenantMismatch
+                    | rust_lib_s3nomi_app::errors::S3nomiErrorCode::AuthFailed
+            ),
+            "unexpected error code for wrong passphrase: {:?}",
+            err.code
+        );
+    }
+
+    let store = srv.store.lock().expect("lock");
+    let puts_after = store
+        .requests
+        .iter()
+        .filter(|(m, p, _, _)| m == "PUT" && p == "/_s3nomi/datamap-key/canary-guard-bkt")
+        .count();
+    assert_eq!(
+        puts_after, puts_before,
+        "wrong-passphrase put attempts must issue 0 PUT /_s3nomi/datamap-key calls"
+    );
+}
+
+#[test]
+fn put_datamap_mode_gateway_interop_initializes_empty_bucket_cleanly() {
+    let tmp = TempDirGuard::new("cli_dm_empty_interop");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["brand-new-interop".to_string()],
+        seal_datamap_when_pubkey_present: true,
+        ..Default::default()
+    });
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_DM_EMPTY_AK",
+            "secret_key": "CLI_DM_EMPTY_SK"
+        })
+        .to_string(),
+    );
+    let pass_file = tmp.path().join("pass.txt");
+    write_test_secret_file(&pass_file, "EmptyInteropPass!2026\n");
+    let src_file = tmp.path().join("interop.bin");
+    std::fs::write(&src_file, b"brand-new-interop-content").expect("write interop file");
+
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.credentials_file = Some(creds_file);
+    args.passphrase_file = Some(pass_file);
+
+    crate::vault_cmds::cmd_put(
+        &args,
+        &src_file,
+        "s3://brand-new-interop/data/file.bin",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: false,
+            datamap_mode: Some(DataMapModeArg::GatewayInterop),
+        },
+        &state,
+    )
+    .expect("gateway-interop put on empty bucket initializes cleanly");
+
+    let store = srv.store.lock().expect("lock");
+    let (mode, pk, _) = store
+        .datamap_policies
+        .get("brand-new-interop")
+        .expect("gateway_interop policy recorded");
+    assert_eq!(mode, "gateway_interop");
+    assert!(pk.is_none());
+    let obj = store
+        .objects
+        .iter()
+        .find(|((b, k), _)| {
+            b == "brand-new-interop" && !k.starts_with(".s3nomi-") && !k.contains("canary")
+        })
+        .and_then(|(_, vers)| vers.last())
+        .expect("interop object uploaded");
+    assert!(
+        obj.datamap.starts_with("autonomi://{"),
+        "expected unsealed autonomi:// datamap on empty gateway_interop bucket, got {}",
+        obj.datamap
+    );
+}
+
+#[test]
+fn datamap_encryption_status_fails_closed_on_spoofed_error_body_text_and_accepts_codeless_404() {
+    let tmp = TempDirGuard::new("cli_dm_strict_http");
+    let state_dir = tmp.path().join("state");
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let srv = MockServer::start(MockStore {
+        buckets: vec!["strict-http-bkt".to_string()],
+        ..Default::default()
+    });
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "access_key": "CLI_DM_STRICT_AK",
+            "secret_key": "CLI_DM_STRICT_SK"
+        })
+        .to_string(),
+    );
+    let mut args = test_global_args(&srv.url(), &state_dir);
+    args.credentials_file = Some(creds_file);
+    args.bucket = Some("strict-http-bkt".to_string());
+    args.json = true;
+
+    // HTTP 500 JSON echoing "NotImplemented" / "returned status 404" must fail closed.
+    srv.store.lock().expect("lock").datamap_key_error_override = Some((
+        500,
+        "InternalError".to_string(),
+        "Upstream said NotImplemented and returned status 404".to_string(),
+    ));
+    let err_500 = crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Status { bucket: None },
+        Some(&state),
+    )
+    .expect_err("HTTP 500 echoing NotImplemented/404 must fail closed");
+    assert_ne!(
+        err_500.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::NotFound
+    );
+
+    // HTTP 403 JSON echoing "NotImplemented" / "MethodNotAllowed" / "returned status 404" must fail closed.
+    srv.store.lock().expect("lock").datamap_key_error_override = Some((
+        403,
+        "AccessDenied".to_string(),
+        "NotImplemented MethodNotAllowed returned status 404".to_string(),
+    ));
+    let err_403 = crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Status { bucket: None },
+        Some(&state),
+    )
+    .expect_err("HTTP 403 echoing NotImplemented/404 must fail closed");
+    assert_eq!(
+        err_403.code,
+        rust_lib_s3nomi_app::errors::S3nomiErrorCode::AuthFailed
+    );
+
+    // Codeless JSON 404 omits empty `()` and parses as Some((404, None)) -> unconfigured.
+    srv.store.lock().expect("lock").datamap_key_error_override =
+        Some((404, String::new(), "bucket not found".to_string()));
+    crate::vault_cmds::cmd_datamap_encryption_with_state(
+        &args,
+        &DatamapEncryptionCommands::Status { bucket: None },
+        Some(&state),
+    )
+    .expect("codeless JSON 404 must map cleanly to unconfigured");
+}
+
+#[test]
+fn guardian_mint_plain_matrix_exports_brand_free_svg() {
+    use clap::Parser;
+
+    let tmp = TempDirGuard::new("cli_guardian_plain_matrix");
+    let state_dir = tmp.path().join("state");
+    let out_dir = tmp.path().join("cards");
+    let kvk = [0x58u8; 32];
+
+    let kvk_file = tmp.path().join("kvk.hex");
+    write_test_secret_file(&kvk_file, hex::encode(kvk));
+    let creds_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &creds_file,
+        serde_json::json!({
+            "endpoint": "https://s3.s3nomi.net",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-cli",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_PLAIN_MATRIX_SECRET"
+        })
+        .to_string(),
+    );
+
+    let parsed = crate::cli::Cli::try_parse_from([
+        "s3nomi-cli",
+        "--credentials-file",
+        creds_file.to_str().expect("creds path utf8"),
+        "--state-dir",
+        state_dir.to_str().expect("state path utf8"),
+        "guardian",
+        "mint",
+        "--keyless-vault-key-file",
+        kvk_file.to_str().expect("kvk path utf8"),
+        "--threshold",
+        "2",
+        "--total",
+        "3",
+        "--out-dir",
+        out_dir.to_str().expect("out path utf8"),
+        "--plain-matrix",
+    ])
+    .expect("parse guardian mint --plain-matrix");
+
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+    let crate::cli::Commands::Guardian { action } = parsed.command else {
+        panic!("expected guardian subcommand");
+    };
+    crate::guardian_cmds::cmd_guardian(&parsed.global, &action, &state)
+        .expect("mint guardian shares with --plain-matrix");
+
+    let plain_svg = out_dir.join("share-1-plain-matrix.svg");
+    let fridge_svg = out_dir.join("share-1-fridge-sheet.svg");
+    assert!(plain_svg.exists(), "Expected plain matrix SVG");
+    assert!(
+        !fridge_svg.exists(),
+        "Did not expect labeled fridge sheet when --plain-matrix is set"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&plain_svg)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let svg_raw = std::fs::read_to_string(&plain_svg).expect("read plain matrix svg");
+    assert!(!svg_raw.contains("<text"));
+    assert!(!svg_raw.contains("<title"));
+    let svg_lower = svg_raw
+        .replace(r#"xmlns="http://www.w3.org/2000/svg""#, "")
+        .to_ascii_lowercase();
+    for forbidden in ["s3nomi", "guardian", "claim", "vault", "safe", "://"] {
+        assert!(
+            !svg_lower.contains(forbidden),
+            "plain matrix SVG must not contain {forbidden:?}: {svg_raw}"
+        );
+    }
+    assert!(!svg_raw.contains("cli-test-tenant"));
+    assert!(!svg_raw.contains("CLI_TEST_AK"));
+    assert!(!svg_raw.contains("CLI_PLAIN_MATRIX_SECRET"));
+    assert!(!svg_raw.contains(&hex::encode(kvk)));
+}
+
+#[test]
+fn format_maintenance_advisory_line_shows_zulu_window_and_manifest_export_reminder_without_pii() {
+    use rust_lib_s3nomi_app::api::client::{MaintenanceWindowState, MaintenanceWindowStatus};
+
+    let active = MaintenanceWindowStatus {
+        state: MaintenanceWindowState::Active,
+        notice_id: "cli-maint-1".to_string(),
+        revision: 1,
+        starts_at_zulu: "2026-10-01T02:00:00Z".to_string(),
+        ends_at_zulu: "2026-10-01T04:00:00Z".to_string(),
+        announced_at_zulu: "2026-09-30T12:00:00Z".to_string(),
+        cleared_at_zulu: None,
+        reason_code: "scheduled_maintenance".to_string(),
+        operator_note: Some("SECRET_OPERATOR_NOTE_SHOULD_NOT_LEAK".to_string()),
+        summary: "Scheduled upgrade".to_string(),
+        backup_manifests_reminder: true,
+        manifest_backup_guidance: "Back up manifests offline.".to_string(),
+    };
+    let line = crate::output::format_maintenance_advisory_line(&active)
+        .expect("active maintenance must format advisory line");
+    assert!(line.contains("2026-10-01T02:00:00Z"));
+    assert!(line.contains("2026-10-01T04:00:00Z"));
+    assert!(line.contains("s3nomi-cli manifest export"));
+    assert!(line.contains("offline"));
+    assert!(!line.contains("SECRET_OPERATOR_NOTE_SHOULD_NOT_LEAK"));
+
+    let mut cleared = active;
+    cleared.state = MaintenanceWindowState::AllClear;
+    cleared.cleared_at_zulu = Some("2026-10-01T04:05:00Z".to_string());
+    assert!(crate::output::format_maintenance_advisory_line(&cleared).is_none());
+}
+
+#[test]
+fn cli_status_ls_put_and_notices_observe_active_maintenance_until_all_clear() {
+    use clap::Parser;
+    use rust_lib_s3nomi_app::api::client::MaintenanceWindowState;
+
+    let tmp = TempDirGuard::new("cli-maint-cmds");
+    let state_dir = tmp.path().join("state");
+    let mut store = MockStore::default();
+    store.buckets.push("vault-cli".to_string());
+    store.maintenance_header = Some(
+        "active;id=cli-win-1;rev=1;start=2026-10-15T01:00:00Z;end=2026-10-15T03:00:00Z;backup_manifests=true"
+            .to_string(),
+    );
+    store.maintenance_json = Some(serde_json::json!({
+        "state": "active",
+        "notice_id": "cli-win-1",
+        "revision": 1,
+        "starts_at_zulu": "2026-10-15T01:00:00Z",
+        "ends_at_zulu": "2026-10-15T03:00:00Z",
+        "announced_at_zulu": "2026-10-14T18:00:00Z",
+        "cleared_at_zulu": null,
+        "reason_code": "scheduled_maintenance",
+        "backup_manifests_reminder": true,
+        "summary": "Scheduled maintenance window",
+        "manifest_backup_guidance": "Export bucket coordinate manifests offline."
+    }));
+    store.notices.push(AccountNoticeItem {
+        notice_id: "ntc-cli-1".to_string(),
+        created_at_ms: 1_700_000_000_000,
+        kind: "account_status".to_string(),
+        share_id: None,
+        bucket: None,
+        reason_code: None,
+        restore_eligible_after_ms: None,
+        acknowledged: false,
+    });
+    let srv = MockServer::start(store);
+
+    let cred_file = tmp.path().join("creds.json");
+    write_test_secret_file(
+        &cred_file,
+        serde_json::json!({
+            "endpoint": srv.url(),
+            "region": "us-east-1",
+            "tenant": "cli-test-tenant",
+            "bucket": "vault-cli",
+            "access_key": "CLI_TEST_AK",
+            "secret_key": "CLI_TEST_SK",
+            "passphrase": "cli-maint-passphrase"
+        })
+        .to_string(),
+    );
+
+    let parsed = crate::cli::Cli::try_parse_from([
+        "s3nomi-cli",
+        "--json",
+        "--path-mode",
+        "cleartext",
+        "--credentials-file",
+        cred_file.to_str().expect("creds path utf8"),
+        "--state-dir",
+        state_dir.to_str().expect("state path utf8"),
+        "status",
+    ])
+    .expect("parse cli global args");
+    let args = parsed.global;
+    let state = crate::auth::CliStateStore::open(Some(&state_dir)).expect("open state");
+
+    let local_file = tmp.path().join("sample.txt");
+    std::fs::write(&local_file, b"encrypted maintenance payload").expect("write sample");
+
+    crate::vault_cmds::cmd_put(
+        &args,
+        &local_file,
+        "s3://vault-cli/sample.txt",
+        crate::vault_cmds::PutOptions {
+            standalone: false,
+            sync: true,
+            verify_on_commit: false,
+            overwrite: true,
+            datamap_mode: None,
+        },
+        &state,
+    )
+    .expect("cmd_put succeeds during active maintenance");
+    assert_eq!(
+        rust_lib_s3nomi_app::s3_client::get_maintenance_status_for_endpoint(&srv.url())
+            .map(|s| s.state),
+        Some(MaintenanceWindowState::Active)
+    );
+
+    crate::vault_cmds::cmd_ls_with_state(&args, Some("s3://vault-cli/"), false, Some(&state))
+        .expect("cmd_ls succeeds during active maintenance");
+    crate::vault_cmds::cmd_status(&args, Some("s3://vault-cli"), &state)
+        .expect("cmd_status succeeds during active maintenance");
+    crate::vault_cmds::cmd_notices_with_state(&args, Some("ntc-cli-1"), Some(&state))
+        .expect("cmd_notices succeeds during active maintenance");
+
+    // Acknowledging the notice must NOT clear the active maintenance window.
+    let active_after_ack =
+        rust_lib_s3nomi_app::s3_client::get_maintenance_status_for_endpoint(&srv.url())
+            .expect("maintenance stays cached");
+    assert_eq!(active_after_ack.state, MaintenanceWindowState::Active);
+    assert_eq!(active_after_ack.starts_at_zulu, "2026-10-15T01:00:00Z");
+    assert_eq!(active_after_ack.ends_at_zulu, "2026-10-15T03:00:00Z");
+    let line = crate::output::format_maintenance_advisory_line(&active_after_ack)
+        .expect("advisory line stays active");
+    assert!(line.contains("2026-10-15T01:00:00Z"));
+    assert!(line.contains("2026-10-15T03:00:00Z"));
+    assert!(line.contains("s3nomi-cli manifest export"));
+
+    // Transition to explicit all_clear and confirm CLI sees cleared state.
+    {
+        let mut st = srv.store.lock().expect("lock");
+        st.maintenance_header =
+            Some("all_clear;id=cli-win-1;rev=2;cleared=2026-10-15T03:10:00Z".to_string());
+        st.maintenance_json = Some(serde_json::json!({
+            "state": "all_clear",
+            "notice_id": "cli-win-1",
+            "revision": 2,
+            "starts_at_zulu": "2026-10-15T01:00:00Z",
+            "ends_at_zulu": "2026-10-15T03:00:00Z",
+            "announced_at_zulu": "2026-10-14T18:00:00Z",
+            "cleared_at_zulu": "2026-10-15T03:10:00Z",
+            "reason_code": "scheduled_maintenance",
+            "backup_manifests_reminder": false,
+            "summary": "All clear",
+            "manifest_backup_guidance": ""
+        }));
+    }
+    crate::vault_cmds::cmd_notices_with_state(&args, None, Some(&state))
+        .expect("cmd_notices observes all_clear");
+    let cleared = rust_lib_s3nomi_app::s3_client::get_maintenance_status_for_endpoint(&srv.url())
+        .expect("all_clear cached");
+    assert_eq!(cleared.state, MaintenanceWindowState::AllClear);
+    assert!(crate::output::format_maintenance_advisory_line(&cleared).is_none());
 }

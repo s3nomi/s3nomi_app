@@ -47,7 +47,9 @@ pub(crate) fn classify_s3_xml_error_code(status: u16, s3_code: &str) -> S3nomiEr
         "InvalidBucketName" => S3nomiErrorCode::InvalidBucketName,
         "KeyTooLongError" | "InvalidKey" => S3nomiErrorCode::InvalidObjectKey,
         "EntityTooLarge" | "MaxMessageLengthExceeded" => S3nomiErrorCode::ObjectTooLargeForBuffer,
-        "BucketAlreadyExists" | "BucketAlreadyOwnedByYou" => S3nomiErrorCode::AlreadyExists,
+        "BucketAlreadyExists" | "BucketAlreadyOwnedByYou" | "BucketDataMapPolicyConflict" => {
+            S3nomiErrorCode::AlreadyExists
+        }
         _ => match status {
             401 | 403 => S3nomiErrorCode::AuthFailed,
             404 => S3nomiErrorCode::NotFound,

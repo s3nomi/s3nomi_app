@@ -7,7 +7,7 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
 ## 1. Core Architectural & Code Hygiene Mandates
 
 1. **Thin FRB Facade & Pure-Rust Domain Core:**
-   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{claim_pairing,crypto_v3,fs_security,guardian_recovery,local_daemon,local_profile,oob_read,s3_client,session_core,transfer_engine,updater}/` and `rust/src/utc_time.rs` (plus `rust/s3nomi_inspection/`, `rust/s3nomi_cli/`, `rust/s3nomi_loader_verify/`, `rust/s3nomi_frb_stub/`, and `rust/s3nomi_oob_wasm/`).
+   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{claim_pairing,crypto_v3,fs_security,guardian_recovery,local_daemon,local_profile,oob_read,s3_client,session_core,transfer_engine,updater}/` and `rust/src/utc_time.rs` (plus `rust/s3nomi_cli/`, `rust/s3nomi_loader_verify/`, `rust/s3nomi_frb_stub/`, and `rust/s3nomi_oob_wasm/`).
    - **Never** hand-edit generated files (`rust/src/frb_generated.rs`, `lib/src/rust/**`, or `lib/src/l10n/app_localizations*.dart`). Regenerate them via `./tool/dev.sh codegen` (and `./tool/dev.sh wasm` whenever `rust/src/api/*` changes).
 2. **Decoupled UI Package Imports (Enforced by CI):**
    - Hand-written Dart files in `lib/`, `test/`, `integration_test/`, and `test_driver/` must import `package:material_ui/material_ui.dart` and `package:cupertino_ui/cupertino_ui.dart` (plus `package:fluent_ui/fluent_ui.dart` where needed) — **never** `package:flutter/material.dart` or `package:flutter/cupertino.dart` (enforced by [`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)).

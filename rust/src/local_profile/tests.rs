@@ -36,9 +36,29 @@ fn test_kit_codec_claim_conn_rotate_json_token_qr_and_validation() {
     );
 
     let qr = claim.to_claim_qr_uri().expect("qr uri");
-    assert!(qr.starts_with("s3nomi://claim/v1#"));
+    assert!(is_opaque_qr_base32_token_shape(&qr));
+    assert!(qr
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || matches!(b, b'2'..=b'7')));
     assert_eq!(
         ParsedRecoveryKitV1::parse_str(&format!("  {}  ", qr.as_str())).expect("parse qr"),
+        claim
+    );
+    assert_eq!(
+        ParsedRecoveryKitV1::parse_str(&qr.to_ascii_lowercase()).expect("parse lowercase qr"),
+        claim
+    );
+
+    // Legacy s3nomi://claim/v1# URI remains fully decodable for previously printed kits.
+    let legacy_claim_uri = format!(
+        "{}{}",
+        KIT_QR_URI_PREFIX_V1,
+        token
+            .strip_prefix(KIT_TOKEN_PREFIX_V1)
+            .expect("setup token prefix")
+    );
+    assert_eq!(
+        ParsedRecoveryKitV1::parse_str(&legacy_claim_uri).expect("parse legacy claim uri"),
         claim
     );
 
@@ -262,4 +282,75 @@ fn test_local_profile_passphrase_guard_and_sealed_profile_anti_downgrade() {
     let fp2 = compute_vault_fingerprint(&mk);
     assert_eq!(fp1, fp2);
     assert_eq!(fp1.split('-').count(), 3);
+}
+
+#[test]
+fn opaque_claim_qr_hides_brand_url_and_json_fields_even_after_base32_decode() {
+    let claim = sample_claim_kit();
+    let qr = claim.to_claim_qr_uri().expect("claim qr");
+    assert!(is_opaque_qr_base32_token_shape(&qr));
+    assert!(qr
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || matches!(b, b'2'..=b'7')));
+
+    let lower_qr = qr.to_ascii_lowercase();
+    for forbidden in ["s3nomi", "guardian", "claim", "vault", "safe", "://"] {
+        assert!(
+            !lower_qr.contains(forbidden),
+            "emitted claim QR leaked {forbidden:?}"
+        );
+    }
+
+    let decoded_raw = decode_rfc4648_base32_nopad_bounded_zeroizing(&qr, MAX_KIT_INPUT_BYTES)
+        .expect("base32 decode");
+    let decoded_lossy = String::from_utf8_lossy(&decoded_raw).to_ascii_lowercase();
+    for forbidden in [
+        "s3nomi",
+        "guardian",
+        "claim",
+        "vault",
+        "safe",
+        "://",
+        "https",
+        "alice-vault",
+        "family-archive",
+        "akia_keyless_01",
+        "sk_secret_keyless_01",
+        "\"v\":",
+        "\"m\":",
+        "\"ep\":",
+        "\"tid\":",
+        "\"bkt\":",
+        "\"ak\":",
+        "\"sk\":",
+        "\"vk\":",
+        "\"pm\":",
+    ] {
+        assert!(
+            !decoded_lossy.contains(forbidden),
+            "Base32-decoded claim QR bytes leaked {forbidden:?}"
+        );
+    }
+
+    // Distinct kits share zero prefix bytes due to synthetic-IV per-payload salt.
+    let mut other = sample_claim_kit();
+    other.vault_key = Some([0x5Eu8; 32]);
+    let other_qr = other.to_claim_qr_uri().expect("other claim qr");
+    assert_ne!(&qr[..8], &other_qr[..8]);
+
+    // Flipping any Base32 character fails closed.
+    let mut tampered = qr.to_string();
+    let idx = tampered.len() / 2;
+    let replacement = if tampered.as_bytes()[idx] == b'A' {
+        'B'
+    } else {
+        'A'
+    };
+    tampered.replace_range(idx..idx + 1, &replacement.to_string());
+    assert!(ParsedRecoveryKitV1::parse_str(&tampered).is_err());
+
+    // Guardian-domain opaque QR token is rejected by claim kit parser.
+    let json_bytes = claim.to_canonical_json_bytes().expect("claim json");
+    let wrong_domain = encode_opaque_qr_base32(&json_bytes, OPAQUE_QR_GUARDIAN_DOMAIN);
+    assert!(ParsedRecoveryKitV1::parse_str(&wrong_domain).is_err());
 }

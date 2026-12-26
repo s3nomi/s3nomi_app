@@ -59,7 +59,7 @@ Before tagging `v<VER>` (`<VER>+<BUILD>`), bump all lockstep version declaration
 - `pubspec.yaml` (`version: <VER>+<BUILD>`)
 - `lib/src/utils/diagnostic_logger.dart` (`AppDiagnosticLogger.appVersion = '<VER>+<BUILD>'`)
 - `windows/runner/Runner.rc` (`VERSION_AS_NUMBER` and `VERSION_AS_STRING`)
-- `rust/Cargo.toml`, `rust/s3nomi_cli/Cargo.toml`, `rust/s3nomi_frb_stub/Cargo.toml`, `rust/s3nomi_inspection/Cargo.toml`, `rust/s3nomi_loader_verify/Cargo.toml`, and `rust/s3nomi_oob_wasm/Cargo.toml`
+- `rust/Cargo.toml`, `rust/s3nomi_cli/Cargo.toml`, `rust/s3nomi_frb_stub/Cargo.toml`, `rust/s3nomi_loader_verify/Cargo.toml`, and `rust/s3nomi_oob_wasm/Cargo.toml`
 
 Then rebuild WASM bundles (updating `web/pkg/package.json`, `web/pkg-oob/package.json`, and `web/web-assets-manifest.json`), rebuild `s3nomi-cli`, run formatting, CI, and browser E2E checks, and reclaim build artifacts with `cargo sweep`:
 ```bash

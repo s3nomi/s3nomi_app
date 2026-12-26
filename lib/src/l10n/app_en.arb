@@ -855,14 +855,9 @@
   "@randomPayloadPlaceholder": {
     "description": "Read-only text field placeholder shown after generating a 4096-byte CSPRNG binary stream in Payload Studio."
   },
-  "generatedRandomPayloadAnnouncement": "Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with s3nomi policy.",
+  "generatedRandomPayloadAnnouncement": "Generated 4096 bytes pseudo-random CSPRNG binary stream and sealed in S3N v3 envelope. Ready for upload.",
   "@generatedRandomPayloadAnnouncement": {
-    "description": "Screen-reader announcement spoken after generating CSPRNG bytes and computing compliant Shannon entropy.",
-    "placeholders": {
-      "entropy": {
-        "type": "String"
-      }
-    }
+    "description": "Screen-reader announcement spoken after generating CSPRNG bytes and sealing them in an S3N v3 envelope."
   },
   "failedGenerateRandomBytesError": "Failed to generate random bytes: {error}",
   "@failedGenerateRandomBytesError": {
@@ -930,14 +925,9 @@
       }
     }
   },
-  "payloadEncryptedAnnouncement": "Payload encrypted with ChaCha20-Poly1305 using fresh CSPRNG nonce. Shannon entropy updated to {entropy} bits per byte. Zero-knowledge requirements satisfied.",
+  "payloadEncryptedAnnouncement": "Payload encrypted with ChaCha20-Poly1305 S3N v3 envelope using fresh CSPRNG nonce. Ready for upload.",
   "@payloadEncryptedAnnouncement": {
-    "description": "Screen-reader announcement spoken after sealing a Payload Studio buffer with ChaCha20-Poly1305.",
-    "placeholders": {
-      "entropy": {
-        "type": "String"
-      }
-    }
+    "description": "Screen-reader announcement spoken after sealing a Payload Studio buffer in an S3N v3 ChaCha20-Poly1305 envelope."
   },
   "encryptionErrorSnackbar": "Encryption error: {error}",
   "@encryptionErrorSnackbar": {
@@ -965,10 +955,6 @@
         "type": "String"
       }
     }
-  },
-  "cannotUploadLowEntropySnackbar": "Cannot upload: s3nomi policy mandates Shannon entropy >= 7.9!",
-  "@cannotUploadLowEntropySnackbar": {
-    "description": "Policy error snackbar shown when attempting to upload unencrypted data with Shannon entropy below 7.9."
   },
   "invalidObjectKeySnackbar": "Invalid object key: {error}",
   "@invalidObjectKeySnackbar": {
@@ -1019,7 +1005,7 @@
   },
   "payloadStudioSamplePlaintext": "This is plaintext company data that must never be sent in the clear.",
   "@payloadStudioSamplePlaintext": {
-    "description": "Initial sample plaintext seeded in Cryptographic Payload Studio to demonstrate low-entropy policy blocking."
+    "description": "Initial sample plaintext seeded in Cryptographic Payload Studio for always-on S3N v3 envelope sealing."
   },
   "payloadDataSemantic": "Payload data and text input",
   "@payloadDataSemantic": {
@@ -1080,51 +1066,6 @@
       }
     }
   },
-  "entropyCompliantSemanticSuffix": "Payload is compliant with s3nomi zero-knowledge policy",
-  "@entropyCompliantSemanticSuffix": {
-    "description": "Semantic clause stating the payload satisfies the s3nomi zero-knowledge Shannon entropy threshold."
-  },
-  "entropyWarningSemanticSuffix": "Warning: Entropy is below 7.9. s3nomi will reject this payload with HTTP 403 AccessDenied",
-  "@entropyWarningSemanticSuffix": {
-    "description": "Semantic warning clause stating entropy is below 7.9 and will be rejected with HTTP 403 AccessDenied."
-  },
-  "entropyInspectionSemantic": "Shannon entropy inspection: {entropy} out of 8.0 bits per byte. {statusSuffix}",
-  "@entropyInspectionSemantic": {
-    "description": "Live-region accessibility summary reporting exact Shannon entropy bits per byte and policy compliance.",
-    "placeholders": {
-      "entropy": {
-        "type": "String"
-      },
-      "statusSuffix": {
-        "type": "String"
-      }
-    }
-  },
-  "shannonEntropyInspectionLabel": "Shannon Entropy Inspection:",
-  "@shannonEntropyInspectionLabel": {
-    "description": "Card heading for the live Shannon entropy gauge inside Cryptographic Payload Studio."
-  },
-  "entropyBitsPerByteValue": "{entropy} / 8.0000 bits/byte",
-  "@entropyBitsPerByteValue": {
-    "description": "Numeric readout displaying measured Shannon entropy out of 8.0000 bits per byte.",
-    "placeholders": {
-      "entropy": {
-        "type": "String"
-      }
-    }
-  },
-  "entropyProgressMeterSemantic": "Shannon entropy progress meter",
-  "@entropyProgressMeterSemantic": {
-    "description": "Accessibility label for the linear progress meter visualizing Shannon entropy."
-  },
-  "entropyBelowThresholdWarning": "Entropy is below 7.9! s3nomi will reject this payload with HTTP 403 AccessDenied.",
-  "@entropyBelowThresholdWarning": {
-    "description": "Inline warning message explaining that s3nomi rejects payloads with Shannon entropy below 7.9."
-  },
-  "entropyCompliantSuccess": "Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.",
-  "@entropyCompliantSuccess": {
-    "description": "Inline success message confirming that payload Shannon entropy is at least 7.9 bits per byte."
-  },
   "encryptInRustSemantic": "Encrypt payload in Rust using ChaCha20-Poly1305",
   "@encryptInRustSemantic": {
     "description": "Accessibility label for the button that encrypts the studio buffer in Rust with ChaCha20-Poly1305."
@@ -1177,11 +1118,7 @@
   },
   "commitUploadSemantic": "Commit upload to s3nomi gateway",
   "@commitUploadSemantic": {
-    "description": "Accessibility label for the enabled Commit Upload button when entropy policy is satisfied."
-  },
-  "cannotUploadEntropyBelowThresholdSemantic": "Cannot upload: Shannon entropy below 7.9",
-  "@cannotUploadEntropyBelowThresholdSemantic": {
-    "description": "Accessibility label explaining why the Commit Upload button is disabled when entropy is below 7.9."
+    "description": "Accessibility label for the enabled Commit Upload button when a payload is ready to seal and upload."
   },
   "commitUploadButton": "Commit Upload to s3nomi",
   "@commitUploadButton": {
@@ -1632,9 +1569,9 @@
   "@payloadStudioOptionTitle": {
     "description": "Option title in the upload picker that launches Cryptographic Payload Studio."
   },
-  "payloadStudioOptionSubtitle": "Live Shannon entropy gauge, ChaCha20 encryption & slicing",
+  "payloadStudioOptionSubtitle": "S3N v3 ChaCha20-Poly1305 sealing, BLAKE3 hashing & chunk slicing",
   "@payloadStudioOptionSubtitle": {
-    "description": "Option subtitle highlighting live Shannon entropy inspection, ChaCha20 encryption, and chunk slicing."
+    "description": "Option subtitle highlighting S3N v3 ChaCha20-Poly1305 encryption, BLAKE3 hashing, and chunk slicing."
   },
   "downloadedObjectSnackbar": "Downloaded {key} to {savedPath}",
   "@downloadedObjectSnackbar": {
@@ -2703,7 +2640,7 @@
   },
   "errorNonV3BespokeCiphertext": "Object uses bespoke external pre-encryption instead of an s3nomi v3 vault envelope; use Download Raw Ciphertext to save the raw encrypted file",
   "@errorNonV3BespokeCiphertext": {
-    "description": "Localized summary for S3nomiErrorCode.nonV3BespokeCiphertext when an object lacks the S3N\\x03 magic header and must be downloaded as raw ciphertext."
+    "description": "Localized summary for S3nomiErrorCode.nonV3BespokeCiphertext when an object lacks the S3N v3 magic header and must be downloaded as raw ciphertext."
   },
   "errorInternal": "Unexpected s3nomi operation error",
   "@errorInternal": {
@@ -2839,13 +2776,13 @@
   },
   "downloadRawCiphertextAction": "Download Raw Ciphertext",
   "@downloadRawCiphertextAction": {
-    "description": "Context-menu action on files and folders allowing explicit raw ciphertext download without S3N\\x03 v3 decryption."
+    "description": "Context-menu action on files and folders allowing explicit raw ciphertext download without S3N v3 decryption."
   },
   "forceRawCiphertextDialogTitle": "Non-v3 Ciphertext Detected",
   "@forceRawCiphertextDialogTitle": {
-    "description": "Title of confirmation dialog shown when a default vault download encounters an object lacking the S3N\\x03 v3 header."
+    "description": "Title of confirmation dialog shown when a default vault download encounters an object lacking the S3N v3 header."
   },
-  "forceRawCiphertextDialogBody": "\"{targetName}\" does not carry an S3N\\x03 Vault v3 AEAD envelope (for example, external .age, .gpg, rclone, restic, or SDK pre-encryption). Download the raw encrypted bytes directly from Autonomi to decrypt externally?",
+  "forceRawCiphertextDialogBody": "\"{targetName}\" does not carry an S3N v3 Vault AEAD envelope (for example, external .age, .gpg, rclone, restic, or SDK pre-encryption). Download the raw encrypted bytes directly from Autonomi to decrypt externally?",
   "@forceRawCiphertextDialogBody": {
     "description": "Explanation in the Non-v3 Ciphertext confirmation dialog offering to force-download unwrapped S3 ciphertext bytes.",
     "placeholders": {
@@ -2917,7 +2854,7 @@
   },
   "exportSealedManifestButton": "Export Sealed Manifest (.s3nomi-manifest.v3)",
   "@exportSealedManifestButton": {
-    "description": "Button in SettingsVaultSecuritySection exporting an S3N\\x03 encrypted bucket coordinate manifest."
+    "description": "Button in SettingsVaultSecuritySection exporting an S3N v3 encrypted bucket coordinate manifest."
   },
   "exportNdjsonManifestButton": "Export Plain Manifest (.ndjson)",
   "@exportNdjsonManifestButton": {
@@ -2981,7 +2918,7 @@
   "@offlineRecoveryRawOnlyToggleTitle": {
     "description": "Toggle label enabling Ciphertext Mode for unencrypted offline coordinate manifests."
   },
-  "offlineRecoveryRawOnlyToggleSubtitle": "For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N\\x03 vault passphrase.",
+  "offlineRecoveryRawOnlyToggleSubtitle": "For external bespoke pre-encrypted S3 buckets (.age, .gpg, rclone, restic) without an S3N v3 vault passphrase.",
   "@offlineRecoveryRawOnlyToggleSubtitle": {
     "description": "Helper subtitle beneath the passphrase-free Raw Ciphertext Mode toggle in the Offline Recovery dialog."
   },
@@ -3161,13 +3098,13 @@
   },
   "shareRawCiphertextBadge": "Raw Ciphertext Share Link",
   "@shareRawCiphertextBadge": {
-    "description": "Status badge identifying a share link minted in Raw Ciphertext mode for non-S3N\\x03 objects."
+    "description": "Status badge identifying a share link minted in Raw Ciphertext mode for non-S3N v3 objects."
   },
   "rawCiphertextShareDialogTitle": "Raw Ciphertext Share Link",
   "@rawCiphertextShareDialogTitle": {
-    "description": "Confirmation dialog title shown when creating a share link for an external non-S3N\\x03 pre-encrypted object."
+    "description": "Confirmation dialog title shown when creating a share link for an external non-S3N v3 pre-encrypted object."
   },
-  "rawCiphertextShareDialogBody": "\"{targetName}\" lacks an S3N\\x03 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?",
+  "rawCiphertextShareDialogBody": "\"{targetName}\" lacks an S3N v3 vault envelope header (external bespoke pre-encryption). Creating a Raw Ciphertext Share Link lets recipients download the raw encrypted bytes directly from Autonomi to decrypt externally. Continue?",
   "@rawCiphertextShareDialogBody": {
     "description": "Confirmation dialog message warning that a Raw Ciphertext share link grants access to un-unwrapped external ciphertext.",
     "placeholders": {
@@ -3178,7 +3115,7 @@
   },
   "rawCiphertextShareConfirmButton": "Create Raw Ciphertext Link",
   "@rawCiphertextShareConfirmButton": {
-    "description": "Confirmation button approving creation of a Raw Ciphertext share link for a non-S3N\\x03 object."
+    "description": "Confirmation button approving creation of a Raw Ciphertext share link for a non-S3N v3 object."
   },
   "activeShareLinksHeading": "Active Share Links",
   "@activeShareLinksHeading": {
@@ -3265,13 +3202,13 @@
   "@openShareSaveAsButton": {
     "description": "Secondary action button letting desktop users choose a custom output file path for a received share."
   },
-  "openShareVerifiedV3ModeBadge": "Decrypted (S3N\\x03 Subkey)",
+  "openShareVerifiedV3ModeBadge": "Decrypted (S3N v3 Subkey)",
   "@openShareVerifiedV3ModeBadge": {
-    "description": "Badge shown when an opened share capsule uses a verified per-object S3N\\x03 decryption subkey."
+    "description": "Badge shown when an opened share capsule uses a verified per-object S3N v3 decryption subkey."
   },
   "openShareRawModeWarningBadge": "Raw Ciphertext (External Pre-Encrypted)",
   "@openShareRawModeWarningBadge": {
-    "description": "Warning badge shown when an opened share capsule delivers raw external ciphertext instead of S3N\\x03 plaintext."
+    "description": "Warning badge shown when an opened share capsule delivers raw external ciphertext instead of S3N v3 plaintext."
   },
   "openShareBlake3VerifiedBadge": "BLAKE3 ETag Verified",
   "@openShareBlake3VerifiedBadge": {
@@ -3795,9 +3732,9 @@
   },
   "coldGuardianSharesInputLabel": "Guardian Share URIs or Kit JSON",
   "@coldGuardianSharesInputLabel": {
-    "description": "Text field label for pasting two or more S3NOMI://GUARDIAN/V1 share URIs or guardian kit JSON."
+    "description": "Text field label for pasting two or more scheme-free Base32 guardian share tokens, legacy S3NOMI://GUARDIAN/V1 share URIs, or guardian kit JSON."
   },
-  "coldGuardianSharesInputHint": "Paste 2+ S3NOMI://GUARDIAN/V1/... lines",
+  "coldGuardianSharesInputHint": "Paste 2+ A-Z2-7 QR codes (legacy sheets accepted)",
   "@coldGuardianSharesInputHint": {
     "description": "Hint text inside the Cold Recovery posture guardian shares input field."
   },
@@ -4008,7 +3945,11 @@
   },
   "guardianManualShareUriLabel": "Or Paste Safety Card URI",
   "@guardianManualShareUriLabel": {
-    "description": "Text field label for manually pasting a S3NOMI://GUARDIAN/V1/... safety card URI."
+    "description": "Text field label for manually pasting a scheme-free Base32 safety card token or legacy guardian URI."
+  },
+  "guardianManualShareUriHint": "ABCD2345... (legacy URIs accepted)",
+  "@guardianManualShareUriHint": {
+    "description": "Input hint showing an example scheme-free uppercase Base32 guardian QR token while noting legacy URIs remain accepted."
   },
   "guardianStageShareButton": "Add Safety Card",
   "@guardianStageShareButton": {
@@ -4187,6 +4128,18 @@
   "guardianExportPrintableFridgeSvgButton": "Save Printable Fridge Safety Sheet (.svg)",
   "@guardianExportPrintableFridgeSvgButton": {
     "description": "Export button label saving Share #1 as a printable 21:1 Fridge Safety Card SVG sheet."
+  },
+  "guardianPlainMatrixToggleTitle": "Wall Art / Plain Matrix (.svg)",
+  "@guardianPlainMatrixToggleTitle": {
+    "description": "Switch title in the Guardian setup wizard toggling export of an unbranded plain-matrix SVG sheet."
+  },
+  "guardianPlainMatrixToggleSubtitle": "Exports an unbranded black-on-white QR matrix sheet with no titles, labels, or app identifiers (still scans cleanly inside the app).",
+  "@guardianPlainMatrixToggleSubtitle": {
+    "description": "Switch subtitle explaining that plain-matrix SVG export removes all text labels, titles, and brand identifiers."
+  },
+  "guardianExportPlainMatrixSvgButton": "Save Plain Matrix QR Sheet (.svg)",
+  "@guardianExportPlainMatrixSvgButton": {
+    "description": "Export button label saving Share #1 as an unbranded black-on-white plain-matrix SVG sheet."
   },
   "guardianExportHelperShareFileButton": "Export Card #{index} File",
   "@guardianExportHelperShareFileButton": {
@@ -4624,5 +4577,82 @@
   "activeManifestRecoverySessionSubtitle": "Offline manifest recovery is active. You can seal a local profile for faster future unlocks or exit recovery.",
   "@activeManifestRecoverySessionSubtitle": {
     "description": "Subtitle explaining local profile sealing and exit controls during an active offline manifest recovery session."
+  },
+  "scheduledMaintenanceBannerTitle": "Scheduled Maintenance",
+  "@scheduledMaintenanceBannerTitle": {
+    "description": "Heading of the persistent non-dismissible scheduled Zulu maintenance banner shown on Connection and Bucket Explorer views."
+  },
+  "scheduledMaintenanceWindowRange": "Scheduled window (UTC/Zulu): {startsAtZulu} – {endsAtZulu}",
+  "@scheduledMaintenanceWindowRange": {
+    "description": "Displays the scheduled gateway downtime start and end timestamps in UTC Zulu ISO-8601 format.",
+    "placeholders": {
+      "startsAtZulu": {
+        "type": "String"
+      },
+      "endsAtZulu": {
+        "type": "String"
+      }
+    }
+  },
+  "scheduledMaintenanceBackupReminder": "Back up your bucket coordinate manifests (.s3nomi-manifest.v3 / .ndjson) in a safe offline place so your files remain recoverable from Autonomi P2P while the gateway is offline.",
+  "@scheduledMaintenanceBackupReminder": {
+    "description": "Mandatory reminder inside the scheduled maintenance banner urging users to export and store offline manifest backups."
+  },
+  "scheduledMaintenancePersistentNote": "This notice remains visible until the server confirms all clear.",
+  "@scheduledMaintenancePersistentNote": {
+    "description": "Explains why the scheduled maintenance banner has no dismiss button until explicit server all_clear."
+  },
+  "scheduledMaintenanceBackupManifestButton": "Back Up Manifest",
+  "@scheduledMaintenanceBackupManifestButton": {
+    "description": "Call-to-action button label on the unlocked scheduled maintenance banner that exports the active bucket recovery manifest."
+  },
+  "scheduledMaintenanceBannerSemanticLabel": "Scheduled maintenance alert, {startsAtZulu} to {endsAtZulu} UTC/Zulu. Back up your bucket manifests safely offline. Active until the server confirms all clear.",
+  "@scheduledMaintenanceBannerSemanticLabel": {
+    "description": "Accessibility label announced for the persistent scheduled maintenance banner.",
+    "placeholders": {
+      "startsAtZulu": {
+        "type": "String"
+      },
+      "endsAtZulu": {
+        "type": "String"
+      }
+    }
+  },
+  "datamapEncryptionSectionTitle": "Bucket DataMap Encryption",
+  "@datamapEncryptionSectionTitle": {
+    "description": "Section header in Settings for the active bucket's DataMap encryption posture."
+  },
+  "datamapEncryptionTenantSealedTitle": "Hybrid-PQ Client-Sealed (s3dm1:)",
+  "@datamapEncryptionTenantSealedTitle": {
+    "description": "Posture title indicating object DataMaps are sealed locally to the tenant's X25519 + ML-KEM-768 key."
+  },
+  "datamapEncryptionTenantSealedSubtitle": "Object DataMaps are sealed locally to your X25519 + ML-KEM-768 tenant key. The gateway cannot read committed DataMaps at rest or during proxy reads.",
+  "@datamapEncryptionTenantSealedSubtitle": {
+    "description": "Explanation of client-sealed s3dm1: DataMaps in Settings."
+  },
+  "datamapEncryptionFingerprintLabel": "DataMap key fingerprint: {fingerprint}",
+  "@datamapEncryptionFingerprintLabel": {
+    "description": "Displays the short public key fingerprint for the tenant's DataMap sealing key.",
+    "placeholders": {
+      "fingerprint": {
+        "type": "String"
+      }
+    }
+  },
+  "datamapEncryptionGatewayInteropTitle": "Gateway Interop Mode (Unsealed)",
+  "@datamapEncryptionGatewayInteropTitle": {
+    "description": "Posture title indicating object DataMaps remain unsealed on the gateway for external S3 clients."
+  },
+  "datamapEncryptionGatewayInteropSubtitle": "DataMaps remain unsealed on the gateway so external S3 clients (rclone, restic, kopia) can read committed objects via GetObject. Payload bytes stay client-side encrypted.",
+  "@datamapEncryptionGatewayInteropSubtitle": {
+    "description": "Explanation of gateway-interop DataMap policy in Settings."
+  },
+  "datamapEncryptionUnconfiguredSubtitle": "Bucket DataMap policy has not been synced yet. Keyed vault uploads auto-register Hybrid-PQ client sealing (s3dm1:).",
+  "@datamapEncryptionUnconfiguredSubtitle": {
+    "description": "Helper message shown when a keyed vault bucket has no cached DataMap encryption policy yet."
+  },
+  "datamapEncryptionUnkeyedSubtitle": "Unlock your vault passphrase or recovery kit to activate Hybrid-PQ client-sealed DataMaps (s3dm1:).",
+  "@datamapEncryptionUnkeyedSubtitle": {
+    "description": "Helper message shown when the vault is locked and no DataMap encryption key is active."
   }
 }

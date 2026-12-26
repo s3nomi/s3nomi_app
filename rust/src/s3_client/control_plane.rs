@@ -8,12 +8,13 @@ use super::retry::{
 };
 use super::types::{
     deserialize_non_negative_u64, parse_tenant_quota_headers, validate_non_empty_bucket,
-    validate_share_id, zeroize_manifest_entry, CreateShareCapsuleRequest, GatewayAdvisoryHeaders,
-    ManifestEntry, ManifestQueryOptions, MultipartUploadPage, MultipartUploadRecord,
-    RemoteManifestStreamOutcome, S3ObjectPage, S3ObjectRecord, ShareCapsuleRecord,
-    ShareStatusProbe, ShareStatusProbeResult, TenantQuotaHeaders, ZeroizingManifestPage,
-    MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES, SHARE_MAX_STATUS_PROBES_PER_REQUEST,
-    SHARE_MAX_TTL_SECS, SHARE_REVOKE_TOKEN_HEADER,
+    validate_share_id, zeroize_manifest_entry, BucketDataMapPolicy, BucketDataMapPolicyMode,
+    CreateShareCapsuleRequest, GatewayAdvisoryHeaders, ManifestEntry, ManifestQueryOptions,
+    MultipartUploadPage, MultipartUploadRecord, RemoteManifestStreamOutcome, S3ObjectPage,
+    S3ObjectRecord, ShareCapsuleRecord, ShareStatusProbe, ShareStatusProbeResult,
+    TenantQuotaHeaders, ZeroizingManifestPage, MAX_AUTONOMI_CHUNK_BYTES,
+    MAX_DATAMAP_KEY_BODY_BYTES, MAX_PUBLIC_SHARE_CAPSULE_RESPONSE_BYTES,
+    SHARE_MAX_STATUS_PROBES_PER_REQUEST, SHARE_MAX_TTL_SECS, SHARE_REVOKE_TOKEN_HEADER,
 };
 use super::xml::{
     format_put_bucket_versioning_xml, parse_bucket_versioning_status_xml,
@@ -24,7 +25,9 @@ use super::{
     canonicalize_official_www_url, select_shared_client_with_strict_pq_for_endpoint, ReqwestClient,
     S3HttpClient,
 };
-use crate::api::client::config::{AccountNoticeItem, BucketVersioningMode};
+use crate::api::client::config::{
+    AccountNoticeItem, BucketVersioningMode, MaintenanceWindowStatus,
+};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_utils::{
     bucket_list_path, bucket_manifest_path, ensure_endpoint_secure_transport, is_committed_datamap,
@@ -39,7 +42,7 @@ use crate::share_links::{
     validate_sealed_share_capsule_envelope, SHARE_CAPSULE_MAX_WIRE_BYTES,
 };
 use http::header::HeaderValue;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -577,6 +580,16 @@ impl S3HttpClient {
             S3nomiError::internal(format!("Metrics request failed: {e}"))
         })?;
         let status = resp.status().as_u16();
+        let had_maintenance_hdr = if !(300..400).contains(&status) {
+            super::maintenance::record_maintenance_header_for_endpoint(
+                &self.endpoint,
+                resp.headers(),
+            )
+        } else {
+            false
+        };
+        let gateway_error_without_maintenance_hdr =
+            (status == 502 || status == 503) && !had_maintenance_hdr;
         let body = match read_bounded_utf8_lossy_checked(
             resp,
             1,
@@ -586,12 +599,23 @@ impl S3HttpClient {
         ) {
             RetryDecision::Done(text) => text,
             RetryDecision::Retry => {
+                if gateway_error_without_maintenance_hdr {
+                    self.maybe_probe_maintenance_on_gateway_error();
+                }
                 return Err(S3nomiError::stream_interrupted(
                     "Incomplete /metrics response body",
-                ))
+                ));
             }
-            RetryDecision::Fail(err) => return Err(err),
+            RetryDecision::Fail(err) => {
+                if gateway_error_without_maintenance_hdr {
+                    self.maybe_probe_maintenance_on_gateway_error();
+                }
+                return Err(err);
+            }
         };
+        if gateway_error_without_maintenance_hdr {
+            self.maybe_probe_maintenance_on_gateway_error();
+        }
         Ok((status, body))
     }
 
@@ -2687,11 +2711,21 @@ impl S3HttpClient {
             #[allow(dead_code)]
             pending_notices: u64,
             notices: Vec<AccountNoticeItem>,
+            #[serde(default)]
+            maintenance: Option<serde_json::Value>,
         }
 
         let parsed: NoticesWire = serde_json::from_slice(&raw_bytes).map_err(|e| {
             S3nomiError::internal(format!("Failed to parse GET /_s3nomi/notices JSON: {e}"))
         })?;
+        if let Some(raw_maintenance) = parsed.maintenance {
+            if let Ok(status) = serde_json::from_value::<MaintenanceWindowStatus>(raw_maintenance) {
+                let _ = super::maintenance::record_maintenance_status_for_endpoint(
+                    &self.endpoint,
+                    status,
+                );
+            }
+        }
         const MAX_SAFE_DART_DATETIME_MS: u64 = 8_640_000_000_000_000;
         let items = parsed.notices;
         let mut validated_items = Vec::with_capacity(items.len());
@@ -2823,6 +2857,731 @@ impl S3HttpClient {
         }
         Ok(())
     }
+
+    fn classify_json_control_error(
+        op_prefix: &str,
+        status: http::StatusCode,
+        headers: &http::header::HeaderMap,
+        err_text: &str,
+    ) -> S3nomiError {
+        let status_u16 = status.as_u16();
+        if status_u16 == 403 && is_lapsed_natural_expiry_header(headers) {
+            let redacted =
+                crate::api::client::diagnostics::redact_diagnostic_text(err_text.to_string());
+            return S3nomiError::subscription_lapsed_natural_expiry(format!(
+                "{op_prefix} returned status {status} (lapsed_natural_expiry): {redacted}"
+            ));
+        }
+        #[derive(serde::Deserialize)]
+        struct JsonErrBody {
+            #[serde(default)]
+            code: String,
+            #[serde(default)]
+            error: String,
+        }
+        if let Ok(parsed) = serde_json::from_str::<JsonErrBody>(err_text) {
+            let raw_msg = if parsed.error.trim().is_empty() {
+                err_text
+            } else {
+                parsed.error.trim()
+            };
+            let redacted_msg =
+                crate::api::client::diagnostics::redact_diagnostic_text(raw_msg.to_string());
+            let msg = sanitize_wire_error_text(redacted_msg.trim(), 384);
+            let code_trimmed = parsed.code.trim();
+            let safe_code = if code_trimmed.is_empty() {
+                ""
+            } else if code_trimmed.len() <= 64
+                && code_trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                code_trimmed
+            } else {
+                "Error"
+            };
+            let err_code = match (status_u16, code_trimmed) {
+                (404, "NoSuchBucket" | "ChunkNotFound" | "NotFound") => S3nomiErrorCode::NotFound,
+                (
+                    409,
+                    "BucketDataMapPolicyConflict"
+                    | "BucketAlreadyExists"
+                    | "BucketAlreadyOwnedByYou",
+                ) => S3nomiErrorCode::AlreadyExists,
+                (400, "InvalidBucketName") => S3nomiErrorCode::InvalidBucketName,
+                (
+                    401 | 403,
+                    "Unauthorized"
+                    | "AccessDenied"
+                    | "InvalidAccessKeyId"
+                    | "SignatureDoesNotMatch",
+                ) => S3nomiErrorCode::AuthFailed,
+                (429 | 503, "SlowDown" | "ServiceUnavailable") => S3nomiErrorCode::RateLimited,
+                (502, "ChunkIntegrityError") => S3nomiErrorCode::ServerFakeCommitDetected,
+                (502, "BadGateway") => S3nomiErrorCode::StreamInterrupted,
+                _ => match status_u16 {
+                    401 | 403 => S3nomiErrorCode::AuthFailed,
+                    404 => S3nomiErrorCode::NotFound,
+                    409 => S3nomiErrorCode::AlreadyExists,
+                    429 | 503 => S3nomiErrorCode::RateLimited,
+                    502 | 504 => S3nomiErrorCode::StreamInterrupted,
+                    _ => S3nomiErrorCode::Internal,
+                },
+            };
+            let formatted = if safe_code.is_empty() {
+                format!("{op_prefix} returned status {status}: {msg}")
+            } else {
+                format!("{op_prefix} returned status {status} ({safe_code}): {msg}")
+            };
+            return S3nomiError::new(err_code, formatted);
+        }
+        let redacted =
+            crate::api::client::diagnostics::redact_diagnostic_text(err_text.to_string());
+        Self::classify_s3_http_error_with_headers(op_prefix, status, headers, &redacted)
+    }
+
+    fn validate_blind_chunk_xorname_hex(raw: &str) -> Result<([u8; 32], String), S3nomiError> {
+        let trimmed = raw.trim();
+        if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(S3nomiError::out_of_band_coordinate_invalid(
+                "Autonomi chunk xorname must be exactly 64 ASCII hexadecimal characters",
+            ));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let mut decoded = [0u8; 32];
+        hex::decode_to_slice(&lower, &mut decoded).map_err(|_| {
+            S3nomiError::out_of_band_coordinate_invalid(
+                "Malformed hexadecimal Autonomi chunk xorname",
+            )
+        })?;
+        Ok((decoded, lower))
+    }
+
+    /// Registers or confirms a bucket's hybrid-PQ tenant DataMap public key (`tenant_sealed`)
+    /// via SigV4-signed `PUT /_s3nomi/datamap-key/{bucket}`.
+    pub fn put_bucket_datamap_pubkey(
+        &self,
+        bucket: &str,
+        pubkey_b64: &str,
+        fingerprint_hex: Option<&str>,
+    ) -> Result<BucketDataMapPolicy, S3nomiError> {
+        self.put_bucket_datamap_policy(
+            bucket,
+            BucketDataMapPolicyMode::TenantSealed,
+            Some(pubkey_b64),
+            fingerprint_hex,
+        )
+    }
+
+    /// Configures a bucket's DataMap encryption policy (`tenant_sealed` or explicit
+    /// `gateway_interop`) via SigV4-signed `PUT /_s3nomi/datamap-key/{bucket}`.
+    pub fn put_bucket_datamap_policy(
+        &self,
+        bucket: &str,
+        mode: BucketDataMapPolicyMode,
+        pubkey_b64: Option<&str>,
+        fingerprint_hex: Option<&str>,
+    ) -> Result<BucketDataMapPolicy, S3nomiError> {
+        let clean_bucket = validate_non_empty_bucket(bucket)?;
+        if clean_bucket.is_empty() {
+            return Err(S3nomiError::invalid_bucket_name(
+                "Bucket name cannot be empty",
+            ));
+        }
+        #[derive(serde::Serialize)]
+        struct PutDataMapPolicyBody<'a> {
+            mode: &'static str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pubkey: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            fingerprint_hex: Option<&'a str>,
+        }
+        let mut expected_tenant_sealed: Option<(
+            [u8; crate::crypto_v3::TENANT_DATAMAP_PUBKEY_BYTES],
+            String,
+        )> = None;
+        let body_struct = match mode {
+            BucketDataMapPolicyMode::TenantSealed => {
+                let pk = pubkey_b64
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        S3nomiError::internal(
+                            "Missing required tenant DataMap public key for tenant_sealed policy",
+                        )
+                    })?;
+                let local_pk = crate::crypto_v3::decode_tenant_datamap_pubkey_b64(pk)?;
+                let local_fp = crate::crypto_v3::tenant_datamap_pubkey_fingerprint_hex(&local_pk);
+                let fp = fingerprint_hex.map(str::trim).filter(|s| !s.is_empty());
+                if let Some(caller_fp) = fp {
+                    if !fingerprint_hex_32_ct_eq(caller_fp, &local_fp) {
+                        return Err(S3nomiError::auth_failed(
+                            "Provided tenant DataMap fingerprint_hex does not match decoded public key",
+                        ));
+                    }
+                }
+                expected_tenant_sealed = Some((local_pk, local_fp));
+                PutDataMapPolicyBody {
+                    mode: "tenant_sealed",
+                    pubkey: Some(pk),
+                    fingerprint_hex: fp,
+                }
+            }
+            BucketDataMapPolicyMode::GatewayInterop => {
+                if pubkey_b64.is_some_and(|s| !s.trim().is_empty())
+                    || fingerprint_hex.is_some_and(|s| !s.trim().is_empty())
+                {
+                    return Err(S3nomiError::internal(
+                        "gateway_interop policy must not specify pubkey or fingerprint_hex",
+                    ));
+                }
+                PutDataMapPolicyBody {
+                    mode: "gateway_interop",
+                    pubkey: None,
+                    fingerprint_hex: None,
+                }
+            }
+            BucketDataMapPolicyMode::Unconfigured => {
+                return Err(S3nomiError::internal(
+                    "Cannot explicitly set bucket DataMap policy to unconfigured",
+                ));
+            }
+        };
+        let payload_vec = serde_json::to_vec(&body_struct).map_err(|e| {
+            S3nomiError::internal(format!("Failed serializing datamap-key request body: {e}"))
+        })?;
+        let payload_bytes = bytes::Bytes::from(payload_vec);
+        let payload_hash = sha256_hex(&payload_bytes);
+        let path = format!("/_s3nomi/datamap-key/{}", uri_encode(clean_bucket, false));
+        let url = format!("{}{}", self.endpoint, path);
+        let client = self.http_client()?;
+
+        let raw_bytes = self.execute_with_retry(
+            "S3 PUT /_s3nomi/datamap-key",
+            4,
+            |_| {
+                let headers = self.sign_request_with_payload_hash(
+                    "PUT",
+                    &path,
+                    "",
+                    &[("content-type", "application/json")],
+                    &payload_hash,
+                    None,
+                );
+                client
+                    .put(&url)
+                    .headers(headers)
+                    .body(payload_bytes.clone())
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if (300..400).contains(&status.as_u16()) {
+                    drop(resp);
+                    return RetryDecision::Fail(S3nomiError::invalid_endpoint(
+                        "Security error: HTTP redirect on /_s3nomi/datamap-key is forbidden",
+                    ));
+                }
+                if status.is_success() {
+                    return read_bounded_body_checked(
+                        resp,
+                        attempt,
+                        max_attempts,
+                        MAX_DATAMAP_KEY_BODY_BYTES as u64,
+                        MAX_DATAMAP_KEY_BODY_BYTES,
+                        "Failed to read PUT /_s3nomi/datamap-key response",
+                        |declared, cap| match declared {
+                            Some(len) => format!(
+                                "PUT /_s3nomi/datamap-key response exceeds limit ({len} > {cap} bytes)"
+                            ),
+                            None => format!(
+                                "PUT /_s3nomi/datamap-key response exceeds limit ({cap} bytes)"
+                            ),
+                        },
+                    );
+                }
+                let resp_headers = resp.headers().clone();
+                let err_text = read_bounded_error_text(resp, MAX_DATAMAP_KEY_BODY_BYTES);
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_json_control_error(
+                    "S3 PUT /_s3nomi/datamap-key",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
+            },
+        )?;
+
+        let raw_policy =
+            serde_json::from_slice::<BucketDataMapPolicy>(&raw_bytes).map_err(|e| {
+                S3nomiError::internal(format!(
+                    "Failed to parse PUT /_s3nomi/datamap-key JSON response: {e}"
+                ))
+            })?;
+        match mode {
+            BucketDataMapPolicyMode::TenantSealed => {
+                if raw_policy.mode != BucketDataMapPolicyMode::TenantSealed {
+                    return Err(S3nomiError::auth_failed(format!(
+                        "Bucket '{clean_bucket}' tenant-sealed DataMap PUT returned unexpected policy mode '{}'",
+                        raw_policy.mode.as_wire_str()
+                    )));
+                }
+                let (local_pk, local_fp) = expected_tenant_sealed.ok_or_else(|| {
+                    S3nomiError::internal("Missing validated tenant DataMap public key state")
+                })?;
+                let server_fp = raw_policy.fingerprint_hex.as_deref().unwrap_or("");
+                if !fingerprint_hex_32_ct_eq(server_fp, &local_fp) {
+                    return Err(S3nomiError::auth_failed(format!(
+                        "Bucket '{clean_bucket}' tenant-sealed DataMap PUT fingerprint mismatch: \
+                         server-returned fingerprint does not match the submitted public key"
+                    )));
+                }
+                if let Some(ref server_pk_b64) = raw_policy.pubkey {
+                    let server_pk = crate::crypto_v3::decode_tenant_datamap_pubkey_b64(
+                        server_pk_b64.trim(),
+                    )
+                    .map_err(|_| {
+                        S3nomiError::auth_failed(format!(
+                            "Bucket '{clean_bucket}' tenant-sealed DataMap PUT returned an invalid public key"
+                        ))
+                    })?;
+                    let server_pk_fp =
+                        crate::crypto_v3::tenant_datamap_pubkey_fingerprint_hex(&server_pk);
+                    if !crate::crypto_v3::ct_eq_bytes(&server_pk, &local_pk)
+                        || !fingerprint_hex_32_ct_eq(&server_pk_fp, &local_fp)
+                    {
+                        return Err(S3nomiError::auth_failed(format!(
+                            "Bucket '{clean_bucket}' tenant-sealed DataMap PUT returned a mismatched public key"
+                        )));
+                    }
+                }
+                if !record_bucket_datamap_policy(
+                    &self.endpoint,
+                    &self.access_key,
+                    clean_bucket,
+                    BucketDataMapPolicyMode::TenantSealed,
+                ) {
+                    return Err(S3nomiError::internal(
+                        "TenantSealed DataMap policy anchor cache saturated",
+                    ));
+                }
+            }
+            _ => {
+                if raw_policy.mode != mode {
+                    return Err(S3nomiError::auth_failed(format!(
+                        "Bucket '{clean_bucket}' DataMap policy PUT returned unexpected mode '{}'",
+                        raw_policy.mode.as_wire_str()
+                    )));
+                }
+                record_bucket_datamap_policy(
+                    &self.endpoint,
+                    &self.access_key,
+                    clean_bucket,
+                    raw_policy.mode,
+                );
+            }
+        }
+        Ok(raw_policy)
+    }
+
+    /// Reads a bucket's DataMap encryption policy (`unconfigured`, `gateway_interop`, or
+    /// `tenant_sealed`) via SigV4-signed `GET /_s3nomi/datamap-key/{bucket}`.
+    pub fn get_bucket_datamap_policy(
+        &self,
+        bucket: &str,
+    ) -> Result<BucketDataMapPolicy, S3nomiError> {
+        let clean_bucket = validate_non_empty_bucket(bucket)?;
+        if clean_bucket.is_empty() {
+            return Err(S3nomiError::invalid_bucket_name(
+                "Bucket name cannot be empty",
+            ));
+        }
+        let path = format!("/_s3nomi/datamap-key/{}", uri_encode(clean_bucket, false));
+        let url = format!("{}{}", self.endpoint, path);
+        let client = self.http_client()?;
+
+        let raw_bytes = self.execute_with_retry(
+            "S3 GET /_s3nomi/datamap-key",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, "", &[], &[], None);
+                client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if (300..400).contains(&status.as_u16()) {
+                    drop(resp);
+                    return RetryDecision::Fail(S3nomiError::invalid_endpoint(
+                        "Security error: HTTP redirect on /_s3nomi/datamap-key is forbidden",
+                    ));
+                }
+                if status.is_success() {
+                    return read_bounded_body_checked(
+                        resp,
+                        attempt,
+                        max_attempts,
+                        MAX_DATAMAP_KEY_BODY_BYTES as u64,
+                        MAX_DATAMAP_KEY_BODY_BYTES,
+                        "Failed to read GET /_s3nomi/datamap-key response",
+                        |declared, cap| match declared {
+                            Some(len) => format!(
+                                "GET /_s3nomi/datamap-key response exceeds limit ({len} > {cap} bytes)"
+                            ),
+                            None => format!(
+                                "GET /_s3nomi/datamap-key response exceeds limit ({cap} bytes)"
+                            ),
+                        },
+                    );
+                }
+                let resp_headers = resp.headers().clone();
+                let err_text = read_bounded_error_text(resp, MAX_DATAMAP_KEY_BODY_BYTES);
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_json_control_error(
+                    "S3 GET /_s3nomi/datamap-key",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
+            },
+        )?;
+
+        let raw_policy =
+            serde_json::from_slice::<BucketDataMapPolicy>(&raw_bytes).map_err(|e| {
+                S3nomiError::internal(format!(
+                    "Failed to parse GET /_s3nomi/datamap-key JSON response: {e}"
+                ))
+            })?;
+        // Never write unverified remote GET responses into the global policy cache; callers
+        // verify fingerprint/pubkey and downgrade invariants in `sync_bucket_datamap_policy_remote`
+        // before calling `record_bucket_datamap_policy`.
+        Ok(raw_policy)
+    }
+
+    /// Fetches a single content-addressed encrypted Autonomi chunk via object-blind
+    /// SigV4-authenticated `GET /_s3nomi/chunks/{xorname_hex}`.
+    ///
+    /// - Validates `xorname_hex` is strictly 64 ASCII hexadecimal characters.
+    /// - Routes automatically through `S3HttpClient`'s configured proxy/SOCKS5/Tor transport on
+    ///   native and `fetch`/XHR on `wasm32`, rejecting HTTP redirects.
+    /// - Verifies chunk payload size (`1..=4 MiB`) and content-address integrity unconditionally
+    ///   on all targets (`blake3::hash(&bytes) == xorname`), zeroizing and failing closed on
+    ///   tampered bytes.
+    pub fn fetch_encrypted_autonomi_chunk(
+        &self,
+        xorname_hex: &str,
+    ) -> Result<Vec<u8>, S3nomiError> {
+        let (expected_addr, lower_hex) = Self::validate_blind_chunk_xorname_hex(xorname_hex)?;
+        let path = format!("/_s3nomi/chunks/{lower_hex}");
+        let url = format!("{}{}", self.endpoint, path);
+        let client = self.http_client()?;
+        let timeout = self.control_plane_timeout.max(self.data_transfer_timeout);
+
+        let raw_bytes = self.execute_with_retry(
+            "S3 GET /_s3nomi/chunks",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, "", &[], &[], None);
+                client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if (300..400).contains(&status.as_u16()) {
+                    drop(resp);
+                    return RetryDecision::Fail(S3nomiError::invalid_endpoint(
+                        "Security error: HTTP redirect on /_s3nomi/chunks is forbidden",
+                    ));
+                }
+                if status.is_success() {
+                    return read_bounded_body_checked(
+                        resp,
+                        attempt,
+                        max_attempts,
+                        MAX_AUTONOMI_CHUNK_BYTES as u64,
+                        MAX_AUTONOMI_CHUNK_BYTES,
+                        "Failed to read /_s3nomi/chunks response",
+                        |declared, cap| match declared {
+                            Some(len) => format!(
+                                "GET /_s3nomi/chunks response exceeds 4 MiB chunk limit ({len} > {cap} bytes)"
+                            ),
+                            None => format!(
+                                "GET /_s3nomi/chunks response exceeds 4 MiB chunk limit ({cap} bytes)"
+                            ),
+                        },
+                    );
+                }
+                let resp_headers = resp.headers().clone();
+                let err_text = read_bounded_error_text(resp, MAX_S3_ERROR_BODY_BYTES);
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(Self::classify_json_control_error(
+                    "S3 GET /_s3nomi/chunks",
+                    status,
+                    &resp_headers,
+                    &err_text,
+                ))
+            },
+        )?;
+
+        if raw_bytes.is_empty() {
+            return Err(S3nomiError::server_fake_commit_detected(
+                "Returned blind Autonomi chunk payload is empty",
+            ));
+        }
+        let actual_addr = *blake3::hash(&raw_bytes).as_bytes();
+        if !crate::crypto_v3::ct_eq_bytes::<32>(&actual_addr, &expected_addr) {
+            let mut scrub = raw_bytes;
+            zeroize::Zeroize::zeroize(&mut scrub);
+            return Err(S3nomiError::server_fake_commit_detected(format!(
+                "Blind gateway chunk {lower_hex} failed XorName content-hash verification"
+            )));
+        }
+        Ok(raw_bytes)
+    }
+}
+
+#[inline]
+fn fingerprint_hex_32_ct_eq(server_fp: &str, expected_fp: &str) -> bool {
+    let server = server_fp.trim().to_ascii_lowercase();
+    let expected = expected_fp.trim().to_ascii_lowercase();
+    if server.len() != 32 || expected.len() != 32 {
+        return false;
+    }
+    let (Ok(s_arr), Ok(e_arr)) = (
+        <[u8; 32]>::try_from(server.as_bytes()),
+        <[u8; 32]>::try_from(expected.as_bytes()),
+    ) else {
+        return false;
+    };
+    crate::crypto_v3::ct_eq_bytes::<32>(&s_arr, &e_arr)
+}
+
+/// Parses ONLY the trusted structured HTTP status prefix before the first `": "` in an
+/// `S3HttpClient` error message (returning `(status_code, optional_code_token)`).
+///
+/// Untrusted server message text after `": "` is never inspected.
+pub fn parse_structured_http_error_prefix(message: &str) -> Option<(u16, Option<&str>)> {
+    let prefix = message.split_once(": ").map_or(message, |(p, _)| p);
+    let (_, after) = prefix.rsplit_once(" returned status ")?;
+    let bytes = after.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_digit()
+        || !bytes[1].is_ascii_digit()
+        || !bytes[2].is_ascii_digit()
+    {
+        return None;
+    }
+    let rest = &after[3..];
+    if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('(') {
+        return None;
+    }
+    let status: u16 = after[..3].parse().ok()?;
+    let raw_code = rest
+        .rfind(" (")
+        .and_then(|idx| rest[idx + 2..].strip_suffix(')'))
+        .or_else(|| rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')));
+    let code = match raw_code {
+        None => None,
+        Some("") => Some(""),
+        Some(c)
+            if c.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
+        {
+            Some(c)
+        }
+        Some(_) => Some(""),
+    };
+    Some((status, code))
+}
+
+const MAX_CACHED_DATAMAP_POLICIES: usize = 4_096;
+const MAX_SEALED_DATAMAP_ANCHORS: usize = 65_536;
+
+type DataMapPolicyCacheKey = (String, String, String);
+
+struct DataMapPolicyCacheState {
+    sealed_anchors: HashSet<DataMapPolicyCacheKey>,
+    non_sealed_policies: HashMap<DataMapPolicyCacheKey, BucketDataMapPolicyMode>,
+    non_sealed_order: VecDeque<DataMapPolicyCacheKey>,
+}
+
+impl DataMapPolicyCacheState {
+    fn new() -> Self {
+        Self {
+            sealed_anchors: HashSet::new(),
+            non_sealed_policies: HashMap::new(),
+            non_sealed_order: VecDeque::new(),
+        }
+    }
+
+    fn evict_oldest_non_sealed(&mut self) -> bool {
+        while let Some(oldest) = self.non_sealed_order.pop_front() {
+            if self.non_sealed_policies.remove(&oldest).is_some() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+type DataMapPolicyCache = std::sync::Mutex<DataMapPolicyCacheState>;
+
+fn datamap_policy_cache() -> &'static DataMapPolicyCache {
+    static CACHE: std::sync::OnceLock<DataMapPolicyCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(DataMapPolicyCacheState::new()))
+}
+
+#[inline]
+fn datamap_policy_cache_key(
+    endpoint: &str,
+    access_key: &str,
+    bucket: &str,
+) -> DataMapPolicyCacheKey {
+    (
+        endpoint.trim().trim_end_matches('/').to_string(),
+        access_key.trim().to_string(),
+        normalize_bucket_name(bucket).to_string(),
+    )
+}
+
+pub(crate) fn cached_bucket_datamap_policy(
+    endpoint: &str,
+    access_key: &str,
+    bucket: &str,
+) -> Option<BucketDataMapPolicyMode> {
+    let key = datamap_policy_cache_key(endpoint, access_key, bucket);
+    if key.0.is_empty() || key.2.is_empty() {
+        return None;
+    }
+    let guard = datamap_policy_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if guard.sealed_anchors.contains(&key) {
+        return Some(BucketDataMapPolicyMode::TenantSealed);
+    }
+    guard.non_sealed_policies.get(&key).copied()
+}
+
+pub(crate) fn record_bucket_datamap_policy(
+    endpoint: &str,
+    access_key: &str,
+    bucket: &str,
+    mode: BucketDataMapPolicyMode,
+) -> bool {
+    let key = datamap_policy_cache_key(endpoint, access_key, bucket);
+    if key.0.is_empty() || key.2.is_empty() {
+        return false;
+    }
+    let mut guard = datamap_policy_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if mode == BucketDataMapPolicyMode::TenantSealed {
+        if guard.non_sealed_policies.remove(&key).is_some() {
+            guard.non_sealed_order.retain(|k| k != &key);
+        }
+        if guard.sealed_anchors.contains(&key) {
+            return true;
+        }
+        if guard.sealed_anchors.len() + guard.non_sealed_policies.len()
+            >= MAX_CACHED_DATAMAP_POLICIES
+        {
+            let _ = guard.evict_oldest_non_sealed();
+        }
+        if guard.sealed_anchors.len() >= MAX_SEALED_DATAMAP_ANCHORS {
+            return false;
+        }
+        guard.sealed_anchors.insert(key);
+        return true;
+    }
+    if guard.sealed_anchors.contains(&key) {
+        return false;
+    }
+    if !guard.non_sealed_policies.contains_key(&key) {
+        if guard.sealed_anchors.len() + guard.non_sealed_policies.len()
+            >= MAX_CACHED_DATAMAP_POLICIES
+            && !guard.evict_oldest_non_sealed()
+        {
+            return false;
+        }
+        guard.non_sealed_order.push_back(key.clone());
+    }
+    guard.non_sealed_policies.insert(key, mode);
+    true
+}
+
+/// Clears only a non-`TenantSealed` (`gateway_interop` / `unconfigured`) policy entry atomically.
+/// Verified `TenantSealed` anti-downgrade anchors are removed strictly by
+/// `clear_bucket_datamap_policies_for_client` during explicit session lock / credential teardown.
+pub(crate) fn clear_bucket_datamap_policy(endpoint: &str, access_key: &str, bucket: &str) {
+    let key = datamap_policy_cache_key(endpoint, access_key, bucket);
+    if key.0.is_empty() || key.2.is_empty() {
+        return;
+    }
+    let mut guard = datamap_policy_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if guard.non_sealed_policies.remove(&key).is_some() {
+        guard.non_sealed_order.retain(|k| k != &key);
+    }
+}
+
+pub(crate) fn clear_bucket_datamap_policies_for_client(endpoint: &str, access_key: &str) {
+    let clean_ep = endpoint.trim().trim_end_matches('/');
+    let clean_ak = access_key.trim();
+    if clean_ep.is_empty() {
+        return;
+    }
+    let mut guard = datamap_policy_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard
+        .sealed_anchors
+        .retain(|(ep, ak, _)| !(ep == clean_ep && ak == clean_ak));
+    guard
+        .non_sealed_policies
+        .retain(|(ep, ak, _), _| !(ep == clean_ep && ak == clean_ak));
+    guard
+        .non_sealed_order
+        .retain(|(ep, ak, _)| !(ep == clean_ep && ak == clean_ak));
+}
+
+#[cfg(test)]
+pub(crate) fn datamap_policy_non_sealed_counts_for_test(
+    endpoint: &str,
+    access_key: &str,
+) -> (usize, usize) {
+    let clean_ep = endpoint.trim().trim_end_matches('/');
+    let clean_ak = access_key.trim();
+    let guard = datamap_policy_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let map_cnt = guard
+        .non_sealed_policies
+        .keys()
+        .filter(|(ep, ak, _)| ep == clean_ep && ak == clean_ak)
+        .count();
+    let order_cnt = guard
+        .non_sealed_order
+        .iter()
+        .filter(|(ep, ak, _)| ep == clean_ep && ak == clean_ak)
+        .count();
+    (map_cnt, order_cnt)
 }
 
 /// Standalone unauthenticated `GET {endpoint}/_s3nomi/shares/{share_id}` fetcher enforcing
@@ -2919,6 +3678,10 @@ pub(crate) fn fetch_public_share_capsule_with_client(
                 "Security error: HTTP redirect on /_s3nomi/shares is forbidden",
             ));
         }
+        let _ = super::maintenance::record_maintenance_header_for_endpoint(
+            clean_endpoint,
+            resp.headers(),
+        );
         if status.is_success() {
             let raw_body = match read_bounded_body_checked(
                 resp,

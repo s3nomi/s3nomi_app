@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 
 import 'support/s3_mock_server.dart';
 import 'support/test_rust_lib.dart';
@@ -21,50 +22,34 @@ void main() {
   });
 
   group('S3NomiPayload RustAutoOpaque & v3 Crypto Tests', () {
-    test('low entropy plaintext fails s3nomi validation', () {
+    test('plaintext payload reports exact buffer length', () {
       final plaintext = Uint8List(2048)..fillRange(0, 2048, 65);
       final payload = S3NomiPayload(data: plaintext);
       addTearDown(payload.dispose);
 
       expect(payload.len(), BigInt.from(2048));
       expect(payload.isEmpty(), isFalse);
-
-      final entropy = payload.computeEntropy();
-      expect(entropy, equals(0.0));
-
-      final isValid = payload.isEntropyValid();
-      expect(isValid, isFalse);
     });
 
-    test('random bytes satisfy s3nomi entropy >= 7.9', () {
+    test('random bytes buffer has requested length', () {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
       addTearDown(payload.dispose);
 
       expect(payload.len(), BigInt.from(4096));
-      final entropy = payload.computeEntropy();
-      expect(entropy, greaterThanOrEqualTo(7.9));
-
-      final isValid = payload.isEntropyValid();
-      expect(isValid, isTrue);
     });
 
     test(
-      'ChaCha20-Poly1305 encryption boosts entropy and decrypts accurately',
+      'ChaCha20-Poly1305 encryption transforms bytes and decrypts accurately',
       () {
         final raw = Uint8List.fromList(List.filled(4096, 42));
         final payload = S3NomiPayload(data: raw);
         addTearDown(payload.dispose);
 
-        expect(payload.isEntropyValid(), isFalse);
-
         final key = U8Array32(Uint8List(32)..fillRange(0, 32, 0x11));
         final nonce = U8Array12(Uint8List(12)..fillRange(0, 12, 0x22));
 
         payload.encryptChacha20(key: key, nonce: nonce);
-
-        expect(payload.isEntropyValid(), isTrue);
-        final encryptedEntropy = payload.computeEntropy();
-        expect(encryptedEntropy, greaterThanOrEqualTo(7.9));
+        expect(payload.len(), BigInt.from(4096 + 16));
 
         payload.decryptChacha20(key: key, nonce: nonce);
 
@@ -143,8 +128,7 @@ void main() {
         passphrase: passphrase,
         tenantId: tenant,
       );
-      expect(payload.isEntropyValid(), isTrue);
-      expect(payload.computeEntropy(), greaterThanOrEqualTo(7.9));
+      expect(payload.len(), BigInt.from(raw.length + 16));
 
       await payload.decryptWithPassphrase(
         passphrase: passphrase,
@@ -331,13 +315,11 @@ void main() {
       final emptyPayload = S3NomiPayload.fromFile(filePath: emptyFile.path);
       addTearDown(emptyPayload.dispose);
       expect(emptyPayload.isEmpty(), isTrue);
-      expect(emptyPayload.isEntropyValid(), isFalse);
       await emptyPayload.encryptEnvelope(
         passphrase: 'TestVaultPass!2026',
         tenantId: 'test-tenant',
       );
       expect(emptyPayload.len(), BigInt.from(48));
-      expect(emptyPayload.isEntropyValid(), isTrue);
 
       final metaEmpty = await session.uploadFileFromPath(
         key: 'empty_zero.txt',
@@ -403,7 +385,11 @@ void main() {
         metaPayload.sizeBytes,
         equals(BigInt.from(expectedPayloadBytes.length + 48)),
       );
-      expect(metaPayload.dataMap, startsWith('autonomi://'));
+      expect(
+        s3IsCommittedDatamap(metaPayload.dataMap),
+        isTrue,
+        reason: metaPayload.dataMap,
+      );
       expect(
         await mockServer.getStoredObjectBytes(
           'roundtrip-bucket',
@@ -480,7 +466,7 @@ void main() {
       expect(File(savedPath).readAsBytesSync(), equals(expectedFileBytes));
     });
 
-    test('1..35 byte encrypted envelopes pass entropy validation while 70..500 byte unencrypted ASCII plaintexts are rejected', () async {
+    test('short payloads roundtrip through v3 envelopes with exact 48-byte overhead', () async {
       final smallKey = await S3NomiPayload.deriveKeyFromPassphrase(
         passphrase: 'SmallEnvelopePass!2026',
         tenantId: 'test-tenant',
@@ -491,48 +477,31 @@ void main() {
         );
         final payload = S3NomiPayload(data: pt);
         addTearDown(payload.dispose);
-        expect(payload.isEntropyValid(), isFalse);
 
         payload.encryptEnvelopeWithKey(key: smallKey);
         expect(payload.len(), BigInt.from(ptLen + 48));
         expect(payload.len().toInt(), inInclusiveRange(49, 83));
-        final entropy = payload.computeEntropy();
-        expect(entropy, greaterThan(0.0));
-        expect(entropy, lessThan(7.9));
-        expect(payload.isEntropyValid(), isTrue);
-      }
-
-      const sentence =
-          'The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA.\n';
-      for (final len in [70, 120, 255, 300, 500]) {
-        final repeated = (sentence * ((len ~/ sentence.length) + 2)).substring(
-          0,
-          len,
-        );
-        final asciiPayload = S3NomiPayload(
-          data: Uint8List.fromList(repeated.codeUnits),
-        );
-        addTearDown(asciiPayload.dispose);
-        final entropy = asciiPayload.computeEntropy();
-        expect(entropy, greaterThanOrEqualTo(4.2));
-        expect(entropy, lessThan(6.0));
-        expect(asciiPayload.isEntropyValid(), isFalse);
+        payload.decryptEnvelopeWithKey(key: smallKey);
+        expect(payload.intoBytes(), equals(pt));
       }
 
       final highEntropyTail = List<int>.generate(1024, (i) => i & 0xFF);
-      final pdfPayload = S3NomiPayload(
-        data: Uint8List.fromList([
-          ...('%PDF-1.7\n'.codeUnits),
-          ...highEntropyTail,
-        ]),
-      );
+      final pdfBytes = Uint8List.fromList([
+        ...('%PDF-1.7\n'.codeUnits),
+        ...highEntropyTail,
+      ]);
+      final pdfPayload = S3NomiPayload(data: pdfBytes);
       addTearDown(pdfPayload.dispose);
-      expect(pdfPayload.isEntropyValid(), isFalse);
       await pdfPayload.encryptEnvelope(
         passphrase: 'PdfVaultPass!2026',
         tenantId: 'test-tenant',
       );
-      expect(pdfPayload.isEntropyValid(), isTrue);
+      expect(pdfPayload.len(), BigInt.from(pdfBytes.length + 48));
+      await pdfPayload.decryptEnvelope(
+        passphrase: 'PdfVaultPass!2026',
+        tenantId: 'test-tenant',
+      );
+      expect(pdfPayload.intoBytes(), equals(pdfBytes));
     });
 
     test('Empty or whitespace-only passphrases and tenants are rejected without falling back to a hardcoded default', () async {
@@ -648,7 +617,6 @@ void main() {
       final payload = S3NomiPayload(data: plaintext);
       addTearDown(payload.dispose);
       parentSession.encryptPayloadEnvelope(payload: payload);
-      expect(payload.isEntropyValid(), isTrue);
       expect(payload.len().toInt(), equals(plaintext.length + 48));
 
       payload.decryptEnvelopeWithKey(key: derivedKey);
@@ -657,7 +625,6 @@ void main() {
       final payload2 = S3NomiPayload(data: plaintext);
       addTearDown(payload2.dispose);
       payload2.encryptEnvelopeWithKey(key: derivedKey);
-      expect(payload2.isEntropyValid(), isTrue);
       await payload2.decryptEnvelope(
         passphrase: 'SessionVaultMasterKey!2026',
         tenantId: 'test-tenant',
@@ -683,7 +650,7 @@ void main() {
       final workerPayload = S3NomiPayload(data: plaintext);
       addTearDown(workerPayload.dispose);
       workerSession.encryptPayloadEnvelope(payload: workerPayload);
-      expect(workerPayload.isEntropyValid(), isTrue);
+      expect(workerPayload.len().toInt(), equals(plaintext.length + 48));
     });
 
     test('v3 STREAM envelope encryption prepends authenticated 32-byte header (48-byte overhead) and rejects legacy v1/v2 envelopes', () async {

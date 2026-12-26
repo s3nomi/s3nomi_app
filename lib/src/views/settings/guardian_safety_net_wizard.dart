@@ -404,6 +404,7 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
 
   (int, int) _selectedQuorum = (2, 3);
   bool _includeManifestSnapshot = false;
+  bool _exportPlainMatrixSheet = false;
   bool _isMinting = false;
   bool _isExporting = false;
   bool _didClose = false;
@@ -513,6 +514,7 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
     final selectedDir = await FilePicker.getDirectoryPath(
       dialogTitle: dialogTitle,
     );
+    if (!mounted || _didClose) return null;
     if (selectedDir == null || selectedDir.trim().isEmpty) {
       return null;
     }
@@ -663,25 +665,37 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
     if (summary == null) return;
     final l10n = context.l10n;
     final cleanBadge = _cleanSetBadgeForFilename(summary.setBadge);
-    final suggestedFilename = 'family-safety-card-$cleanBadge-share1.svg';
-    final dialogTitle = l10n.guardianExportPrintableFridgeSvgButton;
+    final plainMatrix = _exportPlainMatrixSheet;
+    final suggestedFilename = plainMatrix
+        ? 'qr-sheet-$cleanBadge-1.svg'
+        : 'family-safety-card-$cleanBadge-share1.svg';
+    final dialogTitle = plainMatrix
+        ? l10n.guardianExportPlainMatrixSvgButton
+        : l10n.guardianExportPrintableFridgeSvgButton;
 
     await _runWizardExport(
       suggestedFilename: suggestedFilename,
       performExport: (handle, _) async {
-        Future<String> saveSvgToPath(String targetPath) =>
-            handle.saveShareFridgeSafetySheetSvgToPath(
-              shareIndex: 1,
-              targetPath: targetPath,
-              overwrite: true,
-            );
+        Future<String> saveSvgToPath(String targetPath) => plainMatrix
+            ? handle.saveSharePlainMatrixSheetSvgToPath(
+                shareIndex: 1,
+                targetPath: targetPath,
+                overwrite: true,
+              )
+            : handle.saveShareFridgeSafetySheetSvgToPath(
+                shareIndex: 1,
+                targetPath: targetPath,
+                overwrite: true,
+              );
         final useBytesPath =
             GuardianSetupWizardDialog.debugSaveExportedBytesOverride != null ||
             kIsWeb ||
             AndroidSafBridge.isAndroidPlatform ||
             AppleStorageBridge.isIOSPlatform;
         if (useBytesPath) {
-          final svg = handle.renderShareFridgeSafetySheetSvg(shareIndex: 1);
+          final svg = plainMatrix
+              ? handle.renderSharePlainMatrixSheetSvg(shareIndex: 1)
+              : handle.renderShareFridgeSafetySheetSvg(shareIndex: 1);
           final bytes = Uint8List.fromList(utf8.encode(svg));
           try {
             return await _exportBytesCrossPlatform(
@@ -1192,12 +1206,30 @@ class _GuardianSetupWizardDialogState extends State<GuardianSetupWizardDialog> {
                 ),
               ),
               const SizedBox(height: 10),
+              Material(
+                color: Colors.transparent,
+                child: buildAdaptivePostureSwitchRow(
+                  context: context,
+                  style: style,
+                  useFluent: useFluent,
+                  switchKey: AppKeys.switchGuardianPlainMatrixSheet,
+                  title: l10n.guardianPlainMatrixToggleTitle,
+                  subtitle: l10n.guardianPlainMatrixToggleSubtitle,
+                  value: _exportPlainMatrixSheet,
+                  onChanged: _isExporting
+                      ? null
+                      : (v) => setState(() => _exportPlainMatrixSheet = v),
+                ),
+              ),
+              const SizedBox(height: 10),
               buildAdaptivePostureButton(
                 context: context,
                 style: style,
                 useFluent: useFluent,
                 buttonKey: AppKeys.btnExportGuardianShare1FridgeSvg,
-                label: l10n.guardianExportPrintableFridgeSvgButton,
+                label: _exportPlainMatrixSheet
+                    ? l10n.guardianExportPlainMatrixSvgButton
+                    : l10n.guardianExportPrintableFridgeSvgButton,
                 materialIcon: Icons.print_outlined,
                 cupertinoIcon: cupertino.CupertinoIcons.printer,
                 fluentIcon: fluent.FluentIcons.print,

@@ -1047,6 +1047,27 @@ pub fn validate_bucket_name(name: &str) -> Result<(), S3nomiError> {
     Ok(())
 }
 
+/// Returns `true` strictly when `bucket` satisfies DNS bucket naming rules enforced by
+/// `/_s3nomi/datamap-key/{bucket}` (`3..=63` lowercase ASCII alphanumeric, `-`, `.`; no `..`;
+/// not an IPv4 dotted quad).
+pub(crate) fn is_strict_dns_datamap_bucket_name(bucket: &str) -> bool {
+    let bytes = bucket.as_bytes();
+    if !(3..=63).contains(&bytes.len()) {
+        return false;
+    }
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    if !bytes.iter().all(|&b| is_alnum(b) || b == b'-' || b == b'.') {
+        return false;
+    }
+    if bucket.contains("..") || bucket.parse::<std::net::Ipv4Addr>().is_ok() {
+        return false;
+    }
+    true
+}
+
 /// Validates a tenant identifier against `s3nomi-onboard` / `QuotaActor::onboard_subscriber_sync` rules
 /// and safe CLI/shell identifier constraints.
 pub fn validate_tenant_name(name: &str) -> Result<(), S3nomiError> {
@@ -1183,10 +1204,74 @@ pub fn validate_and_normalize_folder_key(folder_path: &str) -> Result<String, S3
     Ok(clean)
 }
 
-/// Returns `true` if and only if `data_map` is a committed `autonomi://` DataMap URI
-/// (excluding empty strings, `"spooled"`, and legacy synthetic prefixes).
+/// Prefix identifying raw stored tenant-sealed hybrid-PQ `DataMap` tokens (`s3dm1:<base64url>`).
+pub const TENANT_SEALED_DATAMAP_PREFIX: &str = "s3dm1:";
+
+/// URI scheme prefix wrapped around `s3dm1:` tokens in S3 response headers (`autonomi-sealed://s3dm1:...`).
+pub const TENANT_SEALED_DATAMAP_URI_PREFIX: &str = "autonomi-sealed://";
+
+/// Returns `true` if `data_map` is a structurally non-empty tenant-sealed `s3dm1:` token
+/// (either bare `"s3dm1:<payload>"` or URI-wrapped `"autonomi-sealed://s3dm1:<payload>"`).
+pub fn is_tenant_sealed_datamap(data_map: &str) -> bool {
+    let trimmed = data_map.trim_matches(is_ws_or_bom);
+    if trimmed.is_empty() || trimmed.contains('\u{FEFF}') {
+        return false;
+    }
+    let bare = trimmed
+        .strip_prefix(TENANT_SEALED_DATAMAP_URI_PREFIX)
+        .unwrap_or(trimmed);
+    bare.strip_prefix(TENANT_SEALED_DATAMAP_PREFIX)
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+/// If `data_map` is a tenant-sealed `s3dm1:` token (bare or `autonomi-sealed://` URI-wrapped),
+/// returns the raw `"s3dm1:<payload>"` token suitable for opaque `.ndjson` / `.s3nomi-manifest.v3`
+/// coordinate archives.
+pub fn strip_tenant_sealed_datamap_for_archive(data_map: &str) -> Option<&str> {
+    let trimmed = data_map.trim_matches(is_ws_or_bom);
+    if !is_tenant_sealed_datamap(trimmed) {
+        return None;
+    }
+    Some(
+        trimmed
+            .strip_prefix(TENANT_SEALED_DATAMAP_URI_PREFIX)
+            .unwrap_or(trimmed),
+    )
+}
+
+/// Unseals a tenant-sealed `"s3dm1:..."` or `"autonomi-sealed://s3dm1:..."` coordinate strictly
+/// in client RAM into a zeroizing `"autonomi://<json>"` URI. Plain `"autonomi://..."` URIs are
+/// returned unchanged in a `Zeroizing<String>`.
+pub fn unseal_datamap_uri_if_sealed(
+    raw_uri: &str,
+    master_key: Option<&[u8; 32]>,
+) -> Result<zeroize::Zeroizing<String>, S3nomiError> {
+    let trimmed = raw_uri.trim_matches(is_ws_or_bom);
+    if !is_tenant_sealed_datamap(trimmed) {
+        return Ok(zeroize::Zeroizing::new(trimmed.to_string()));
+    }
+    let mk = master_key.ok_or_else(|| {
+        S3nomiError::missing_vault_key(
+            "Tenant master key is required to unseal tenant-sealed s3dm1: DataMap coordinates",
+        )
+    })?;
+    let unsealed_json = crate::crypto_v3::open_tenant_sealed_datamap_v1(mk, trimmed)?;
+    let mut uri = zeroize::Zeroizing::new(String::with_capacity(
+        AUTONOMI_URI_PREFIX.len() + unsealed_json.len(),
+    ));
+    uri.push_str(AUTONOMI_URI_PREFIX);
+    uri.push_str(&unsealed_json);
+    Ok(uri)
+}
+
+/// Returns `true` if and only if `data_map` is a committed `autonomi://` or tenant-sealed
+/// `s3dm1:` / `autonomi-sealed://s3dm1:` DataMap URI (excluding empty strings, `"spooled"`,
+/// and legacy synthetic prefixes).
 pub fn is_committed_datamap(data_map: &str) -> bool {
     let trimmed = data_map.trim_matches(is_ws_or_bom);
+    if is_tenant_sealed_datamap(trimmed) {
+        return true;
+    }
     !trimmed.is_empty()
         && trimmed != SPOOLED_DATAMAP
         && !trimmed.contains('\u{FEFF}')
@@ -1197,7 +1282,7 @@ pub fn is_committed_datamap(data_map: &str) -> bool {
 }
 
 /// Normalizes a raw `datamap` field from `GET /_s3nomi/manifest/{bucket}` into either
-/// a canonical `autonomi://` URI or `"spooled"`.
+/// a canonical `autonomi://` URI, `autonomi-sealed://s3dm1:...` URI, or `"spooled"`.
 pub fn normalize_manifest_datamap(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -1206,6 +1291,16 @@ pub fn normalize_manifest_datamap(raw: &str) -> String {
         || trimmed.starts_with("raw:")
         || trimmed.starts_with("autonomi://datamap/")
         || trimmed.starts_with("autonomi://folder-marker/")
+    {
+        SPOOLED_DATAMAP.to_string()
+    } else if is_tenant_sealed_datamap(trimmed) {
+        if trimmed.starts_with(TENANT_SEALED_DATAMAP_URI_PREFIX) {
+            trimmed.to_string()
+        } else {
+            format!("{TENANT_SEALED_DATAMAP_URI_PREFIX}{trimmed}")
+        }
+    } else if trimmed.starts_with(TENANT_SEALED_DATAMAP_URI_PREFIX)
+        || trimmed.starts_with(TENANT_SEALED_DATAMAP_PREFIX)
     {
         SPOOLED_DATAMAP.to_string()
     } else if trimmed.starts_with(AUTONOMI_URI_PREFIX) {

@@ -3,9 +3,9 @@ use super::context::prepare_download_target_for_mode_preflight;
 use super::context::{
     commit_uploaded_object_metadata, diagnose_object_decryption_error,
     ensure_session_bucket_vault_verified_for_write, prepare_upload_target,
-    session_master_key_if_siv_needed, validate_download_target_path_syntax,
-    validate_single_file_download_key, MultipartAbortGuard, PreparedDownloadTarget,
-    PreparedUploadTarget,
+    refresh_client_datamap_pubkey_for_bucket, session_master_key_if_siv_needed,
+    validate_download_target_path_syntax, validate_single_file_download_key, MultipartAbortGuard,
+    PreparedDownloadTarget, PreparedUploadTarget,
 };
 use super::oob_router::{
     download_raw_gateway_object_to_payload_with_wire_key, resolve_read_route_for_session,
@@ -18,8 +18,8 @@ use super::oob_router::{
 };
 use super::vault_epoch::{
     maybe_advance_session_bucket_vault_epoch, record_session_commit_verification_disposition,
-    verify_committed_datamap_spot_check, verify_object_s3n_bind_header, ObjectBindCheckContext,
-    VaultCommitDisposition,
+    verify_committed_datamap_spot_check_with_key, verify_object_s3n_bind_header,
+    ObjectBindCheckContext, VaultCommitDisposition,
 };
 use crate::api::client::metrics::ObjectMetadata;
 use crate::api::client::session::S3nomiSession;
@@ -39,6 +39,17 @@ use crate::s3_utils::{
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn try_derive_unseal_key(
+    session: &S3nomiSession,
+) -> Result<Option<Zeroizing<[u8; 32]>>, S3nomiError> {
+    match session.derive_vault_key() {
+        Ok(key) => Ok(Some(Zeroizing::new(key))),
+        Err(e) if e.code == S3nomiErrorCode::MissingVaultKey => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 fn derive_v3_bind_tag_if_applicable(
     derived_key: &[u8; 32],
@@ -348,8 +359,10 @@ fn finish_prepared_upload(
     standalone: bool,
     s3n_bind_hex: Option<String>,
 ) -> Result<ObjectMetadata, S3nomiError> {
+    let mut target = target;
     if !target.clean_key.ends_with('/') && !is_reserved_vault_sentinel_key(&target.clean_key) {
         ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
+        refresh_client_datamap_pubkey_for_bucket(&mut target.http_client, &target.target_bucket);
     }
     let prior_share_revoke = capture_prior_standalone_share_revoke_target(session, &target)?;
     let (payload_len, mut res) = upload_encrypted_envelope_with_options_and_bind(
@@ -374,21 +387,23 @@ fn finalize_session_upload_result(
     res: PutObjectResult,
     prior_standalone_etag: Option<PriorShareRevokeTarget>,
 ) -> Result<ObjectMetadata, S3nomiError> {
-    let (tenant, custom_seeds) = {
+    let (tenant, custom_seeds, master_key_opt) = {
         let inner = session.read_inner();
         (
             inner.vault_auth.config().tenant.clone(),
             inner.oob_state.custom_bootstrap_seeds().to_vec(),
+            inner.vault_auth.cached_derived_key().map(Zeroizing::new),
         )
     };
     if is_committed_datamap(&res.data_map) && !target.clean_key.ends_with('/') {
-        let disp = verify_committed_datamap_spot_check(
+        let disp = verify_committed_datamap_spot_check_with_key(
             &target.http_client.endpoint,
             &custom_seeds,
             &res.data_map,
             res.batch_offset,
             res.file_length,
             Some(target.http_client.cancel_flag.as_ref()),
+            master_key_opt.as_deref(),
         )?;
         record_session_commit_verification_disposition(
             session,
@@ -556,10 +571,15 @@ pub fn session_promote_raw_ciphertext_object_to_standalone(
         (dl, wire, up)
     };
 
+    let mut upload_target = upload_target;
     if !upload_target.clean_key.ends_with('/')
         && !is_reserved_vault_sentinel_key(&upload_target.clean_key)
     {
         ensure_session_bucket_vault_verified_for_write(session, &upload_target.target_bucket)?;
+        refresh_client_datamap_pubkey_for_bucket(
+            &mut upload_target.http_client,
+            &upload_target.target_bucket,
+        );
     }
     if dl_target.http_client.is_cancelled() {
         return Err(S3nomiError::cancelled());
@@ -746,7 +766,9 @@ pub fn session_upload_file_from_path_with_options(
             );
         }
 
+        let mut target = target;
         ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
+        refresh_client_datamap_pubkey_for_bucket(&mut target.http_client, &target.target_bucket);
         let prior_share_revoke = capture_prior_standalone_share_revoke_target(session, &target)?;
         let (total_wire, res) = stream_file_multipart_upload_with_options(
             &mut file,
@@ -1241,6 +1263,140 @@ pub fn session_download_object_to_path_mode(
                 )
             }
         }
+        ObjectReadRoutePlan::BlindGatewayChunks {
+            target_bucket,
+            clean_key: _,
+            wire_key,
+            recovery_alt_bind_key,
+            effective_tenant,
+            coords,
+            http_client,
+            legacy_get_object_fallback,
+            cancel_flag,
+            telemetry,
+        } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let derived_key = if raw_ciphertext {
+                    None
+                } else {
+                    Some(Zeroizing::new(session.derive_vault_key()?))
+                };
+                let oob_mode = match &derived_key {
+                    Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                    None => crate::oob_read::OobReadMode::RawCiphertextPassthrough {
+                        expected_etag: coords.etag.clone(),
+                    },
+                };
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let unseal_key = if raw_ciphertext && is_sealed {
+                    try_derive_unseal_key(session)?
+                } else {
+                    derived_key.clone()
+                };
+                let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
+                let policy = crate::oob_read::OobRangeRetryPolicy::default();
+                let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
+                let verifier = derived_key.as_ref().map(|k| {
+                    make_oob_header_bind_verifier(
+                        Some(http_client.clone()),
+                        http_client.endpoint.clone(),
+                        effective_tenant.clone(),
+                        target_bucket.clone(),
+                        wire_key.clone(),
+                        k.clone(),
+                        is_recovery_only,
+                        coords.s3n_bind.clone(),
+                        recovery_alt_bind_key.clone(),
+                    )
+                });
+                let blind_fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(http_client);
+                match crate::oob_read::stream_oob_object_with_header_verify_to_atomic_path(
+                    &oob_coords,
+                    oob_mode,
+                    &blind_fetcher,
+                    &policy,
+                    Some(cancel_flag.as_ref()),
+                    verifier,
+                    unseal_key.as_deref(),
+                    std::path::Path::new(trimmed_target),
+                    overwrite,
+                ) {
+                    Ok(outcome) => {
+                        telemetry.record_oob_read_completed();
+                        Ok(outcome
+                            .committed_path
+                            .unwrap_or_else(|| prevalidated_target.to_string_lossy().to_string()))
+                    }
+                    Err(e)
+                        if !is_sealed
+                            && crate::oob_read::is_blind_chunks_endpoint_unsupported(&e) =>
+                    {
+                        if let Some(target) = legacy_get_object_fallback {
+                            telemetry.record_gateway_udp_blocked_fallback();
+                            if raw_ciphertext {
+                                stream_raw_gateway_to_resolved_path_with_wire_key(
+                                    &target,
+                                    &wire_key,
+                                    coords.etag.as_deref(),
+                                    std::path::Path::new(trimmed_target),
+                                    &prevalidated_target,
+                                    overwrite,
+                                )
+                            } else {
+                                let key_guard = derived_key.ok_or_else(|| {
+                                    S3nomiError::missing_vault_key(
+                                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                                    )
+                                })?;
+                                stream_download_to_resolved_path_with_wire_key(
+                                    &target,
+                                    &wire_key,
+                                    &effective_tenant,
+                                    *key_guard,
+                                    std::path::Path::new(trimmed_target),
+                                    &prevalidated_target,
+                                    overwrite,
+                                    recovery_alt_bind_key.as_deref(),
+                                )
+                            }
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target_bucket, http_client, cancel_flag);
+                let Some(target) = legacy_get_object_fallback else {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "Web downloads of tenant-sealed s3dm1: objects must run through the WASM blind chunk reader",
+                    ));
+                };
+                telemetry.record_gateway_udp_blocked_fallback();
+                if raw_ciphertext {
+                    ensure_download_fits_in_memory(target.expected_size)?;
+                    let payload = download_raw_gateway_object_to_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        coords.etag.as_deref(),
+                    )?;
+                    write_downloaded_payload_to_path(payload.get_data(), trimmed_target, overwrite)
+                } else {
+                    execute_download_to_path_with_wire_key(
+                        &target,
+                        &wire_key,
+                        &effective_tenant,
+                        trimmed_target,
+                        overwrite,
+                        recovery_alt_bind_key.as_deref(),
+                        || session.derive_vault_key(),
+                    )
+                }
+            }
+        }
         ObjectReadRoutePlan::CommittedOob {
             target_bucket,
             clean_key,
@@ -1263,6 +1419,12 @@ pub fn session_download_object_to_path_mode(
                 let oob_mode = match &derived_key {
                     Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
                     None => crate::oob_read::OobReadMode::raw_ciphertext(coords.etag.clone()),
+                };
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let unseal_key = if raw_ciphertext && is_sealed {
+                    try_derive_unseal_key(session)?
+                } else {
+                    derived_key.clone()
                 };
                 let endpoint_hint = fallback_target
                     .as_ref()
@@ -1294,6 +1456,7 @@ pub fn session_download_object_to_path_mode(
                                 &policy,
                                 Some(cancel_flag.as_ref()),
                                 verifier,
+                                unseal_key.as_deref(),
                                 std::path::Path::new(trimmed_target),
                                 overwrite,
                             )
@@ -1314,6 +1477,52 @@ pub fn session_download_object_to_path_mode(
                         ) =>
                     {
                         if let Some(target) = fallback_target {
+                            let blind_mode = match &derived_key {
+                                Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                                None => crate::oob_read::OobReadMode::RawCiphertextPassthrough {
+                                    expected_etag: coords.etag.clone(),
+                                },
+                            };
+                            let blind_verifier = derived_key.as_ref().map(|k| {
+                                make_oob_header_bind_verifier(
+                                    Some(target.http_client.clone()),
+                                    target.http_client.endpoint.clone(),
+                                    effective_tenant.clone(),
+                                    target_bucket.clone(),
+                                    wire_key.clone(),
+                                    k.clone(),
+                                    is_recovery_only,
+                                    coords.s3n_bind.clone(),
+                                    recovery_alt_bind_key.clone(),
+                                )
+                            });
+                            let blind_fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(
+                                target.http_client.clone(),
+                            );
+                            match crate::oob_read::stream_oob_object_with_header_verify_to_atomic_path(
+                                &oob_coords,
+                                blind_mode,
+                                &blind_fetcher,
+                                &policy,
+                                Some(cancel_flag.as_ref()),
+                                blind_verifier,
+                                unseal_key.as_deref(),
+                                std::path::Path::new(trimmed_target),
+                                overwrite,
+                            ) {
+                                Ok(outcome) => {
+                                    telemetry.record_oob_read_completed();
+                                    return Ok(outcome.committed_path.unwrap_or_else(|| {
+                                        prevalidated_target.to_string_lossy().to_string()
+                                    }));
+                                }
+                                Err(blind_err)
+                                    if !is_sealed
+                                        && crate::oob_read::is_blind_chunks_endpoint_unsupported(
+                                            &blind_err,
+                                        ) => {}
+                                Err(blind_err) => return Err(blind_err),
+                            }
                             telemetry.record_gateway_udp_blocked_fallback();
                             if raw_ciphertext {
                                 stream_raw_gateway_to_resolved_path_with_wire_key(
@@ -1559,6 +1768,142 @@ pub fn session_download_object_to_downloads_folder_mode(
                 || session.derive_vault_key(),
             )
         }
+        ObjectReadRoutePlan::BlindGatewayChunks {
+            target_bucket,
+            clean_key,
+            wire_key,
+            recovery_alt_bind_key,
+            effective_tenant,
+            coords,
+            http_client,
+            legacy_get_object_fallback,
+            cancel_flag,
+            telemetry,
+        } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let derived_key = if raw_ciphertext {
+                    None
+                } else {
+                    Some(Zeroizing::new(session.derive_vault_key()?))
+                };
+                let oob_mode = match &derived_key {
+                    Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                    None => crate::oob_read::OobReadMode::RawCiphertextPassthrough {
+                        expected_etag: coords.etag.clone(),
+                    },
+                };
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let unseal_key = if raw_ciphertext && is_sealed {
+                    try_derive_unseal_key(session)?
+                } else {
+                    derived_key.clone()
+                };
+                let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
+                let policy = crate::oob_read::OobRangeRetryPolicy::default();
+                let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
+                let verifier = derived_key.as_ref().map(|k| {
+                    make_oob_header_bind_verifier(
+                        Some(http_client.clone()),
+                        http_client.endpoint.clone(),
+                        effective_tenant.clone(),
+                        target_bucket.clone(),
+                        wire_key.clone(),
+                        k.clone(),
+                        is_recovery_only,
+                        coords.s3n_bind.clone(),
+                        recovery_alt_bind_key.clone(),
+                    )
+                });
+                let blind_fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(http_client);
+                match crate::oob_read::stream_oob_object_with_header_verify_to_downloads_dir(
+                    &clean_key,
+                    &oob_coords,
+                    oob_mode,
+                    &blind_fetcher,
+                    &policy,
+                    Some(cancel_flag.as_ref()),
+                    verifier,
+                    unseal_key.as_deref(),
+                    &dl_dir,
+                ) {
+                    Ok(outcome) => {
+                        telemetry.record_oob_read_completed();
+                        outcome.committed_path.ok_or_else(|| {
+                            S3nomiError::internal(
+                                "Blind chunk downloads-folder commit succeeded without target path",
+                            )
+                        })
+                    }
+                    Err(e)
+                        if !is_sealed
+                            && crate::oob_read::is_blind_chunks_endpoint_unsupported(&e) =>
+                    {
+                        if let Some(target) = legacy_get_object_fallback {
+                            telemetry.record_gateway_udp_blocked_fallback();
+                            if raw_ciphertext {
+                                stream_raw_gateway_to_downloads_dir_with_wire_key(
+                                    &target,
+                                    &wire_key,
+                                    coords.etag.as_deref(),
+                                    &dl_dir,
+                                )
+                            } else {
+                                let key_guard = derived_key.ok_or_else(|| {
+                                    S3nomiError::missing_vault_key(
+                                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                                    )
+                                })?;
+                                stream_download_to_downloads_dir_with_wire_key(
+                                    &target,
+                                    &wire_key,
+                                    &effective_tenant,
+                                    *key_guard,
+                                    &dl_dir,
+                                    recovery_alt_bind_key.as_deref(),
+                                )
+                            }
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target_bucket, clean_key, http_client, cancel_flag);
+                let Some(target) = legacy_get_object_fallback else {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "Web downloads of tenant-sealed s3dm1: objects must run through the WASM blind chunk reader",
+                    ));
+                };
+                telemetry.record_gateway_udp_blocked_fallback();
+                if raw_ciphertext {
+                    ensure_download_fits_in_memory(target.expected_size)?;
+                    let payload = download_raw_gateway_object_to_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        coords.etag.as_deref(),
+                    )?;
+                    let sanitized = sanitize_download_filename(&target.clean_key);
+                    let candidate = std::path::Path::new(&dl_dir).join(&sanitized);
+                    return write_downloaded_payload_to_path(
+                        payload.get_data(),
+                        &candidate.to_string_lossy(),
+                        false,
+                    );
+                }
+                execute_download_to_downloads_folder_with_wire_key(
+                    &target,
+                    &wire_key,
+                    &effective_tenant,
+                    &dl_dir,
+                    recovery_alt_bind_key.as_deref(),
+                    || session.derive_vault_key(),
+                )
+            }
+        }
         ObjectReadRoutePlan::CommittedOob {
             target_bucket,
             clean_key,
@@ -1581,6 +1926,12 @@ pub fn session_download_object_to_downloads_folder_mode(
                 let oob_mode = match &derived_key {
                     Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
                     None => crate::oob_read::OobReadMode::raw_ciphertext(coords.etag.clone()),
+                };
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let unseal_key = if raw_ciphertext && is_sealed {
+                    try_derive_unseal_key(session)?
+                } else {
+                    derived_key.clone()
                 };
                 let endpoint_hint = fallback_target
                     .as_ref()
@@ -1613,6 +1964,7 @@ pub fn session_download_object_to_downloads_folder_mode(
                                 &policy,
                                 Some(cancel_flag.as_ref()),
                                 verifier,
+                                unseal_key.as_deref(),
                                 &dl_dir,
                             )
                         });
@@ -1634,6 +1986,54 @@ pub fn session_download_object_to_downloads_folder_mode(
                         ) =>
                     {
                         if let Some(target) = fallback_target {
+                            let blind_mode = match &derived_key {
+                                Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                                None => crate::oob_read::OobReadMode::RawCiphertextPassthrough {
+                                    expected_etag: coords.etag.clone(),
+                                },
+                            };
+                            let blind_verifier = derived_key.as_ref().map(|k| {
+                                make_oob_header_bind_verifier(
+                                    Some(target.http_client.clone()),
+                                    target.http_client.endpoint.clone(),
+                                    effective_tenant.clone(),
+                                    target_bucket.clone(),
+                                    wire_key.clone(),
+                                    k.clone(),
+                                    is_recovery_only,
+                                    coords.s3n_bind.clone(),
+                                    recovery_alt_bind_key.clone(),
+                                )
+                            });
+                            let blind_fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(
+                                target.http_client.clone(),
+                            );
+                            match crate::oob_read::stream_oob_object_with_header_verify_to_downloads_dir(
+                                &clean_key,
+                                &oob_coords,
+                                blind_mode,
+                                &blind_fetcher,
+                                &policy,
+                                Some(cancel_flag.as_ref()),
+                                blind_verifier,
+                                unseal_key.as_deref(),
+                                &dl_dir,
+                            ) {
+                                Ok(outcome) => {
+                                    telemetry.record_oob_read_completed();
+                                    return outcome.committed_path.ok_or_else(|| {
+                                        S3nomiError::internal(
+                                            "Blind chunk downloads-folder commit succeeded without target path",
+                                        )
+                                    });
+                                }
+                                Err(blind_err)
+                                    if !is_sealed
+                                        && crate::oob_read::is_blind_chunks_endpoint_unsupported(
+                                            &blind_err,
+                                        ) => {}
+                                Err(blind_err) => return Err(blind_err),
+                            }
                             telemetry.record_gateway_udp_blocked_fallback();
                             if raw_ciphertext {
                                 stream_raw_gateway_to_downloads_dir_with_wire_key(
@@ -2107,6 +2507,139 @@ pub fn session_download_object_to_payload_mode(
                 )
             }
         }
+        ObjectReadRoutePlan::BlindGatewayChunks {
+            target_bucket,
+            clean_key: _,
+            wire_key,
+            recovery_alt_bind_key,
+            effective_tenant,
+            coords,
+            http_client,
+            legacy_get_object_fallback,
+            cancel_flag,
+            telemetry,
+        } => {
+            ensure_download_fits_in_memory(coords.file_length)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let derived_key = if raw_ciphertext {
+                    None
+                } else {
+                    Some(Zeroizing::new(session.derive_vault_key()?))
+                };
+                let oob_mode = match &derived_key {
+                    Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                    None => crate::oob_read::OobReadMode::RawCiphertextPassthrough {
+                        expected_etag: coords.etag.clone(),
+                    },
+                };
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let unseal_key = if raw_ciphertext && is_sealed {
+                    try_derive_unseal_key(session)?
+                } else {
+                    derived_key.clone()
+                };
+                let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
+                let policy = crate::oob_read::OobRangeRetryPolicy::default();
+                let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
+                let verifier = derived_key.as_ref().map(|k| {
+                    make_oob_header_bind_verifier(
+                        Some(http_client.clone()),
+                        http_client.endpoint.clone(),
+                        effective_tenant.clone(),
+                        target_bucket.clone(),
+                        wire_key.clone(),
+                        k.clone(),
+                        is_recovery_only,
+                        coords.s3n_bind.clone(),
+                        recovery_alt_bind_key.clone(),
+                    )
+                });
+                let mut sink_buf = Zeroizing::new(Vec::new());
+                let blind_fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(http_client);
+                match crate::oob_read::stream_oob_object_with_header_verify_to_writer(
+                    &oob_coords,
+                    oob_mode,
+                    &blind_fetcher,
+                    &policy,
+                    Some(cancel_flag.as_ref()),
+                    verifier,
+                    unseal_key.as_deref(),
+                    &mut *sink_buf,
+                ) {
+                    Ok(_) => {
+                        if sink_buf.len() > MAX_PAYLOAD_BUFFER_BYTES {
+                            return Err(S3nomiError::object_too_large_for_buffer(format!(
+                                "Object exceeds {} MB in-memory payload buffer limit",
+                                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
+                            )));
+                        }
+                        telemetry.record_oob_read_completed();
+                        Ok(S3nomiPayload::new(std::mem::take(&mut *sink_buf)))
+                    }
+                    Err(e)
+                        if !is_sealed
+                            && crate::oob_read::is_blind_chunks_endpoint_unsupported(&e) =>
+                    {
+                        drop(sink_buf);
+                        if let Some(target) = legacy_get_object_fallback {
+                            telemetry.record_gateway_udp_blocked_fallback();
+                            ensure_download_fits_in_memory(target.expected_size)?;
+                            if raw_ciphertext {
+                                download_raw_gateway_object_to_payload_with_wire_key(
+                                    &target,
+                                    &wire_key,
+                                    coords.etag.as_deref(),
+                                )
+                            } else {
+                                let key_guard = derived_key.ok_or_else(|| {
+                                    S3nomiError::missing_vault_key(
+                                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                                    )
+                                })?;
+                                download_object_to_memory_payload_with_wire_key(
+                                    &target,
+                                    &wire_key,
+                                    &effective_tenant,
+                                    *key_guard,
+                                    recovery_alt_bind_key.as_deref(),
+                                )
+                            }
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target_bucket, http_client, cancel_flag);
+                let Some(target) = legacy_get_object_fallback else {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "Web downloads of tenant-sealed s3dm1: objects must run through the WASM blind chunk reader",
+                    ));
+                };
+                telemetry.record_gateway_udp_blocked_fallback();
+                ensure_download_fits_in_memory(target.expected_size)?;
+                if raw_ciphertext {
+                    download_raw_gateway_object_to_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        coords.etag.as_deref(),
+                    )
+                } else {
+                    let derived_key = Zeroizing::new(session.derive_vault_key()?);
+                    download_object_to_memory_payload_with_wire_key(
+                        &target,
+                        &wire_key,
+                        &effective_tenant,
+                        *derived_key,
+                        recovery_alt_bind_key.as_deref(),
+                    )
+                }
+            }
+        }
         ObjectReadRoutePlan::CommittedOob {
             target_bucket,
             clean_key,
@@ -2131,6 +2664,12 @@ pub fn session_download_object_to_payload_mode(
                 let oob_mode = match &derived_key {
                     Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
                     None => crate::oob_read::OobReadMode::raw_ciphertext(coords.etag.clone()),
+                };
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let unseal_key = if raw_ciphertext && is_sealed {
+                    try_derive_unseal_key(session)?
+                } else {
+                    derived_key.clone()
                 };
                 let endpoint_hint = fallback_target
                     .as_ref()
@@ -2171,6 +2710,7 @@ pub fn session_download_object_to_payload_mode(
                                 &policy,
                                 Some(cancel_flag.as_ref()),
                                 verifier,
+                                unseal_key.as_deref(),
                                 &mut *sink_buf,
                             )
                         });
@@ -2195,6 +2735,59 @@ pub fn session_download_object_to_payload_mode(
                     {
                         drop(sink_buf);
                         if let Some(target) = fallback_target {
+                            let blind_mode = match &derived_key {
+                                Some(k) => crate::oob_read::OobReadMode::strict_v3_from_key_ref(k),
+                                None => crate::oob_read::OobReadMode::RawCiphertextPassthrough {
+                                    expected_etag: coords.etag.clone(),
+                                },
+                            };
+                            let blind_verifier = derived_key.as_ref().map(|k| {
+                                make_oob_header_bind_verifier(
+                                    Some(target.http_client.clone()),
+                                    target.http_client.endpoint.clone(),
+                                    effective_tenant.clone(),
+                                    target_bucket.clone(),
+                                    wire_key.clone(),
+                                    k.clone(),
+                                    is_recovery_only,
+                                    coords.s3n_bind.clone(),
+                                    recovery_alt_bind_key.clone(),
+                                )
+                            });
+                            let mut blind_buf = Zeroizing::new(Vec::new());
+                            let blind_fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(
+                                target.http_client.clone(),
+                            );
+                            match crate::oob_read::stream_oob_object_with_header_verify_to_writer(
+                                &oob_coords,
+                                blind_mode,
+                                &blind_fetcher,
+                                &policy,
+                                Some(cancel_flag.as_ref()),
+                                blind_verifier,
+                                unseal_key.as_deref(),
+                                &mut *blind_buf,
+                            ) {
+                                Ok(_) => {
+                                    if blind_buf.len() > MAX_PAYLOAD_BUFFER_BYTES {
+                                        return Err(S3nomiError::object_too_large_for_buffer(
+                                            format!(
+                                                "Object exceeds {} MB in-memory payload buffer limit",
+                                                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
+                                            ),
+                                        ));
+                                    }
+                                    telemetry.record_oob_read_completed();
+                                    return Ok(S3nomiPayload::new(std::mem::take(&mut *blind_buf)));
+                                }
+                                Err(blind_err)
+                                    if !is_sealed
+                                        && crate::oob_read::is_blind_chunks_endpoint_unsupported(
+                                            &blind_err,
+                                        ) => {}
+                                Err(blind_err) => return Err(blind_err),
+                            }
+                            drop(blind_buf);
                             telemetry.record_gateway_udp_blocked_fallback();
                             ensure_download_fits_in_memory(target.expected_size)?;
                             if raw_ciphertext {
@@ -2408,6 +3001,90 @@ pub fn session_download_first_chunk_preview(
             *derived_key,
             recovery_alt_bind_key.as_deref(),
         ),
+        ObjectReadRoutePlan::BlindGatewayChunks {
+            target_bucket,
+            clean_key: _,
+            wire_key,
+            recovery_alt_bind_key,
+            effective_tenant,
+            coords,
+            http_client,
+            legacy_get_object_fallback,
+            cancel_flag,
+            telemetry,
+        } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let is_sealed = crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                let oob_coords = crate::oob_read::OobObjectCoordinates::from(&coords);
+                let policy = crate::oob_read::OobRangeRetryPolicy::default();
+                let is_recovery_only = session.read_inner().oob_state.is_recovery_only();
+                let verifier = Some(make_oob_header_bind_verifier(
+                    Some(http_client.clone()),
+                    http_client.endpoint.clone(),
+                    effective_tenant.clone(),
+                    target_bucket.clone(),
+                    wire_key.clone(),
+                    derived_key.clone(),
+                    is_recovery_only,
+                    coords.s3n_bind.clone(),
+                    recovery_alt_bind_key.clone(),
+                ));
+                let blind_fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(http_client);
+                match crate::oob_read::read_oob_first_v3_chunk_preview_with_header_verify(
+                    &oob_coords,
+                    &derived_key,
+                    &blind_fetcher,
+                    &policy,
+                    Some(cancel_flag.as_ref()),
+                    verifier,
+                ) {
+                    Ok(payload) => {
+                        telemetry.record_oob_read_completed();
+                        Ok(payload)
+                    }
+                    Err(e)
+                        if !is_sealed
+                            && crate::oob_read::is_blind_chunks_endpoint_unsupported(&e) =>
+                    {
+                        if let Some(target) = legacy_get_object_fallback {
+                            telemetry.record_gateway_udp_blocked_fallback();
+                            download_first_chunk_preview_with_wire_key(
+                                &target.http_client,
+                                &target.target_bucket,
+                                &target.clean_key,
+                                &wire_key,
+                                &effective_tenant,
+                                *derived_key,
+                                recovery_alt_bind_key.as_deref(),
+                            )
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target_bucket, http_client, cancel_flag, coords);
+                let Some(target) = legacy_get_object_fallback else {
+                    return Err(S3nomiError::out_of_band_udp_blocked(
+                        "Web previews of tenant-sealed s3dm1: objects must run through the WASM blind chunk reader",
+                    ));
+                };
+                telemetry.record_gateway_udp_blocked_fallback();
+                download_first_chunk_preview_with_wire_key(
+                    &target.http_client,
+                    &target.target_bucket,
+                    &target.clean_key,
+                    &wire_key,
+                    &effective_tenant,
+                    *derived_key,
+                    recovery_alt_bind_key.as_deref(),
+                )
+            }
+        }
         ObjectReadRoutePlan::CommittedOob {
             target_bucket,
             clean_key,
@@ -2464,6 +3141,41 @@ pub fn session_download_first_chunk_preview(
                         ) =>
                     {
                         if let Some(target) = fallback_target {
+                            let is_sealed =
+                                crate::s3_utils::is_tenant_sealed_datamap(&coords.datamap);
+                            let blind_verifier = Some(make_oob_header_bind_verifier(
+                                Some(target.http_client.clone()),
+                                target.http_client.endpoint.clone(),
+                                effective_tenant.clone(),
+                                target_bucket.clone(),
+                                wire_key.clone(),
+                                derived_key.clone(),
+                                is_recovery_only,
+                                coords.s3n_bind.clone(),
+                                recovery_alt_bind_key.clone(),
+                            ));
+                            let blind_fetcher = crate::oob_read::HttpGatewayChunkFetcher::new(
+                                target.http_client.clone(),
+                            );
+                            match crate::oob_read::read_oob_first_v3_chunk_preview_with_header_verify(
+                                &oob_coords,
+                                &derived_key,
+                                &blind_fetcher,
+                                &policy,
+                                Some(cancel_flag.as_ref()),
+                                blind_verifier,
+                            ) {
+                                Ok(payload) => {
+                                    telemetry.record_oob_read_completed();
+                                    return Ok(payload);
+                                }
+                                Err(blind_err)
+                                    if !is_sealed
+                                        && crate::oob_read::is_blind_chunks_endpoint_unsupported(
+                                            &blind_err,
+                                        ) => {}
+                                Err(blind_err) => return Err(blind_err),
+                            }
                             telemetry.record_gateway_udp_blocked_fallback();
                             download_first_chunk_preview_with_wire_key(
                                 &target.http_client,

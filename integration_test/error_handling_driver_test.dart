@@ -231,7 +231,7 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        // 2. Upload Dialog: low-entropy warning, missing local file, invalid object key, random 4KB binary, and close button
+        // 2. Upload Dialog: missing passphrase error, missing local file, invalid object key, random 4KB binary, and close button
         final uploadFab = find.byKey(AppKeys.fabUpload);
         expect(uploadFab, findsOneWidget);
         await tester.ensureVisible(uploadFab);
@@ -243,31 +243,26 @@ void main() {
         await tester.tap(studioBtn);
         await tester.pumpAndSettle();
 
-        // Verify initial plaintext fails entropy requirement
-        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
-
-        // Submit button is disabled because zero-knowledge entropy requirement (>= 7.9) is not met
+        // Submit button is immediately enabled for always-on S3N\x03 encryption
         final submitBtn = tester.widget<ElevatedButton>(
           find.byKey(AppKeys.btnSubmitUpload),
         );
-        expect(submitBtn.onPressed, isNull);
+        expect(submitBtn.onPressed, isNotNull);
 
-        // Verify 70..500B unencrypted ASCII text with 20+ distinct characters still fails entropy check
+        // Verify unencrypted plaintext remains ready for auto-encrypted upload
         await tester.enterText(
           find.byKey(AppKeys.inputPayloadContent),
           'The quick brown fox jumps over 13 lazy dogs! Confidential s3nomi record #2026-ALPHA-99.',
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
         expect(
           tester
               .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
               .onPressed,
-          isNull,
+          isNotNull,
         );
 
-        // Verify 1..35B plaintext (e.g. 12B -> 40B encrypted envelope) rejects encryption when passphrase is empty,
-        // and passes after a valid passphrase is configured on the session
+        // Verify encryption rejects when passphrase is empty, and succeeds after passphrase is set
         final curCfg = session.getConfig();
         session.updateConfig(
           config: ConnectionConfig(
@@ -284,7 +279,6 @@ void main() {
           'short_sec_12',
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
         final encryptBtn = find.byKey(AppKeys.btnEncrypt);
         await tester.ensureVisible(encryptBtn);
         await tester.tap(encryptBtn);
@@ -295,13 +289,6 @@ void main() {
             'Vault passphrase is required for zero-knowledge encryption/decryption',
           ),
           findsOneWidget,
-        );
-        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
-        expect(
-          tester
-              .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
-              .onPressed,
-          isNull,
         );
 
         session.updateConfig(
@@ -316,7 +303,6 @@ void main() {
         );
         await tester.tap(encryptBtn);
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
         expect(
           tester
               .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
@@ -338,7 +324,6 @@ void main() {
         await tester.ensureVisible(genBtn);
         await tester.tap(genBtn);
         await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
 
         for (final invalidKey in [
           '../invalid_traversal.bin',

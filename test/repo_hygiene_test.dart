@@ -1511,7 +1511,7 @@ List<String> collectBrokenMarkdownDocPaths({
 
 void main() {
   group('Build, FRB Codegen, SDK/Import Rules & CI/CD Hygiene', () {
-    test('Hermetic rust/s3nomi_inspection/build.rs, DT_SONAME-only rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
+    test('DT_SONAME-only rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
       final rustBuildRsFile = File('rust/build.rs');
       expect(
         rustBuildRsFile.existsSync(),
@@ -1531,12 +1531,6 @@ void main() {
       expect(rustBuildRs, isNot(contains('fs::write')));
       expect(rustBuildRs, isNot(contains('File::create')));
       expect(rustBuildRs, isNot(contains('OpenOptions')));
-      final inspectionBuildRs = File('rust/s3nomi_inspection/build.rs')
-          .readAsStringSync();
-      expect(inspectionBuildRs, isNot(contains('frb_generated.rs')));
-      expect(inspectionBuildRs, contains('fallback_dir.join("inspection")'));
-      expect(inspectionBuildRs, isNot(contains('../../../s3nomi')));
-      expect(inspectionBuildRs, isNot(contains('S3NOMI_DIR')));
 
       final genScript = File('tool/generate_frb.sh');
       expect(genScript.existsSync(), isTrue);
@@ -2881,6 +2875,7 @@ mod tests {
         'x-s3nomi-next-cursor',
         'x-s3nomi-stream',
         'x-s3nomi-pending-notices',
+        'x-s3nomi-maintenance',
         'x-s3nomi-deactivation-reason',
         'x-s3nomi-versioning-mode',
         'x-s3nomi-spooled',
@@ -2889,7 +2884,7 @@ mod tests {
         'x-s3nomi-shares-eligible',
         'x-s3nomi-devnet',
       ];
-      expect(requiredExposedHeaders.length, equals(28));
+      expect(requiredExposedHeaders.length, equals(29));
       final expectedSet = requiredExposedHeaders.toSet();
 
       Set<String> parseHeaderList(String raw) => raw
@@ -2955,7 +2950,7 @@ mod tests {
       expect(
         mockExposedSet,
         equals(expectedSet),
-        reason: 'S3MockEngine CORS exposed headers must stay in 100% 27-header lockstep with reverse-proxy configs',
+        reason: 'S3MockEngine CORS exposed headers must stay in 100% 29-header lockstep with reverse-proxy configs',
       );
       expect(mockEngineDart, contains('x-amz-meta-s3n-bind'));
 
@@ -3594,7 +3589,6 @@ mod tests {
       for (final manifestPath in const <String>[
         'rust/Cargo.toml',
         'rust/s3nomi_cli/Cargo.toml',
-        'rust/s3nomi_inspection/Cargo.toml',
         'rust/s3nomi_loader_verify/Cargo.toml',
         'rust/s3nomi_frb_stub/Cargo.toml',
         'rust/s3nomi_oob_wasm/Cargo.toml',

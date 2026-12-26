@@ -491,13 +491,17 @@ fn test_qr_byte_and_alphanumeric_encode_decode_single_path_svg_and_extractor() {
     // 1. Compact Byte-mode `s3nomi://claim/v1#...` (Version <= 9, 8-bit byte count).
     let claim_kit = sample_claim_kit(ProfilePathMode::Siv);
     let claim_uri = claim_kit.to_claim_qr_uri().expect("claim uri");
-    assert!(claim_uri.len() < 320);
+    assert!(claim_uri
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || matches!(b, b'2'..=b'7')));
+    assert!(claim_uri.len() < 400);
 
     let matrix_claim = encode_qr_matrix(&claim_uri).expect("encode compact claim QR");
+    assert!(matrix_claim.version <= 12);
     let decoded_claim = decode_qr_matrix(&matrix_claim).expect("decode compact claim QR");
     assert_eq!(decoded_claim.as_str(), claim_uri.as_str());
 
-    // 2. Large Byte-mode payload (> 350 bytes -> Version >= 10, 16-bit byte count).
+    // 2. Large Alphanumeric payload (> 480 chars -> Version >= 10, 11-bit char count).
     let long_kit = ParsedRecoveryKitV1 {
         mode: KitMode::Claim,
         endpoint: "https://gateway-with-longer-domain-name.example.org".to_string(),
@@ -509,10 +513,10 @@ fn test_qr_byte_and_alphanumeric_encode_decode_single_path_svg_and_extractor() {
         path_mode: ProfilePathMode::Cleartext,
     };
     let long_uri = long_kit.to_claim_qr_uri().expect("long claim uri");
-    assert!(long_uri.len() > 350);
-    let matrix_long = encode_qr_matrix(&long_uri).expect("encode v10+ byte QR");
+    assert!(long_uri.len() > 480);
+    let matrix_long = encode_qr_matrix(&long_uri).expect("encode v10+ alphanum QR");
     assert!(matrix_long.version >= 10);
-    let decoded_long = decode_qr_matrix(&matrix_long).expect("decode v10+ byte QR");
+    let decoded_long = decode_qr_matrix(&matrix_long).expect("decode v10+ alphanum QR");
     assert_eq!(decoded_long.as_str(), long_uri.as_str());
 
     // 3. Alphanumeric Guardian QR URI roundtrip (V1..=9 and V10..=20).
@@ -542,6 +546,18 @@ fn test_qr_byte_and_alphanumeric_encode_decode_single_path_svg_and_extractor() {
     );
 
     // 5. WCAG 2.1 AAA Single-<path> inline SVG rendering & extraction.
+    let default_svg = render_claim_qr_svg(&claim_uri, "").expect("render default svg");
+    assert!(default_svg.contains(r#"aria-label="QR Code""#));
+    let default_svg_without_ns = default_svg
+        .replace(r#"xmlns="http://www.w3.org/2000/svg""#, "")
+        .to_ascii_lowercase();
+    for term in ["s3nomi", "guardian", "claim", "vault", "safe", "://"] {
+        assert!(
+            !default_svg_without_ns.contains(term),
+            "default rendered QR SVG leaked {term:?}"
+        );
+    }
+
     let svg = render_claim_qr_svg(&claim_uri, "Device Claim <QR>").expect("render svg");
     assert!(svg.contains(r##"fill="#000000""##));
     assert!(svg.contains(r##"fill="#ffffff""##));
@@ -753,8 +769,8 @@ fn dense_claim_and_guardian_qrs_recover_multi_byte_rs_corruption_and_glare_patch
         assert_eq!(decoded.as_str(), uri);
     }
 
-    // Also explicitly verify Version 14-18 multi-byte error recovery per RS block (8 bytes per block).
-    let long_claim = format!("{}&pad={}", claim_uri.as_str(), "A".repeat(100));
+    // Also explicitly verify Version 14-20 multi-byte error recovery per RS block (8 bytes per block).
+    let long_claim = format!("{}{}", claim_uri.as_str(), "A".repeat(100));
     let v_dense = encode_qr_matrix(&long_claim).expect("encode dense V14+ claim");
     assert!(
         (14..=20).contains(&v_dense.version),
@@ -2076,4 +2092,54 @@ fn oversized_guardian_manifest_degrades_gracefully_to_share_only_relay_bundle() 
         }
         other => panic!("expected GuardianShare, got {other:?}"),
     }
+}
+
+#[test]
+fn opaque_qr_extractor_accepts_scheme_free_tokens_and_rejects_legacy_only_tampering() {
+    let claim_kit = sample_claim_kit(ProfilePathMode::Siv);
+    let opaque_claim = claim_kit.to_claim_qr_uri().expect("opaque claim");
+    let extracted_claim = extract_claim_or_guardian_qr_payload(&format!("  {} \n", *opaque_claim))
+        .expect("extract opaque claim token");
+    assert_eq!(extracted_claim.as_str(), opaque_claim.as_str());
+
+    let legacy_claim = format!(
+        "{}{}",
+        crate::local_profile::KIT_QR_URI_PREFIX_V1,
+        claim_kit
+            .to_setup_token()
+            .expect("setup token")
+            .strip_prefix(crate::local_profile::KIT_TOKEN_PREFIX_V1)
+            .expect("token prefix")
+    );
+    assert_eq!(
+        extract_claim_or_guardian_qr_payload(&legacy_claim)
+            .expect("extract legacy claim uri")
+            .as_str(),
+        legacy_claim
+    );
+
+    let g_claim = GuardianClaimPayloadV1 {
+        endpoint: "https://s3.s3nomi.net".to_string(),
+        tenant: "tenant-alpha".to_string(),
+        bucket: "vault-bucket-01".to_string(),
+        access_key: "S3NOMIAK123456".to_string(),
+        secret_key: "S3NOMISK987654321".to_string(),
+        vault_key: [0x42u8; 32],
+        keyless_vault_key: None,
+        path_mode: GuardianPathMode::Siv,
+    };
+    let minted = mint_guardian_share_set(&g_claim, 2, 3).expect("mint guardian");
+    let extracted_guard =
+        extract_claim_or_guardian_qr_payload(&format!("scan={}", minted.shares[0].qr_uri))
+            .expect("extract opaque guardian token");
+    assert_eq!(extracted_guard.as_str(), minted.shares[0].qr_uri);
+
+    // Tampered opaque Base32 token must fail closed.
+    let mut bad = opaque_claim.to_string();
+    bad.replace_range(20..21, if bad.as_bytes()[20] == b'A' { "B" } else { "A" });
+    assert!(extract_claim_or_guardian_qr_payload(&bad).is_err());
+
+    // Random unrelated Base32 string must fail closed.
+    let junk = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".repeat(8);
+    assert!(extract_claim_or_guardian_qr_payload(&junk).is_err());
 }
